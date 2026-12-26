@@ -2136,7 +2136,6 @@ test "seated people keep their new place when the break room or an island change
     let seated = slot_of(people, "a2")
     assert people[seated].break_slot == 2 && people[seated].seated == 1.0
     let slot_seated = people[seated].break_slot
-    let old_seated_spot = people[seated].spot
     let walker = 80u64
     for _ in 0..3000 {
         step_people_test(mut runner, mut people, b1, 0.05)
@@ -2173,7 +2172,6 @@ test "seated people keep their new place when the break room or an island change
     assert spot_on_ways(ways(b2), people[walker].spot)
     assert !link_crosses_wall(old_walker_spot, people[walker].spot, walls(b2))
     check_kept(people, old_threads, old_spots, old_places, old_slots, b1, b2)
-    let _ = old_seated_spot
 
     let desk_people = Vec.filled<Person>(20, enter(NOBODY, 0))
     let desk_members = [

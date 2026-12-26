@@ -207,7 +207,6 @@ test "people standing in the break room keep their place when a building changes
     let members: Vec<Member> = []
     for i in 0..24 { members.push(member("a$i", "p${i % 4}", "lead${i % 4}", false)) }
     admit(mut people, members.clone(), 7)
-    let b0 = building_of(people)
     let standing = slot_of(people, "a8")
     assert people[standing].break_slot == 8 && people[standing].seated == 0.0
     let grown = members.clone()
@@ -219,7 +218,6 @@ test "people standing in the break room keep their place when a building changes
     assert spot_on_ways(ways(b1), now.spot)
     assert room_at(b1, now.spot) is .Some(BREAK_ROOM_NUMBER)
     assert at_spot(now.spot, break_place(b1, 8).spot)
-    let _ = b0
 }
 
 test "an unpinned person put out of an office stands on the way nearest to its old door" {
@@ -519,7 +517,6 @@ test "a walker and a seated person stay in the break room when the building chan
     let members: Vec<Member> = []
     for i in 0..16 { members.push(member("i$i", "p$i", "i$i", false)) }
     admit(mut people, members.clone(), 7)
-    let b0 = building_of(people)
     let walker = slot_of(people, "i8")
     let seated = slot_of(people, "i2")
     assert people[walker].break_slot == 8 && people[walker].seated == 0.0
@@ -542,7 +539,6 @@ test "a walker and a seated person stay in the break room when the building chan
     }
     assert at_spot(people[seated].spot, seated_target) && people[seated].seated == 1.0
     assert at_spot(people[walker].spot, walker_target)
-    let _ = b0
 }
 
 priv fn test_closed_room_at(b: Building, spot: Spot) -> Option<u32> {
@@ -710,7 +706,6 @@ test "a walker and a seated person stay in the break room when the building shri
     let members: Vec<Member> = []
     for i in 0..64 { members.push(member("i$i", "p$i", "i$i", false)) }
     admit(mut people, members.clone(), 7)
-    let b0 = building_of(people)
     let walker = slot_of(people, "i8")
     let seated = slot_of(people, "i2")
     assert people[walker].break_slot == 8 && people[walker].seated == 0.0
@@ -733,7 +728,6 @@ test "a walker and a seated person stay in the break room when the building shri
     }
     assert at_spot(people[seated].spot, seated_target) && people[seated].seated == 1.0
     assert at_spot(people[walker].spot, walker_target)
-    let _ = b0
 }
 
 test "after a plan change nobody lands in a closed room they were not in before" {

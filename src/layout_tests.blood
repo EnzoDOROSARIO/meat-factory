@@ -722,9 +722,7 @@ test "people whose seat only shifts with the break area stay seated when a secon
         assert people[idx].seated == 1.0
         checked += 1
     }
-    let expected = 0u64
-    for seated in before_seated { if seated { expected += 1 } }
-    assert checked == expected
+    assert checked == 7
 }
 
 test "pin of a second and of a third office with a person in the passage in front of the break area: they do not move" {
