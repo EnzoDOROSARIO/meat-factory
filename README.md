@@ -40,6 +40,10 @@ Pinned threads have their own glass office and stay there when idle.
 
 NOTREcode's Board in miniature on the wall by the door: one post-it for each card, one column and one colour for each state. It follows the Board by itself, and a full column ends in a pile. No text of a card is shown.
 
+When an agent changes a card, its character walks to the whiteboard, shows the three dots for a moment, and goes back to what it was doing; changes made close together make one visit. A change made by a person in the page, or with the `notre` command in a shell, gives no visit.
+
+![Three agents at the whiteboard, each with three dots above their head](docs/images/whiteboard.webp)
+
 Turn it on in **Settings > Plugins > Meat factory > Whiteboard**. It is off by default and needs the Board plugin.
 
 ### Moving around

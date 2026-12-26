@@ -224,7 +224,7 @@ export default api => {
                       fontSize: 'var(--notre-text-sm, 13px)',
                       lineHeight: 'normal',
                     })
-                    .children('Shows the Board as a whiteboard with post-its.'),
+                    .children('Shows the Board as a whiteboard with post-its. Agents walk to it when they change a card.'),
                 ),
               h.div
                 .style({ display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-end', minWidth: '0' })

@@ -44,6 +44,7 @@ that). The open space grows with its islands, and offices come and go with the p
 | `src/plan.blood` | The floor plan: the open space with its islands, the open break area, the pinned offices against the far wall, the meeting rooms, the walls, and the ways between them |
 | `src/board.blood` | The Board's five states in their order, and their names |
 | `src/board_reply.blood` | Reads the server's answer about the Board into the whiteboard's columns |
+| `src/board_visits.blood` | Which Board changes are new since the last look, by thread and change number |
 | `src/whiteboard.blood` | The whiteboard on the left wall: its frame, tray, columns, post-its and the pile for more than fit |
 | `src/furniture.blood` | The walls, the desks, the signs and the other furniture |
 | `src/errands.blood` | Visits and meetings: who goes where, and for how long |
