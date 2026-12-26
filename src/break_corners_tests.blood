@@ -371,6 +371,29 @@ test "the fixed layout has one rug, spaced seats and counter stools apart from t
     let _ = area
 }
 
+test "the counter cups sit fully on the worktop" {
+    let area = break_area_layout()
+    let min_x = 100.0f32
+    let max_x = -100.0f32
+    let min_z = 100.0f32
+    let max_z = -100.0f32
+    let cups: Vec<BreakPiece> = []
+    for piece in area.pieces {
+        if piece.kind == BREAK_PIECE_CABINET {
+            min_x = std.f32.min(min_x, piece.x - piece.width * 0.5)
+            max_x = std.f32.max(max_x, piece.x + piece.width * 0.5)
+            min_z = std.f32.min(min_z, piece.z - piece.depth * 0.5)
+            max_z = std.f32.max(max_z, piece.z + piece.depth * 0.5)
+        }
+        if piece.kind == BREAK_PIECE_CUP { cups.push(piece) }
+    }
+    assert cups.len() == 2
+    for cup in cups {
+        assert cup.x - cup.width * 0.5 >= min_x + 0.01 && cup.x + cup.width * 0.5 <= max_x - 0.01
+        assert cup.z - cup.depth * 0.5 >= min_z + 0.01 && cup.z + cup.depth * 0.5 <= max_z - 0.01
+    }
+}
+
 test "a resting person keeps their place when others come and go, and standing people never jump to a freed seat" {
     let people = Vec.filled<Person>(40, enter(NOBODY, 0))
     let base: Vec<Member> = []

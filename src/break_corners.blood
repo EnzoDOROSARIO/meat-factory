@@ -162,7 +162,7 @@ pub fn break_area_layout() -> BreakArea {
     push_model(mut pieces, BREAK_PIECE_CABINET, 4.645, 0.275, 0.0, 0.43, 0.45, 0.45, 0.0)
     push_model(mut pieces, BREAK_PIECE_COFFEE, 4.21, 0.275, 0.0, 0.19, 0.24, 0.177, 0.45)
     push_block(mut pieces, BREAK_PIECE_CUP, 4.71, 0.30, 0.0, 0.075, 0.075, 0.09, 0.45, vec3(0.94, 0.90, 0.82), vec3(0.7, 0.66, 0.6))
-    push_block(mut pieces, BREAK_PIECE_CUP, 4.91, 0.30, 0.0, 0.075, 0.075, 0.09, 0.45, vec3(0.78, 0.42, 0.38), vec3(0.58, 0.30, 0.27))
+    push_block(mut pieces, BREAK_PIECE_CUP, 4.80, 0.30, 0.0, 0.075, 0.075, 0.09, 0.45, vec3(0.78, 0.42, 0.38), vec3(0.58, 0.30, 0.27))
     push_sofa(mut pieces, spots[0], spots[1])
     push_sofa(mut pieces, spots[2], spots[3])
     push_armchair(mut pieces, spots[4])
