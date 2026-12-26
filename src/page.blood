@@ -49,6 +49,7 @@ extern service Page {
     fn read_model(name: [u8], mut into: [u8]) = "page_read_model";
     /// Runs `operation` on the server after `wait` milliseconds, then calls `office_answer` with `notes` and the reply.
     fn ask(operation: [u8], input: [u8], wait: u32, notes: [u8]) = "page_ask";
+    fn now() -> u64 = "page_now";
 }
 
 priv const FRAGMENT_SHADER: u32 = 0x8B30
@@ -288,7 +289,7 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
     let b = building_of(office.people)
     move_to(mut office, b, [])
     build_network(mut office.network, b)
-    send(first_question())
+    send(first_question(Page.now()))
 }
 
 /// Lets everyone go on for `seconds` and draws the office on a canvas of `width` by `height` pixels.
@@ -365,9 +366,10 @@ pub fn office_motion(mut office: Office, reduced: bool) { office.reduced = reduc
 @export("office_answer")
 pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32, seconds: f32) needs { WebGl, Page } {
     let missed = office.missed_seconds + seconds
+    let now = Page.now()
     // Not JSON means that nothing is remembered yet, or that the server did not answer.
-    let remembered = std.json.decode_bytes<Notes>(notes) catch { std.json.Bad { .. } => first_question().notes }
-    let answered = try answer(remembered.clone(), reply)
+    let remembered = std.json.decode_bytes<Notes>(notes) catch { std.json.Bad { .. } => first_question(now).notes }
+    let answered = try answer(remembered.clone(), reply, now)
     match answered {
         .Ok(a) => {
             let next = a.next
@@ -397,6 +399,6 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32, se
                 send(next)
             }
         }
-        .Err(_) => send(unanswered(move remembered)),
+        .Err(_) => send(unanswered(move remembered, now)),
     }
 }

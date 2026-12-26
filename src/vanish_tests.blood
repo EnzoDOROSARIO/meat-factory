@@ -547,7 +547,7 @@ test "presence rounds with children and subagents never appear or disappear off 
         s.idle = []
         s.done = []
         s.unknown = []
-        let next = first_question()
+        let next = first_question(s.now)
         let people = Vec.filled<Person>(256, enter(NOBODY, 0))
         let runner = test_step()
         let errands = Errands {}

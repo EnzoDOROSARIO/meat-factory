@@ -104,6 +104,7 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
         wait,
         notes: bytes(notes, notesLength).slice(),
       }),
+    page_now: () => BigInt(Date.now()),
   }
 }
 
