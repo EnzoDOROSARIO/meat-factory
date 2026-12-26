@@ -186,33 +186,36 @@ const openOffice = gl => {
   }
 }
 
-/** The threads an agent works in now. One agent per thread: a run of another kind (a trigger, a landing) is nobody. */
-const workingAgents = runs => [
-  ...new Set(
-    runs
-      .filter(run => run.kind === 'agent.turn' || (run.kind.startsWith('agent.external.') && run.agent !== undefined))
-      .map(run => run.threadId)
-      .filter(thread => typeof thread === 'string'),
-  ),
-]
+/** The threads of these runs' agents. One agent per thread: a run of another kind (a trigger, a landing) is nobody. */
+const agentsOfRuns = runs =>
+  runs
+    .filter(run => run.kind === 'agent.turn' || (run.kind.startsWith('agent.external.') && run.agent !== undefined))
+    .map(run => run.threadId)
+    .filter(thread => typeof thread === 'string')
 
 /**
- * Reads the threads the viewer pinned. No operation lists them, and asking every thread for its facts is too much for
- * every refresh, so it does that only when the number of pins changes or a pinned thread no longer is.
+ * Reads the threads whose agent is in the office: the working ones, and the ones the viewer pinned.
+ *
+ * - A subagent that a CLI (Claude Code) started by itself has a thread but no run, so `runs.list` misses it:
+ *   `threads.counts` names the subagents that work or wait, and their facts say which of the two.
+ * - No operation lists the pinned threads, and asking every thread for its facts is too much for every refresh, so that
+ *   happens only when the number of pins changes or a pinned thread no longer is.
  */
-const makePinnedThreads = ({ Effect, invoke }) => {
+const makePresentThreads = ({ Effect, invoke }) => {
   let pinned = []
-  let count = 0
+  let pinnedCount = 0
 
-  const pinnedAmong = threads =>
+  const factsOf = threads =>
     Effect.gen(function* () {
       const found = []
       for (let from = 0; from < threads.length; from += 100) {
         const { facts } = yield* invoke('threads.facts', { threads: threads.slice(from, from + 100) })
-        found.push(...facts.filter(fact => fact.pinned).map(fact => fact.thread))
+        found.push(...facts)
       }
       return found
     })
+
+  const pinnedIn = facts => facts.filter(fact => fact.pinned).map(fact => fact.thread)
 
   const allThreads = Effect.gen(function* () {
     const ids = []
@@ -226,11 +229,19 @@ const makePinnedThreads = ({ Effect, invoke }) => {
   })
 
   return Effect.gen(function* () {
+    const runs = yield* invoke('runs.list', { states: ['running'], limit: 1000 })
     const counts = yield* invoke('threads.counts', {})
-    if (counts.pinned === count && (yield* pinnedAmong(pinned)).length === pinned.length) return pinned
-    pinned = counts.pinned === 0 ? [] : yield* pinnedAmong(yield* allThreads)
-    count = counts.pinned
-    return pinned
+    const subagents = counts.activeSubagents.map(subagent => subagent.thread)
+    const facts = yield* factsOf([...new Set([...pinned, ...subagents])])
+
+    const stillPinned = new Set(pinnedIn(facts))
+    if (counts.pinned !== pinnedCount || !pinned.every(thread => stillPinned.has(thread))) {
+      pinned = counts.pinned === 0 ? [] : pinnedIn(yield* factsOf(yield* allThreads))
+      pinnedCount = counts.pinned
+    }
+
+    const working = facts.filter(fact => fact.state === 'working').map(fact => fact.thread)
+    return [...new Set([...agentsOfRuns(runs), ...working, ...pinned])]
   })
 }
 
@@ -246,11 +257,10 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
         opened => Effect.sync(() => opened.close()),
       )
       // A read that fails (the server restarts) keeps everyone walking until the next one answers.
-      const pinnedThreads = makePinnedThreads({ Effect, invoke })
-      const refresh = Effect.gen(function* () {
-        const runs = yield* invoke('runs.list', { states: ['running'], limit: 1000 })
-        office.update([...workingAgents(runs), ...(yield* pinnedThreads)])
-      }).pipe(Effect.ignore)
+      const refresh = makePresentThreads({ Effect, invoke }).pipe(
+        Effect.map(threads => office.update(threads)),
+        Effect.ignore,
+      )
       return yield* refresh.pipe(Effect.andThen(Effect.sleep(refreshEvery)), Effect.forever)
     }),
   )
