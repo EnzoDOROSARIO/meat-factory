@@ -1,0 +1,403 @@
+namespace meat_factory
+
+pub const TALK_TURN_SECONDS: f32 = 1.4
+pub const TALK_GROW_SECONDS: f32 = 0.2
+pub const TALK_GAP: f32 = 0.10
+pub const TALK_HEAD_TOP: f32 = 2.7 * MODEL_SCALE
+pub const TALK_WIDTH: f32 = 0.64
+pub const TALK_HEIGHT: f32 = 0.40
+priv const TALK_REFERENCE_EYE: f32 = 16.0
+priv const TALK_NEAREST_SCALE: f32 = 0.42
+priv const TALK_FURTHEST_SCALE: f32 = 1.8
+priv const TALK_TAIL_HEIGHT: f32 = 0.08
+priv const TALK_TAIL_HALF: f32 = 0.07
+priv const TALK_CORNER: f32 = 0.085
+priv const TALK_EDGE: f32 = 0.018
+priv const TALK_DOT_RADIUS: f32 = 0.044
+priv const TALK_DOT_STEP: f32 = 0.155
+priv const TALK_SIGN_MARGIN: f32 = 0.004
+priv const TALK_MAX_SIGNS: u64 = 256
+priv const TALK_FILL_COLOR: Vec3 = Vec3 { x: 0.972549, y: 0.976471, z: 0.984314 }
+priv const TALK_EDGE_COLOR: Vec3 = Vec3 { x: 0.690196, y: 0.713725, z: 0.760784 }
+priv const TALK_DOT_COLOR: Vec3 = Vec3 { x: 0.113725, y: 0.129412, z: 0.160784 }
+
+@repr(C) @derive(Copy)
+pub struct TalkSign {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    width: f32 = 0.0
+    height: f32 = 0.0
+}
+
+@repr(C)
+pub struct TalkSigns {
+    count: u16 = 0
+    items: [TalkSign; 256] = [TalkSign {}; 256]
+}
+
+pub fn talk_signs(b: Building, signs: [Sign], written: [f32]) -> TalkSigns {
+    let out = TalkSigns { count: 0, items: [TalkSign {}; 256] }
+    let places = sign_places(signs)
+    let r = b.rooms[0]
+    let size: f32 = 0.24 / SIGN_HEIGHT
+    for n in 0..signs.len() {
+        if places[n] is .None { continue }
+        let text_width = if n < written.len() { written[n] } else { 0.0 }
+        let width = std.f32.max(text_width - 32.0, 0.0) * size * UNIT
+        let height = (SIGN_HEIGHT - 32.0) * size * UNIT
+        for island in signs[n].islands {
+            let at = out.count.to_u64()
+            if at >= TALK_MAX_SIGNS { break }
+            let corner = island_corner(r, island.to_u64())
+            let rows = std.num.max((r.islands[island.to_u64()] + 1) / 2, 1)
+            let middle = corner.z + rows.to_f32() * 0.5
+            let s = stance(b, r, Spot { x: corner.x + 1.0, z: middle, heading: CAMERA_HEADING }, 0.0)
+            out.items[at] = TalkSign { x: s.x, y: (1.02 + 0.12) * UNIT, z: s.z, width: width, height: height }
+            out.count += 1
+        }
+    }
+    out
+}
+
+pub fn desk_islands(people: [Person], b: Building) -> [u32; 256] {
+    let desks: [u32; 256] = [NO_DESK; 256]
+    let count = std.num.min(people.len(), 256)
+    for i in 0..count {
+        let p = people[i]
+        if p.thread == NOBODY || !p.entered || p.leaving || p.gone || p.delay > 0.0 || !p.works ||
+            p.place.office || p.place.room != OPEN_SPACE_ROOM_NUMBER { continue }
+        if p.goal_kind != GOAL_DESK || p.gait > 0.0 { continue }
+        if !at_spot(p.spot, own_desk(b, p)) || !at_spot(p.spot, p.goal) { continue }
+        desks[i] = p.place.island
+    }
+    desks
+}
+
+priv fn can_talk(p: Person) -> bool {
+    drawn(p) && p.entered && !p.leaving
+}
+
+pub fn talking(people: [Person], b: Building, errands: Errands) -> [bool; 256] {
+    let out: [bool; 256] = [false; 256]
+    let count = std.num.min(people.len(), 256)
+    let desks = desk_islands(people, b)
+    for i in 0..count {
+        let visit = errands.visits[i]
+        if visit.state != VISIT_STAYING && visit.state != VISIT_FINISHING { continue }
+        let target = visit.target.to_u64()
+        if target >= count || !can_talk(people[i]) || !can_talk(people[target]) { continue }
+        let p = people[i]
+        let t = people[target]
+        if target_moving(t) || p.goal_kind != GOAL_BESIDE || p.seated > 0.001 { continue }
+        if !spot_same(p.spot, p.goal) || !beside_connected(people, b, i, target) { continue }
+        out[i] = true
+        out[target] = true
+    }
+    let arrived = errand_arrivals(people, b, errands)
+    for r in 0..MEETING_ROOMS {
+        let room = errands.rooms[r]
+        if room.phase == ROOM_FREE { continue }
+        let ready = 0u64
+        for j in 0..room.count.to_u64() {
+            let who = room.members[j].person.to_u64()
+            if who < count && arrived[who] && can_talk(people[who]) { ready += 1 }
+        }
+        if ready < 2 { continue }
+        for j in 0..room.count.to_u64() {
+            let who = room.members[j].person.to_u64()
+            if who < count && arrived[who] && can_talk(people[who]) { out[who] = true }
+        }
+    }
+    for k in 0..errands.desk_talk_count.to_u64() {
+        let talk = errands.desk_talks[k]
+        let a = talk.a.to_u64()
+        let c = talk.b.to_u64()
+        if a >= count || c >= count || talk.time <= 0.0 { continue }
+        if !can_talk(people[a]) || !can_talk(people[c]) { continue }
+        if desks[a] == NO_DESK || desks[a] != desks[c] { continue }
+        out[a] = true
+        out[c] = true
+    }
+    out
+}
+
+pub fn step_talk(mut people: [Person], b: Building, errands: Errands, seconds: f32) {
+    let speaking = talking(people, b, errands)
+    let count = std.num.min(people.len(), 256)
+    for i in 0..count {
+        if speaking[i] {
+            people[i].talk += seconds
+        } else {
+            people[i].talk = 0.0
+        }
+    }
+}
+
+pub fn talk_phase(slot: u64) -> f32 {
+    let bits = slot & 0xFFFF
+    let turned: u64 = 0
+    for _ in 0..16 {
+        turned = (turned << 1) | (bits & 1)
+        bits >>= 1
+    }
+    turned.to_f32() / 65536.0
+}
+
+priv fn soft_step(t: f32) -> f32 {
+    let c = std.f32.clamp(t, 0.0, 1.0)
+    c * c * (3.0 - 2.0 * c)
+}
+
+pub fn talk_dot(elapsed: f32, phase: f32, index: u64, reduced: bool) -> f32 {
+    if reduced { return 1.0 }
+    let turn = std.f32.rem_euclid(elapsed / TALK_TURN_SECONDS + phase, 1.0)
+    let start = index.to_f32() * 0.16
+    if turn < start { return 0.0 }
+    if turn < start + 0.14 { return soft_step((turn - start) / 0.14) }
+    if turn < 0.78 { return 1.0 }
+    if turn < 0.90 { return 1.0 - soft_step((turn - 0.78) / 0.12) }
+    0.0
+}
+
+pub fn talk_anchor(people: [Person], b: Building, person: u64) -> Vec3 {
+    let p = people[person]
+    let body = place_stance(b, p.spot, p.seated, p.sits_backwards)
+    vec3(body.x, TALK_HEAD_TOP + TALK_GAP, body.z)
+}
+
+priv fn talk_size(eye: Vec3) -> f32 {
+    std.f32.clamp(eye.y / TALK_REFERENCE_EYE, TALK_NEAREST_SCALE, TALK_FURTHEST_SCALE)
+}
+
+@derive(Copy)
+priv struct Screen { x: f32, y: f32 }
+
+@derive(Copy)
+priv struct Bounds { min_x: f32, max_x: f32, min_y: f32, max_y: f32 }
+
+priv fn project(m: [f32], p: Vec3) -> Option<Screen> {
+    let x = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]
+    let y = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]
+    let w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]
+    if w <= 0.0001 { return .None }
+    .Some(Screen { x: x / w, y: y / w })
+}
+
+priv fn bubble_bounds(
+    m: [f32], rx: f32, rz: f32, x: f32, y: f32, z: f32, width: f32, height: f32,
+) -> Option<Bounds> {
+    let out = Bounds {
+        min_x: std.f32.INFINITY, max_x: -std.f32.INFINITY, min_y: std.f32.INFINITY, max_y: -std.f32.INFINITY,
+    }
+    for sx in [-0.5f32, 0.5] {
+        let wx = x + rx * sx * width
+        let wz = z + rz * sx * width
+        for dy in [0.0f32, height] {
+            let .Some(at) = project(m, vec3(wx, y + dy, wz)) else { return .None }
+            out.min_x = std.f32.min(out.min_x, at.x)
+            out.max_x = std.f32.max(out.max_x, at.x)
+            out.min_y = std.f32.min(out.min_y, at.y)
+            out.max_y = std.f32.max(out.max_y, at.y)
+        }
+    }
+    .Some(out)
+}
+
+priv fn sign_bounds(m: [f32], sign: TalkSign) -> Option<Bounds> {
+    let (sin, cos) = std.f32.sin_cos(CAMERA_HEADING)
+    let rx = cos
+    let rz = -sin
+    let out = Bounds {
+        min_x: std.f32.INFINITY, max_x: -std.f32.INFINITY, min_y: std.f32.INFINITY, max_y: -std.f32.INFINITY,
+    }
+    for sx in [-0.5f32, 0.5] {
+        let wx = sign.x + rx * sx * sign.width
+        let wz = sign.z + rz * sx * sign.width
+        for sy in [-0.5f32, 0.5] {
+            let .Some(at) = project(m, vec3(wx, sign.y + sy * sign.height, wz)) else { return .None }
+            out.min_x = std.f32.min(out.min_x, at.x)
+            out.max_x = std.f32.max(out.max_x, at.x)
+            out.min_y = std.f32.min(out.min_y, at.y)
+            out.max_y = std.f32.max(out.max_y, at.y)
+        }
+    }
+    .Some(out)
+}
+
+priv fn overlap(a: Bounds, b: Bounds) -> bool {
+    a.min_x < b.max_x && a.max_x > b.min_x && a.min_y < b.max_y && a.max_y > b.min_y
+}
+
+priv fn world_y_for_screen_y(m: [f32], x: f32, z: f32, target: f32) -> f32 {
+    let a = m[5]
+    let b = m[1] * x + m[9] * z + m[13]
+    let c = m[7]
+    let d = m[3] * x + m[11] * z + m[15]
+    (target * d - b) / (a - target * c)
+}
+
+priv fn lift_bubble(
+    m: [f32], signs: TalkSigns, anchor: Vec3, width: f32, height: f32,
+) -> Vec3 {
+    let (sin, cos) = std.f32.sin_cos(CAMERA_HEADING)
+    let rx = cos
+    let rz = -sin
+    let y = anchor.y
+    let rounds = 0u64
+    while rounds < TALK_MAX_SIGNS + 1 {
+        rounds += 1
+        let .Some(bubble) = bubble_bounds(m, rx, rz, anchor.x, y, anchor.z, width, height) else { break }
+        let raised = false
+        let next_y = y
+        for k in 0..signs.count.to_u64() {
+            let .Some(sign) = sign_bounds(m, signs.items[k]) else { continue }
+            if !overlap(bubble, sign) { continue }
+            let higher = world_y_for_screen_y(m, anchor.x, anchor.z, sign.max_y + TALK_SIGN_MARGIN)
+            if higher > next_y {
+                next_y = higher
+                raised = true
+            }
+        }
+        if !raised { break }
+        y = next_y
+    }
+    vec3(anchor.x, y, anchor.z)
+}
+
+priv fn push_at(
+    mut out: Vec<Vertex>, s: Stance, base_y: f32, lx: f32, ly: f32, lz: f32, color: Vec3, tex: Texel,
+) {
+    out.push(vertex(s, vec3(lx, base_y + ly, lz), color, tex))
+}
+
+priv fn round_rect_point(cx: f32, cy: f32, w: f32, h: f32, r: f32, step: u64, seg: u64) -> (f32, f32) {
+    let angle = (step % (seg * 4)).to_f32() * std.f32.HALF_PI / seg.to_f32()
+    let (sn, cs) = std.f32.sin_cos(angle)
+    let hw = w * 0.5 - r
+    let hh = h * 0.5 - r
+    let quadrant = (step / seg) % 4
+    let (ox, oy) = if quadrant == 0 {
+        (hw, hh)
+    } else if quadrant == 1 {
+        (-hw, hh)
+    } else if quadrant == 2 {
+        (-hw, -hh)
+    } else {
+        (hw, -hh)
+    }
+    (cx + ox + r * cs, cy + oy + r * sn)
+}
+
+priv fn put_round_rect(
+    mut out: Vec<Vertex>, s: Stance, base_y: f32, cx: f32, cy: f32, w: f32, h: f32, r: f32, z: f32,
+    color: Vec3, tex: Texel,
+) {
+    let seg = 4u64
+    let total = seg * 4
+    let (first_x, first_y) = round_rect_point(cx, cy, w, h, r, 0, seg)
+    let prev_x = first_x
+    let prev_y = first_y
+    for i in 1..=total {
+        let (next_x, next_y) = if i == total {
+            (first_x, first_y)
+        } else {
+            round_rect_point(cx, cy, w, h, r, i, seg)
+        }
+        put_round_triangle(
+            mut out, s, base_y, cx, cy, prev_x, prev_y, next_x, next_y, z, color, tex,
+        )
+        prev_x = next_x
+        prev_y = next_y
+    }
+}
+
+priv fn put_round_triangle(
+    mut out: Vec<Vertex>, s: Stance, base_y: f32, cx: f32, cy: f32, ax: f32, ay: f32, bx: f32, by: f32,
+    z: f32, color: Vec3, tex: Texel,
+) {
+    push_at(mut out, s, base_y, cx, cy, z, color, tex)
+    push_at(mut out, s, base_y, ax, ay, z, color, tex)
+    push_at(mut out, s, base_y, bx, by, z, color, tex)
+}
+
+priv fn put_disc(
+    mut out: Vec<Vertex>, s: Stance, base_y: f32, cx: f32, cy: f32, radius: f32, z: f32, color: Vec3, tex: Texel,
+) {
+    if radius <= 0.00001 { return }
+    let seg = 12u64
+    let prev = 0.0f32
+    let prev_y = 0.0f32
+    let (s0, c0) = std.f32.sin_cos(0.0)
+    prev = cx + radius * c0
+    prev_y = cy + radius * s0
+    for i in 1..=seg {
+        let angle = i.to_f32() * std.f32.TAU / seg.to_f32()
+        let (sn, cs) = std.f32.sin_cos(angle)
+        let nx = cx + radius * cs
+        let ny = cy + radius * sn
+        push_at(mut out, s, base_y, cx, cy, z, color, tex)
+        push_at(mut out, s, base_y, prev, prev_y, z, color, tex)
+        push_at(mut out, s, base_y, nx, ny, z, color, tex)
+        prev = nx
+        prev_y = ny
+    }
+}
+
+pub fn draw_talk(
+    people: [Person], b: Building, errands: Errands, signs: TalkSigns, eye: Vec3, aspect: f32, reduced: bool,
+) -> Vec<Vertex> {
+    let out: Vec<Vertex> = []
+    let speaking = talking(people, b, errands)
+    let m = camera_matrix(eye, aspect)
+    let (sin, cos) = std.f32.sin_cos(CAMERA_HEADING)
+    let tex = white()
+    let size = talk_size(eye)
+    let width = TALK_WIDTH * size
+    let height = TALK_HEIGHT * size
+    let count = std.num.min(people.len(), 256)
+    for i in 0..count {
+        if !speaking[i] { continue }
+        let elapsed = people[i].talk
+        if !reduced && elapsed <= 0.0 { continue }
+        let grow = if reduced { 1.0 } else { soft_step(elapsed / TALK_GROW_SECONDS) }
+        if grow <= 0.0 { continue }
+        let anchor0 = talk_anchor(people, b, i)
+        let anchor = lift_bubble(m, signs, anchor0, width, height)
+        let s = Stance { x: anchor.x, z: anchor.z, sin: sin, cos: cos }
+        let sc = size * grow
+        let w = TALK_WIDTH * sc
+        let h = TALK_HEIGHT * sc
+        let tail = TALK_TAIL_HEIGHT * sc
+        let body_h = h - tail
+        let cy = (tail + h) * 0.5
+        let r = TALK_CORNER * sc
+        let edge = TALK_EDGE * sc
+        let tail_half = TALK_TAIL_HALF * sc
+        let z_inner = 0.001
+        let z_dot = 0.002
+        put_round_rect(mut out, s, anchor.y, 0.0, cy, w, body_h, r, 0.0, TALK_EDGE_COLOR, tex)
+        push_at(mut out, s, anchor.y, -tail_half, tail + 0.01 * sc, 0.0, TALK_EDGE_COLOR, tex)
+        push_at(mut out, s, anchor.y, tail_half, tail + 0.01 * sc, 0.0, TALK_EDGE_COLOR, tex)
+        push_at(mut out, s, anchor.y, 0.0, 0.0, 0.0, TALK_EDGE_COLOR, tex)
+        put_round_rect(
+            mut out, s, anchor.y, 0.0, cy, w - 2.0 * edge, body_h - 2.0 * edge, r - edge, z_inner,
+            TALK_FILL_COLOR, tex,
+        )
+        push_at(
+            mut out, s, anchor.y, -(tail_half - edge * 0.8), tail + edge * 1.2, z_inner, TALK_FILL_COLOR, tex,
+        )
+        push_at(
+            mut out, s, anchor.y, tail_half - edge * 0.8, tail + edge * 1.2, z_inner, TALK_FILL_COLOR, tex,
+        )
+        push_at(mut out, s, anchor.y, 0.0, edge * 1.4, z_inner, TALK_FILL_COLOR, tex)
+        let phase = talk_phase(i)
+        for dot in 0..3 {
+            let grow_dot = talk_dot(elapsed, phase, dot, reduced)
+            let radius = TALK_DOT_RADIUS * sc * grow_dot
+            let cx = (dot.to_f32() - 1.0) * TALK_DOT_STEP * sc
+            put_disc(mut out, s, anchor.y, cx, cy, radius, z_dot, TALK_DOT_COLOR, tex)
+        }
+    }
+    out
+}

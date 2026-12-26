@@ -34,6 +34,7 @@ pub struct Person {
     beat: f32
     /// State of their random number generator.
     seed: u32
+    talk: f32
 }
 
 /// A box standing in someone's own space: `at` is its centre, `size` its full extent. It swings about the height
@@ -112,7 +113,7 @@ priv fn enter(thread: u64, seed: u32) -> Person {
         goal_kind: GOAL_DESK,
         errand: Goal.Own, sits_backwards: false, spot: nowhere, goal: nowhere, corner: nowhere, has_corner: false,
         delay: 0.0, seconds_until_move: 0.0,
-        seated: 0.0, gait: 0.0, beat: 0.0, seed: seed,
+        seated: 0.0, gait: 0.0, beat: 0.0, seed: seed, talk: 0.0,
     }
     p.character = (random(mut p) * CHARACTERS.to_f32()).to_u32()
     p.beat = random(mut p) * std.f32.TAU
@@ -550,6 +551,7 @@ priv fn admit_clear(mut p: Person) {
     p.slot_pending = false
     p.break_slot = NO_BREAK
     p.place = Place { room: 0, island: 0, seat: 0, office: false }
+    p.talk = 0.0
 }
 
 pub fn admit(mut people: [Person], members: [Member], seed: u32) {
@@ -585,7 +587,9 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
         if people[i].gone {
             if people[i].thread != NOBODY {
                 gone_at.push(i)
-                gone_saved.push(people[i])
+                let saved = people[i]
+                saved.talk = 0.0
+                gone_saved.push(saved)
             }
             admit_clear(mut people[i])
         }

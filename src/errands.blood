@@ -3,6 +3,8 @@ namespace meat_factory
 pub const MEETING_ROOMS: u64 = 2
 pub const MAX_WAITING_ERRANDS: u64 = 16
 pub const MAX_PEOPLE: u64 = 256
+pub const NO_DESK: u32 = 0xFFFF_FFFF
+priv const MAX_DESK_TALKS: u64 = 2048
 
 pub const VISIT_STAY_SECONDS: f32 = 4.0
 pub const VISIT_WALK_LIMIT_SECONDS: f32 = 60.0
@@ -81,16 +83,111 @@ priv struct Waiting {
 }
 
 @repr(C)
+@derive(Copy)
+priv struct DeskTalk {
+    a: u8 = 0
+    b: u8 = 0
+    time: f32 = 0.0
+}
+
+@repr(C)
 pub struct Errands {
     visits: [Visit; 256] = [Visit {}; 256]
     rooms: [Meeting; 2] = [Meeting {}; 2]
     waiting: [Waiting; 16] = [Waiting {}; 16]
     waiting_count: u8 = 0
+    desks: [u32; 256] = [NO_DESK; 256]
+    desk_talks: [DeskTalk; 2048] = [DeskTalk {}; 2048]
+    desk_talk_count: u16 = 0
 }
 
 priv fn clear_visit(mut errands: Errands, person: u64) {
     errands.visits[person] = Visit {}
 }
+
+pub fn set_desks(mut errands: Errands, desks: [u32; 256]) {
+    errands.desks = desks
+    prune_desk_talks(mut errands)
+}
+
+priv fn same_desk(desks: [u32; 256], a: u8, b: u8) -> bool {
+    let island = desks[a.to_u64()]
+    island != NO_DESK && island == desks[b.to_u64()]
+}
+
+priv fn desk_talk_index(errands: Errands, a: u8, b: u8) -> Option<u64> {
+    for i in 0..errands.desk_talk_count.to_u64() {
+        let talk = errands.desk_talks[i]
+        if (talk.a == a && talk.b == b) || (talk.a == b && talk.b == a) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn remove_desk_talk(mut errands: Errands, at: u64) {
+    let count = errands.desk_talk_count.to_u64()
+    for i in at..count - 1 {
+        let next = errands.desk_talks[i + 1]
+        errands.desk_talks[i] = next
+    }
+    errands.desk_talks[count - 1] = DeskTalk {}
+    errands.desk_talk_count -= 1
+}
+
+priv fn clear_desk_talks_of(mut errands: Errands, person: u8) {
+    let i = 0
+    while i < errands.desk_talk_count.to_u64() {
+        let talk = errands.desk_talks[i]
+        if talk.a == person || talk.b == person {
+            remove_desk_talk(mut errands, i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn prune_desk_talks(mut errands: Errands) {
+    let i = 0
+    while i < errands.desk_talk_count.to_u64() {
+        let talk = errands.desk_talks[i]
+        if !same_desk(errands.desks, talk.a, talk.b) {
+            remove_desk_talk(mut errands, i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn start_desk_talk(mut errands: Errands, a: u8, b: u8) {
+    if desk_talk_index(errands, a, b) is .Some(at) {
+        errands.desk_talks[at].time = VISIT_STAY_SECONDS
+        return
+    }
+    prune_desk_talks(mut errands)
+    let count = errands.desk_talk_count.to_u64()
+    let at = if count < MAX_DESK_TALKS {
+        errands.desk_talk_count += 1
+        count
+    } else {
+        let shortest = 0u64
+        let least = errands.desk_talks[0].time
+        for i in 1..count {
+            if errands.desk_talks[i].time < least {
+                least = errands.desk_talks[i].time
+                shortest = i
+            }
+        }
+        shortest
+    }
+    let (low, high) = if a < b { (a, b) } else { (b, a) }
+    errands.desk_talks[at] = DeskTalk { a: low, b: high, time: VISIT_STAY_SECONDS }
+}
+
+pub fn desk_talking_to(errands: Errands, person: u64, other: u64) -> bool {
+    if person >= MAX_PEOPLE || other >= MAX_PEOPLE { return false }
+    desk_talk_index(errands, person.to_u8(), other.to_u8()) is .Some(_)
+}
+
+pub fn desk_talk_count(errands: Errands) -> u64 { errands.desk_talk_count.to_u64() }
 
 priv fn among(people: [u8; 16], count: u64, person: u8) -> bool {
     for i in 0..count {
@@ -263,6 +360,10 @@ priv fn start_meeting(mut errands: Errands, room: u64, people: [u8; 16], count: 
     }
     preempt_visits_for_start(mut errands, people, count)
     drop_visits_inside_meetings(mut errands)
+    for i in 0..count {
+        clear_desk_talks_of(mut errands, people[i])
+        errands.desks[people[i].to_u64()] = NO_DESK
+    }
 }
 
 priv fn start_one(mut errands: Errands) -> bool {
@@ -273,9 +374,15 @@ priv fn start_one(mut errands: Errands) -> bool {
             let target = waiting.people[1]
             if !can_start_visit(errands, sender, target) { continue }
             remove_waiting(mut errands, i)
+            if same_desk(errands.desks, sender, target) {
+                start_desk_talk(mut errands, sender, target)
+                return true
+            }
             errands.visits[sender.to_u64()].state = VISIT_WALKING
             errands.visits[sender.to_u64()].target = target
             errands.visits[sender.to_u64()].time = 0.0
+            errands.desks[sender.to_u64()] = NO_DESK
+            clear_desk_talks_of(mut errands, sender)
             return true
         }
         if waiting.kind == WAITING_MEETING {
@@ -296,16 +403,25 @@ priv fn start_waiting(mut errands: Errands) {
 
 priv fn begin_visit(mut errands: Errands, sender: u8, target: u8) {
     if has_visit(errands, sender, target) { return }
+    if errands.visits[sender.to_u64()].state == 0 && !in_running_meeting(errands, sender) &&
+        same_desk(errands.desks, sender, target) {
+        start_desk_talk(mut errands, sender, target)
+        return
+    }
     let reverse = errands.visits[target.to_u64()]
     if errands.visits[sender.to_u64()].state == 0 && reverse.target == sender &&
         (reverse.state == VISIT_WALKING || reverse.state == VISIT_STAYING) {
         errands.visits[sender.to_u64()] = Visit { state: reverse.state, target: target, time: reverse.time }
+        errands.desks[sender.to_u64()] = NO_DESK
+        clear_desk_talks_of(mut errands, sender)
         return
     }
     if can_start_visit(errands, sender, target) {
         errands.visits[sender.to_u64()].state = VISIT_WALKING
         errands.visits[sender.to_u64()].target = target
         errands.visits[sender.to_u64()].time = 0.0
+        errands.desks[sender.to_u64()] = NO_DESK
+        clear_desk_talks_of(mut errands, sender)
     } else {
         enqueue_visit(mut errands, sender, target)
     }
@@ -441,6 +557,21 @@ pub fn step_errands_waiting(
         }
     }
 
+    let d = 0
+    while d < errands.desk_talk_count.to_u64() {
+        let talk = errands.desk_talks[d]
+        if !same_desk(errands.desks, talk.a, talk.b) {
+            remove_desk_talk(mut errands, d)
+        } else {
+            let left = talk.time - seconds
+            if left <= 0.0 {
+                remove_desk_talk(mut errands, d)
+            } else {
+                errands.desk_talks[d].time = left
+                d += 1
+            }
+        }
+    }
     start_waiting(mut errands)
 }
 
@@ -472,6 +603,8 @@ pub fn leave(mut errands: Errands, person: u32) {
     if person.to_u64() >= MAX_PEOPLE { return }
     let who = person.to_u8()
     clear_visit(mut errands, person.to_u64())
+    clear_desk_talks_of(mut errands, who)
+    errands.desks[person.to_u64()] = NO_DESK
     for i in 0..MAX_PEOPLE {
         if errands.visits[i].state != 0 && errands.visits[i].target == who {
             clear_visit(mut errands, i)

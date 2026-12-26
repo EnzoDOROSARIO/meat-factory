@@ -1,0 +1,615 @@
+namespace meat_factory
+
+priv fn talk_people(count: u64) -> Vec<Person> {
+    Vec.filled<Person>(count, trial_person(0))
+}
+
+priv fn talk_empty_signs() -> TalkSigns {
+    TalkSigns { count: 0, items: [TalkSign {}; 256] }
+}
+
+priv fn talk_same_place(a: Spot, b: Spot) -> bool {
+    std.f32.abs(a.x - b.x) < 0.002 && std.f32.abs(a.z - b.z) < 0.002
+}
+
+priv fn talk_all_quiet(people: [Person]) -> bool {
+    for p in people {
+        if p.thread != NOBODY && p.talk != 0.0 { return false }
+    }
+    true
+}
+
+priv fn talk_desk_scene(threads: [str]) -> (Vec<Person>, Building, u64) {
+    let people = talk_people(8)
+    let members: Vec<Member> = []
+    for thread in threads { members.push(member(thread, "p", "lead", true)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let at = slot_of(people, threads[0])
+    (people, b, at)
+}
+
+test "a visit has no bubble while walking, both from arrival, and none at the ending step" {
+    let runner = test_step()
+    let people = talk_people(16)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    assert errands.visits[sa].state == VISIT_WALKING
+    let walking = true
+    let arrived = false
+    for _ in 0..4000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[sa].state == VISIT_WALKING {
+            let has = talking(people, b, errands)
+            assert !has[sa] && !has[sb] && people[sa].talk == 0.0 && people[sb].talk == 0.0
+        } else {
+            walking = false
+            arrived = errands.visits[sa].state == VISIT_STAYING
+            break
+        }
+    }
+    assert !walking && arrived
+    let has = talking(people, b, errands)
+    assert has[sa] && has[sb] && people[sa].talk > 0.0 && people[sb].talk > 0.0
+    let ended = false
+    let last_a = people[sa].spot
+    let last_b = people[sb].spot
+    for _ in 0..4000 {
+        last_a = people[sa].spot
+        last_b = people[sb].spot
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[sa].state == 0 {
+            ended = true
+            assert talking(people, b, errands)[sa] == false && talking(people, b, errands)[sb] == false
+            assert people[sa].talk == 0.0 && people[sb].talk == 0.0
+            assert talk_same_place(people[sa].spot, last_a) && talk_same_place(people[sb].spot, last_b)
+            assert goal_of(errands, sa.to_u32()) == Goal.Own
+            break
+        }
+        let has = talking(people, b, errands)
+        assert has[sa] && has[sb]
+    }
+    assert ended
+}
+
+test "a meeting bubbles once two arrived, gives the third theirs on arrival, and all lose them at the end" {
+    let runner = test_step()
+    let people = talk_people(16)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true), member("c", "p", "c", true),
+    ], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    let sc = slot_of(people, "c")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b", "c"])], people, mut errands)
+    assert errands.rooms[0].phase != ROOM_FREE
+    let saw_one = false
+    let saw_two = false
+    let saw_three = false
+    let all_met = false
+    for _ in 0..5000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        let got = errand_arrivals(people, b, errands)
+        let has = talking(people, b, errands)
+        let count = (if got[sa] { 1u64 } else { 0 }) + (if got[sb] { 1u64 } else { 0 }) +
+            (if got[sc] { 1u64 } else { 0 })
+        if count == 1 {
+            saw_one = true
+            assert !has[sa] && !has[sb] && !has[sc]
+            assert people[sa].talk == 0.0 && people[sb].talk == 0.0 && people[sc].talk == 0.0
+        } else if count == 2 {
+            saw_two = true
+            assert has[sa] == got[sa] && has[sb] == got[sb] && has[sc] == got[sc]
+            if got[sa] { assert people[sa].talk > 0.0 } else { assert people[sa].talk == 0.0 }
+            if got[sb] { assert people[sb].talk > 0.0 } else { assert people[sb].talk == 0.0 }
+            if got[sc] { assert people[sc].talk > 0.0 } else { assert people[sc].talk == 0.0 }
+        } else if count == 3 {
+            saw_three = true
+            assert has[sa] && has[sb] && has[sc]
+            assert people[sa].talk > 0.0 && people[sb].talk > 0.0 && people[sc].talk > 0.0
+            all_met = true
+            break
+        }
+    }
+    assert saw_one && saw_two && saw_three && all_met
+    let finished = false
+    for _ in 0..5000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if errands.rooms[0].phase != ROOM_FREE {
+            let has = talking(people, b, errands)
+            assert has[sa] && has[sb] && has[sc]
+        } else {
+            finished = true
+            let has = talking(people, b, errands)
+            assert !has[sa] && !has[sb] && !has[sc]
+            assert people[sa].talk == 0.0 && people[sb].talk == 0.0 && people[sc].talk == 0.0
+            break
+        }
+    }
+    assert finished
+}
+
+test "a visitor whose partner leaves, is removed or is gone loses the bubble at once" {
+    let runner = test_step()
+    let people = talk_people(16)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true), member("c", "p", "c", true),
+        member("d", "p", "d", true),
+    ], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    let staying = false
+    for _ in 0..4000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[sa].state == VISIT_STAYING { staying = true; break }
+    }
+    assert staying && talking(people, b, errands)[sa] && talking(people, b, errands)[sb]
+    leave(mut errands, sb.to_u32())
+    assert !talking(people, b, errands)[sa] && !talking(people, b, errands)[sb]
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert people[sa].talk == 0.0 && people[sb].talk == 0.0
+
+    let gone_people = talk_people(16)
+    admit(mut gone_people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let bg = building_of(gone_people)
+    let ga = slot_of(gone_people, "a")
+    let gb = slot_of(gone_people, "b")
+    let gone_errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], gone_people, mut gone_errands)
+    let staying = false
+    for _ in 0..4000 {
+        step_errands_people_test(mut runner, mut gone_people, bg, mut gone_errands, 0.05)
+        if gone_errands.visits[ga].state == VISIT_STAYING { staying = true; break }
+    }
+    assert staying && talking(gone_people, bg, gone_errands)[ga]
+    gone_people[gb].gone = true
+    assert !talking(gone_people, bg, gone_errands)[ga] && !talking(gone_people, bg, gone_errands)[gb]
+    step_errands_people_test(mut runner, mut gone_people, bg, mut gone_errands, 0.25)
+    assert gone_people[ga].talk == 0.0 && gone_people[gb].talk == 0.0
+
+    let leave_people = talk_people(16)
+    admit(mut leave_people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let bl = building_of(leave_people)
+    let la = slot_of(leave_people, "a")
+    let lb = slot_of(leave_people, "b")
+    let leave_errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], leave_people, mut leave_errands)
+    let staying = false
+    for _ in 0..4000 {
+        step_errands_people_test(mut runner, mut leave_people, bl, mut leave_errands, 0.05)
+        if leave_errands.visits[la].state == VISIT_STAYING { staying = true; break }
+    }
+    assert staying && talking(leave_people, bl, leave_errands)[la]
+    leave_people[lb].leaving = true
+    assert !talking(leave_people, bl, leave_errands)[la] && !talking(leave_people, bl, leave_errands)[lb]
+    step_errands_people_test(mut runner, mut leave_people, bl, mut leave_errands, 0.25)
+    assert leave_people[la].talk == 0.0 && leave_people[lb].talk == 0.0
+}
+
+test "two people of a visit are not in step" {
+    let people = talk_people(16)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    let pa = talk_phase(sa)
+    let pb = talk_phase(sb)
+    assert std.f32.abs(pa - pb) > 0.25
+    let t = TALK_TURN_SECONDS * 0.05
+    assert std.f32.abs(talk_dot(t, pa, 0, false) - talk_dot(t, pb, 0, false)) > 0.25
+    for at in [0.0f32, 0.25, 0.7, 1.0, 1.35] {
+        assert talk_dot(at, pa, 1, false) >= 0.0 && talk_dot(at, pa, 1, false) <= 1.0
+    }
+}
+
+test "one who left a cleared or reused slot starts with no talk time" {
+    let people = talk_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    people[sa].talk = 2.5
+    people[sb].talk = 1.5
+    admit_clear(mut people[sa])
+    assert people[sa].talk == 0.0 && people[sa].thread == NOBODY
+    people[sa] = enter(thread_key("new"), 9)
+    assert people[sa].talk == 0.0
+    let before = threads_by_slot(people)
+    admit(mut people, [member("a", "p", "a", true), member("c", "p", "c", true)], 10)
+    end_errands_of_changed_slots(before, people, mut Errands {})
+    for p in people {
+        if p.thread != NOBODY { assert p.talk == 0.0 || p.talk == 1.5 }
+    }
+    let _ = b
+}
+
+test "hidden time leaves no bubble or talk time behind" {
+    let people = talk_people(8)
+    admit(mut people, [member("a", "p", "lead", true), member("b", "p", "lead", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    let runner = test_step()
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert talking(people, b, errands)[sa] && talking(people, b, errands)[sb]
+    assert people[sa].talk > 0.0 && people[sb].talk > 0.0
+    let net = test_network(b)
+    let elapsed = step_hidden_time(mut people, b, mut net, mut errands, 10.0)
+    assert elapsed > 4.0
+    let has = talking(people, b, errands)
+    assert !has[sa] && !has[sb] && people[sa].talk == 0.0 && people[sb].talk == 0.0
+    assert talk_all_quiet(people)
+}
+
+test "reduced motion keeps the three dots still and does not grow the bubble in" {
+    for at in [0.0f32, 0.1, 0.7, 1.39, 2.8] {
+        for dot in 0..3 {
+            assert talk_dot(at, 0.37, dot, true) == 1.0
+            assert talk_dot(at, 0.81, dot, true) == 1.0
+        }
+    }
+    let people = talk_people(8)
+    admit(mut people, [member("a", "p", "lead", true), member("b", "p", "lead", true)], 7)
+    let b = building_of(people)
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    let runner = test_step()
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    let aspect: f32 = 1.6
+    let eye = camera_eye(size(b), aspect)
+    let signs = talk_empty_signs()
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    people[sa].talk = 0.01
+    people[sb].talk = 0.01
+    let first = draw_talk(people, b, errands, signs, eye, aspect, true)
+    people[sa].talk = 1.37
+    people[sb].talk = 0.73
+    let second = draw_talk(people, b, errands, signs, eye, aspect, true)
+    assert first.len() == second.len() && first.len() > 0
+    for i in 0..first.len() {
+        let a = first[i]
+        let z = second[i]
+        assert a.x == z.x && a.y == z.y && a.z == z.z && a.r == z.r && a.g == z.g && a.b == z.b &&
+            a.u == z.u && a.v == z.v
+    }
+    people[sa].talk = 0.05
+    people[sb].talk = 0.05
+    let moving = draw_talk(people, b, errands, signs, eye, aspect, false)
+    people[sa].talk = 1.37
+    people[sb].talk = 0.73
+    let later = draw_talk(people, b, errands, signs, eye, aspect, false)
+    let changed = moving.len() != later.len()
+    if moving.len() == later.len() {
+        for i in 0..moving.len() {
+            if moving[i].x != later[i].x || moving[i].y != later[i].y { changed = true }
+        }
+    }
+    assert changed
+}
+
+test "a bubble that would meet a sign goes above it and one that does not stays at the head" {
+    let people = talk_people(8)
+    admit(mut people, [member("a", "p", "a", true)], 7)
+    let b = building_of(people)
+    let aspect: f32 = 1.6
+    let eye = camera_eye(size(b), aspect)
+    let m = camera_matrix(eye, aspect)
+    let anchor = talk_anchor(people, b, 0)
+    let size = std.f32.clamp(eye.y / 16.0, 0.42, 1.8)
+    let width = TALK_WIDTH * size
+    let height = TALK_HEIGHT * size
+    let empty = talk_empty_signs()
+    let stay = lift_bubble(m, empty, anchor, width, height)
+    assert stay.y == anchor.y && stay.x == anchor.x && stay.z == anchor.z
+
+    let over = talk_empty_signs()
+    over.count = 1
+    over.items[0] = TalkSign {
+        x: anchor.x, y: anchor.y + height * 0.5, z: anchor.z, width: width, height: height * 1.2,
+    }
+    let lifted = lift_bubble(m, over, anchor, width, height)
+    assert lifted.y > anchor.y + 0.05
+    let (sin, cos) = std.f32.sin_cos(CAMERA_HEADING)
+    let .Some(sign) = sign_bounds(m, over.items[0]) else { assert false }
+    let .Some(bubble) = bubble_bounds(m, cos, -sin, lifted.x, lifted.y, lifted.z, width, height) else {
+        assert false
+    }
+    assert bubble.min_y >= sign.max_y - 0.0001 && !overlap(bubble, sign)
+
+    let all_signs = talk_signs(b, [Sign { text: .Some("p"), color: 0, islands: [0] }], [300.0])
+    assert all_signs.count >= 1 && all_signs.items[0].width > 0.0 && all_signs.items[0].height > 0.0
+}
+
+test "bubble size shrinks when near and grows when far between limits" {
+    let near = talk_size(vec3(0.0, 4.0, 0.0))
+    let opening = talk_size(vec3(0.0, TALK_REFERENCE_EYE, 0.0))
+    let far = talk_size(vec3(0.0, 100.0, 0.0))
+    assert near == TALK_NEAREST_SCALE && opening == 1.0 && far == TALK_FURTHEST_SCALE
+    assert near < opening && opening < far
+}
+
+test "two people at desks on one island talk where they sit for four seconds" {
+    let (people, b, sa) = talk_desk_scene(["a", "b"])
+    let sb = slot_of(people, "b")
+    let desks = desk_islands(people, b)
+    assert desks[sa] != NO_DESK && desks[sa] == desks[sb]
+    let errands = Errands {}
+    let spot_a = people[sa].spot
+    let spot_b = people[sb].spot
+    let goal_a = people[sa].goal
+    let goal_b = people[sb].goal
+    let head_a = people[sa].spot.heading
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    assert goal_of(errands, sa.to_u32()) == Goal.Own && goal_of(errands, sb.to_u32()) == Goal.Own
+    assert errands.visits[sa].state == 0 && errands.visits[sb].state == 0 && errands.waiting_count == 0
+    assert desk_talking_to(errands, sa, sb) && desk_talk_count(errands) == 1
+    assert talking(people, b, errands)[sa] && talking(people, b, errands)[sb]
+    let runner = test_step()
+    for i in 0..15 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+        let has = talking(people, b, errands)
+        assert has[sa] && has[sb] && people[sa].talk > 0.0 && people[sb].talk > 0.0 && i < 15
+        assert talk_same_place(people[sa].spot, spot_a) && talk_same_place(people[sb].spot, spot_b)
+        assert talk_same_place(people[sa].goal, goal_a) && talk_same_place(people[sb].goal, goal_b)
+        assert people[sa].seated == 1.0 && people[sb].seated == 1.0
+        assert people[sa].goal_kind == GOAL_DESK && people[sb].goal_kind == GOAL_DESK
+        assert people[sa].errand == Goal.Own && people[sb].errand == Goal.Own
+        assert people[sa].spot.heading == head_a
+        assert people[sa].gait == 0.0 && people[sb].gait == 0.0
+    }
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    let has = talking(people, b, errands)
+    assert !has[sa] && !has[sb] && desk_talk_count(errands) == 0
+    assert people[sa].talk == 0.0 && people[sb].talk == 0.0
+    assert talk_same_place(people[sa].spot, spot_a) && talk_same_place(people[sb].spot, spot_b)
+}
+
+test "a message on the same island stays on foot when the desk condition does not hold" {
+    let people = talk_people(16)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true), member("idle", "p", "a", false),
+        pinned("boss", true),
+    ], 7)
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    assert desk_talk_count(errands) == 0 && errands.visits[slot_of(people, "a")].state == VISIT_WALKING
+
+    let break_people = talk_people(16)
+    admit(mut break_people, [
+        member("a", "p", "lead", true), member("idle", "p", "lead", false), pinned("boss", true),
+    ], 7)
+    let sb = slot_of(break_people, "idle")
+    let boss = slot_of(break_people, "boss")
+    let sa = slot_of(break_people, "a")
+    let break_errands = Errands {}
+    begin_round_errands([errand_of("a", ["idle"])], break_people, mut break_errands)
+    assert desk_talk_count(break_errands) == 0 && break_errands.visits[sa].state == VISIT_WALKING
+    assert goal_of(break_errands, sa.to_u32()) == Goal.Beside { person: sb.to_u32() }
+    let office_errands = Errands {}
+    begin_round_errands([errand_of("a", ["boss"])], break_people, mut office_errands)
+    assert desk_talk_count(office_errands) == 0 && office_errands.visits[sa].state == VISIT_WALKING
+    assert goal_of(office_errands, sa.to_u32()) == Goal.Beside { person: boss.to_u32() }
+
+    let walking_people = talk_people(16)
+    admit(mut walking_people, [member("a", "p", "lead", true), member("b", "p", "lead", true)], 7)
+    let sw = slot_of(walking_people, "b")
+    walking_people[sw].delay = 3.0
+    let walking_errands = Errands {}
+    begin_round_errands(
+        [errand_of("a", ["b"])], walking_people, mut walking_errands,
+    )
+    assert desk_talk_count(walking_errands) == 0
+}
+
+test "three on one island still meet in a room" {
+    let (people, b, sa) = talk_desk_scene(["a", "b", "c"])
+    let sb = slot_of(people, "b")
+    let sc = slot_of(people, "c")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b", "c"])], people, mut errands)
+    assert desk_talk_count(errands) == 0
+    assert goal_of(errands, sa.to_u32()) == Goal.Meeting { room: 0, place: 0 }
+    assert goal_of(errands, sb.to_u32()) == Goal.Meeting { room: 0, place: 1 }
+    assert goal_of(errands, sc.to_u32()) == Goal.Meeting { room: 0, place: 2 }
+}
+
+test "a second message in either direction renews a desk talk without a blink" {
+    let (people, b, sa) = talk_desk_scene(["a", "b"])
+    let sb = slot_of(people, "b")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    let runner = test_step()
+    for _ in 0..8 { step_errands_people_test(mut runner, mut people, b, mut errands, 0.25) }
+    let before = people[sa].talk
+    assert before >= 1.99 && talking(people, b, errands)[sa] && talking(people, b, errands)[sb]
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    assert desk_talk_count(errands) == 1 && errands.waiting_count == 0 && errands.visits[sa].state == 0
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert people[sa].talk > before + 0.2
+    assert talking(people, b, errands)[sa] && talking(people, b, errands)[sb]
+    let before_reverse = people[sa].talk
+    begin_round_errands([errand_of("b", ["a"])], people, mut errands)
+    assert desk_talk_count(errands) == 1 && errands.waiting_count == 0 && errands.visits[sb].state == 0
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert people[sa].talk > before_reverse + 0.2
+    for _ in 0..14 { step_errands_people_test(mut runner, mut people, b, mut errands, 0.25) }
+    assert talking(people, b, errands)[sa] && talking(people, b, errands)[sb]
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert desk_talk_count(errands) == 0 && !talking(people, b, errands)[sa] && !talking(people, b, errands)[sb]
+    assert people[sa].talk == 0.0 && people[sb].talk == 0.0
+}
+
+test "a meeting, a visit to another and leaving end a desk talk for both" {
+    let runner = test_step()
+    let (people, b, sa) = talk_desk_scene(["a", "b", "c", "d"])
+    let sb = slot_of(people, "b")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert talking(people, b, errands)[sa] && talking(people, b, errands)[sb]
+    begin_round_errands([errand_of("a", ["c", "d"])], people, mut errands)
+    assert desk_talk_count(errands) == 0 && errands.rooms[0].phase != ROOM_FREE
+    assert !talking(people, b, errands)[sa] && !talking(people, b, errands)[sb]
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert people[sa].talk == 0.0 && people[sb].talk == 0.0
+
+    let people2 = talk_people(16)
+    admit(mut people2, [
+        member("a", "p", "lead", true), member("b", "p", "lead", true), member("c", "p", "c", true),
+    ], 7)
+    let b2 = building_of(people2)
+    let sa2 = slot_of(people2, "a")
+    let sb2 = slot_of(people2, "b")
+    let sc2 = slot_of(people2, "c")
+    let errands2 = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people2, mut errands2)
+    step_errands_people_test(mut runner, mut people2, b2, mut errands2, 0.25)
+    assert talking(people2, b2, errands2)[sa2] && talking(people2, b2, errands2)[sb2]
+    begin_round_errands([errand_of("a", ["c"])], people2, mut errands2)
+    assert desk_talk_count(errands2) == 0 && errands2.visits[sa2].state == VISIT_WALKING
+    assert goal_of(errands2, sc2.to_u32()) == Goal.Own
+    assert !talking(people2, b2, errands2)[sa2] && !talking(people2, b2, errands2)[sb2]
+    step_errands_people_test(mut runner, mut people2, b2, mut errands2, 0.25)
+    assert people2[sa2].talk == 0.0 && people2[sb2].talk == 0.0
+
+    let (people3, b3, sa3) = talk_desk_scene(["a", "b"])
+    let sb3 = slot_of(people3, "b")
+    let errands3 = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people3, mut errands3)
+    step_errands_people_test(mut runner, mut people3, b3, mut errands3, 0.25)
+    assert talking(people3, b3, errands3)[sa3] && talking(people3, b3, errands3)[sb3]
+    leave(mut errands3, sa3.to_u32())
+    assert desk_talk_count(errands3) == 0
+    assert !talking(people3, b3, errands3)[sa3] && !talking(people3, b3, errands3)[sb3]
+    step_errands_people_test(mut runner, mut people3, b3, mut errands3, 0.25)
+    assert people3[sa3].talk == 0.0 && people3[sb3].talk == 0.0
+}
+
+test "stopping work ends a desk talk before the first step" {
+    let (people, b, sa) = talk_desk_scene(["a", "b"])
+    let sb = slot_of(people, "b")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    let runner = test_step()
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert talking(people, b, errands)[sa] && talking(people, b, errands)[sb]
+    people[sa].works = false
+    assert !talking(people, b, errands)[sa] && !talking(people, b, errands)[sb]
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert desk_talk_count(errands) == 0 && people[sa].talk == 0.0 && people[sb].talk == 0.0
+}
+
+test "several desk talks share one bubble and leaving ends only those that involve the leaver" {
+    let (people, b, sa) = talk_desk_scene(["a", "b", "c"])
+    let sb = slot_of(people, "b")
+    let sc = slot_of(people, "c")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["b"]), errand_of("a", ["c"]), errand_of("b", ["c"])], people, mut errands)
+    assert desk_talk_count(errands) == 3
+    assert talking(people, b, errands)[sa] && talking(people, b, errands)[sb] && talking(people, b, errands)[sc]
+    let runner = test_step()
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    let at_a = people[sa].talk
+    assert at_a > 0.0 && people[sb].talk > 0.0 && people[sc].talk > 0.0
+    leave(mut errands, sa.to_u32())
+    assert desk_talk_count(errands) == 1 && desk_talking_to(errands, sb, sc)
+    assert !talking(people, b, errands)[sa] && talking(people, b, errands)[sb] && talking(people, b, errands)[sc]
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.25)
+    assert people[sa].talk == 0.0 && people[sb].talk > 0.0 && people[sc].talk > 0.0
+}
+
+test "a queued visit that starts with both at desks on one island becomes a desk talk" {
+    let all_none: [u32; 256] = [NO_DESK; 256]
+    let errands = Errands {}
+    set_desks(mut errands, all_none)
+    begin(mut errands, 1, [2, 3])
+    begin(mut errands, 0, [1])
+    assert errands.waiting_count == 1 && errands.waiting[0].kind == WAITING_VISIT
+    let arrived: [bool; 256] = [false; 256]
+    arrived[1] = true
+    arrived[2] = true
+    arrived[3] = true
+    step_errands_test(mut errands, 1.0, arrived)
+    assert errands.rooms[0].phase == ROOM_MEETING
+    let none: [bool; 256] = [false; 256]
+    for _ in 0..5 { step_errands_test(mut errands, 1.0, none) }
+    assert errands.rooms[0].phase == ROOM_MEETING && errands.waiting_count == 1
+    let desks: [u32; 256] = [NO_DESK; 256]
+    desks[0] = 0
+    desks[1] = 0
+    set_desks(mut errands, desks)
+    step_errands_test(mut errands, 1.0, none)
+    assert errands.rooms[0].phase == ROOM_FREE && errands.waiting_count == 0
+    assert errands.visits[0].state == 0 && errands.visits[1].state == 0
+    assert desk_talking_to(errands, 0, 1) && goal_of(errands, 0) == Goal.Own && goal_of(errands, 1) == Goal.Own
+}
+
+test "a person on foot beside one at a desk and a desk talk go on together" {
+    let runner = test_step()
+    let people = talk_people(16)
+    admit(mut people, [
+        member("a", "p", "lead", true), member("b", "p", "lead", true), member("c", "p", "c", true),
+    ], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    let sc = slot_of(people, "c")
+    let errands = Errands {}
+    begin_round_errands([errand_of("c", ["a"])], people, mut errands)
+    let arrived = false
+    for _ in 0..4000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[sc].state == VISIT_STAYING { arrived = true; break }
+    }
+    assert arrived && talking(people, b, errands)[sa] && talking(people, b, errands)[sc]
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    assert desk_talking_to(errands, sa, sb)
+    let has = talking(people, b, errands)
+    assert has[sa] && has[sb] && has[sc]
+    for _ in 0..10 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        let has = talking(people, b, errands)
+        assert has[sa] && has[sb] && has[sc]
+    }
+}
+
+test "a visit at a desk reached from a farther way point still bubbles as soon as both are there" {
+    let runner = test_step()
+    let people = talk_people(32)
+    let members: Vec<Member> = []
+    for team in 0..5 {
+        let lead = "p${team * 6}"
+        for seat in 0..6 {
+            let thread = "p${team * 6 + seat}"
+            members.push(member(thread, "p${team}", lead, true))
+        }
+    }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "p12")
+    let sb = slot_of(people, "p18")
+    let errands = Errands {}
+    begin_round_errands([errand_of("p12", ["p18"])], people, mut errands)
+    let staying = false
+    for _ in 0..2000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[sa].state == VISIT_STAYING { staying = true; break }
+    }
+    assert staying
+    let a = body_spot(people[sa])
+    let t = body_spot(people[sb])
+    assert std.f32.hypot(a.x - t.x, a.z - t.z) > BESIDE_REACH
+    let has = talking(people, b, errands)
+    assert has[sa] && has[sb] && people[sa].talk > 0.0 && people[sb].talk > 0.0
+}

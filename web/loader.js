@@ -131,6 +131,10 @@ const openOffice = async gl => {
 
   const controller = new AbortController()
   const { signal } = controller
+  const motion = matchMedia('(prefers-reduced-motion: reduce)')
+  const setMotion = () => exports.office_motion(state, motion.matches)
+  setMotion()
+  motion.addEventListener('change', setMotion, { signal })
   let active = null
   canvas.addEventListener(
     'wheel',

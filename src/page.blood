@@ -222,6 +222,7 @@ priv fn signs_key(signs: [Sign]) -> u64 {
 priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, Page } {
     let written = upload_signs_and_measure_texts(signs)
     office.signs = signs_key(signs)
+    office.talk_signs = talk_signs(b, signs, written.clone())
     let furniture = furnish(load_kit(), b, signs, written)
     office.solid_vertices = furniture.solid.len().to_u32()
     office.glass_vertices = furniture.glass.len().to_u32()
@@ -258,6 +259,8 @@ pub struct Office {
     missed_seconds: f32
     network: Network
     errands: Errands
+    talk_signs: TalkSigns
+    reduced: bool
 }
 
 /// The size of the `Office`.
@@ -301,10 +304,13 @@ pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) n
     WebGl.viewport(0, 0, width, height)
     WebGl.clear(COLOR_AND_DEPTH)
     let aspect = width.to_f32() / height.to_f32()
-    WebGl.uniform_matrix(office.camera, camera_matrix(view_eye(office.view, b, aspect), aspect))
+    let eye = view_eye(office.view, b, aspect)
+    WebGl.uniform_matrix(office.camera, camera_matrix(eye, aspect))
     bind_vertices(office.furniture)
     WebGl.draw_arrays(TRIANGLES, 0, office.solid_vertices)
     let vertices = draw(office.people, b)
+    let talk = draw_talk(office.people, b, office.errands, office.talk_signs, eye, aspect, office.reduced)
+    for v in talk { vertices.push(v) }
     bind_vertices(office.crowd)
     upload(vertices, STREAM_DRAW)
     WebGl.draw_arrays(TRIANGLES, 0, vertices.len().to_u32())
@@ -352,6 +358,9 @@ pub fn office_wheel(
 /// Goes back to automatic framing of the whole office, unless the last press moved more than 3 CSS pixels.
 @export("office_whole")
 pub fn office_whole(mut office: Office) { view_whole(mut office.view, mut office.press) }
+
+@export("office_motion")
+pub fn office_motion(mut office: Office, reduced: bool) { office.reduced = reduced }
 
 /// Takes the server's `reply` to the question that came with `notes`, empty when there was none, and asks the next one.
 /// `seed` makes the people who come in look different every time.
