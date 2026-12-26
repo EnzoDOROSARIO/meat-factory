@@ -831,6 +831,7 @@ test "a visitor stops the person they reached where they are" {
     let runner = test_step()
     let people = walking_people(8)
     admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", false)], 7)
+    people[1].seconds_until_move = 0.0
     let b = building_of(people)
     let strolling = false
     for _ in 0..4000 {
@@ -1042,6 +1043,7 @@ test "a one-way visitor and a stopped target stay together through the stay" {
     let runner = test_step()
     let people = walking_people(8)
     admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", false)], 7)
+    people[1].seconds_until_move = 0.0
     let b = building_of(people)
     let strolling = false
     for _ in 0..4000 {

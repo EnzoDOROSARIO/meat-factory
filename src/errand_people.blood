@@ -444,6 +444,7 @@ priv fn trial_person(thread: u64) -> Person {
         has_corner: false,
         delay: 0.0,
         seconds_until_move: 0.0,
+        rest_wait: false,
         seated: 0.0,
         gait: 0.0,
         beat: 0.0,

@@ -26,6 +26,7 @@ pub struct Person {
     has_corner: bool
     delay: f32
     seconds_until_move: f32
+    rest_wait: bool
     /// From 0, standing, to 1, sitting; and from 0, still, to 1, walking.
     seated: f32
     gait: f32
@@ -53,6 +54,12 @@ priv const SPEED: f32 = 1.0
 /// Radians per second.
 priv const TURN_SPEED: f32 = 6.0
 priv const ENTER_GAP_SECONDS: f32 = 0.8
+priv const OWN_PLACE_LEAST_SECONDS: f32 = 240.0
+priv const OWN_PLACE_MOST_SECONDS: f32 = 600.0
+priv const STROLL_POINT_LEAST_SECONDS: f32 = 10.0
+priv const STROLL_POINT_MOST_SECONDS: f32 = 30.0
+priv const STROLL_RETRY_LEAST_SECONDS: f32 = 30.0
+priv const STROLL_RETRY_MOST_SECONDS: f32 = 90.0
 priv const RESTING_ARM_ANGLE: f32 = -0.55
 priv const TYPING_ARM_ANGLE: f32 = -1.12
 priv const SEATED_LEG_ANGLE: f32 = -std.f32.HALF_PI
@@ -103,6 +110,10 @@ priv fn random(mut p: Person) -> f32 {
     (p.seed >> 8).to_f32() / 16777216.0
 }
 
+priv fn random_between(mut p: Person, least: f32, most: f32) -> f32 {
+    least + random(mut p) * (most - least)
+}
+
 /// The agent of thread `thread`, who has no place yet.
 priv fn enter(thread: u64, seed: u32) -> Person {
     let nowhere = Spot { x: 0.0, z: 0.0, heading: 0.0 }
@@ -112,7 +123,7 @@ priv fn enter(thread: u64, seed: u32) -> Person {
         leaving: false, gone: false, entered: thread != NOBODY, used: thread != NOBODY,
         goal_kind: GOAL_DESK,
         errand: Goal.Own, sits_backwards: false, spot: nowhere, goal: nowhere, corner: nowhere, has_corner: false,
-        delay: 0.0, seconds_until_move: 0.0,
+        delay: 0.0, seconds_until_move: 0.0, rest_wait: false,
         seated: 0.0, gait: 0.0, beat: 0.0, seed: seed, talk: 0.0,
     }
     p.character = (random(mut p) * CHARACTERS.to_f32()).to_u32()
@@ -142,12 +153,15 @@ priv fn settle(mut p: Person, b: Building) {
     if p.place.office || p.works || p.break_slot == NO_BREAK {
         p.goal_kind = GOAL_DESK
         p.sits_backwards = false
+        p.rest_wait = false
+        p.seconds_until_move = 0.0
     } else {
         p.goal_kind = GOAL_BREAK
         let place = break_place(b, p.break_slot)
         p.sits_backwards = place.backwards
+        p.rest_wait = true
+        p.seconds_until_move = random_between(mut p, OWN_PLACE_LEAST_SECONDS, OWN_PLACE_MOST_SECONDS)
     }
-    p.seconds_until_move = 1.0 + random(mut p) * 5.0
 }
 
 /// The two triangles of a face, as signs along its two edges.
@@ -300,7 +314,12 @@ priv fn put_person(mut out: Vec<Vertex>, s: Stance, p: Person, lift: f32, seat_a
         0.0
     }
     let tap = std.f32.sin(p.beat * 45.0) * 0.07 * typing
-    let nod = std.f32.sin(p.beat * 4.0) * 0.05 + 0.08 * typing * p.seated
+    let nod = if !p.works && !p.place.office && p.break_slot != NO_BREAK {
+        std.f32.sin(p.beat * 4.0) * 0.05 *
+            std.f32.clamp(std.f32.sin(p.beat) * 3.0 - 2.0, 0.0, 1.0)
+    } else {
+        std.f32.sin(p.beat * 4.0) * 0.05 + 0.08 * typing * p.seated
+    }
     let swing = std.f32.sin(p.beat * 32.0) * 0.65 * p.gait
     let right_leg = std.f32.lerp(swing, seat_angle, p.seated)
     let left_leg = std.f32.lerp(-swing, seat_angle, p.seated)
@@ -660,6 +679,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
         let m = members[i]
         let home = if m.pinned { threads[i] } else { thread_key(projects[i]) }
         let lead = thread_key(m.lead)
+        if people[at].works != m.working { people[at].rest_wait = false }
         people[at].works = m.working
         people[at].leaving = false
         let near = people[at].place.island < too_far
@@ -721,6 +741,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
     for i in 0..people.len() {
         if !people[i].gone && people[i].thread != NOBODY && !arrived.contains(i) &&
             before_slots[i] != people[i].break_slot {
+            people[i].rest_wait = false
             slot_changed = true
         }
     }
@@ -748,7 +769,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                 people[i].gone = false
                 let order = arrived.index_of(i) ?? 0
                 people[i].delay = entry_base + order.to_f32() * ENTER_GAP_SECONDS
-                people[i].seconds_until_move = 1.0 + random(mut people[i]) * 5.0
+                people[i].rest_wait = false
             }
             continue
         }
@@ -929,11 +950,19 @@ priv fn stroll_target(mut p: Person, b: Building, people: [Person]) -> Option<Sp
 priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, visitor_heading: f32, people: [Person]) {
     if held && !p.leaving {
         if p.seated > 0.0 {
-            if p.goal_kind == GOAL_STROLL { p.goal_kind = GOAL_BREAK }
+            if p.goal_kind == GOAL_STROLL {
+                p.goal_kind = GOAL_BREAK
+                p.rest_wait = false
+            }
             p.goal = Spot { x: p.spot.x, z: p.spot.z, heading: p.goal.heading }
         } else {
             p.goal_kind = GOAL_PORCH
             p.goal = Spot { x: p.spot.x, z: p.spot.z, heading: visitor_heading }
+        }
+        if !p.works && !p.place.office && p.break_slot != NO_BREAK &&
+            at_spot(p.spot, break_place(b, p.break_slot).spot) && p.seconds_until_move <= 0.0 {
+            p.seconds_until_move = random_between(mut p, OWN_PLACE_LEAST_SECONDS, OWN_PLACE_MOST_SECONDS)
+            p.rest_wait = true
         }
         p.corner = p.goal
         p.has_corner = false
@@ -942,6 +971,7 @@ priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, vi
     let target_kind = p.goal_kind
     let target_spot = p.goal
     if p.leaving {
+        p.rest_wait = false
         let porch = porch_spot(b)
         if p.goal_kind != GOAL_PORCH || p.goal.x != porch.x || p.goal.z != porch.z {
             p.goal_kind = GOAL_PORCH
@@ -951,6 +981,7 @@ priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, vi
         return
     }
     if p.place.office || p.works || p.break_slot == NO_BREAK {
+        p.rest_wait = false
         p.goal_kind = GOAL_DESK
         p.goal = own_desk(b, p)
         if p.seated == 0.0 { p.sits_backwards = false }
@@ -961,6 +992,7 @@ priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, vi
     }
     let resting = break_place(b, p.break_slot)
     if p.goal_kind == GOAL_STROLL {
+        p.rest_wait = false
         if at_spot(p.spot, p.goal) {
             p.seconds_until_move -= dt
             if p.seconds_until_move <= 0.0 {
@@ -968,7 +1000,6 @@ priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, vi
                 p.goal = resting.spot
                 if p.seated == 0.0 { p.sits_backwards = resting.backwards }
                 p.has_corner = false
-                p.seconds_until_move = 1.0 + random(mut p) * 5.0
             }
         }
         return
@@ -976,19 +1007,31 @@ priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, vi
     p.goal_kind = GOAL_BREAK
     p.goal = resting.spot
     if p.seated == 0.0 { p.sits_backwards = resting.backwards }
+    if !p.rest_wait {
+        p.seconds_until_move = random_between(mut p, OWN_PLACE_LEAST_SECONDS, OWN_PLACE_MOST_SECONDS)
+        p.rest_wait = true
+    }
     if at_spot(p.spot, resting.spot) {
         p.seconds_until_move -= dt
         if p.seconds_until_move <= 0.0 {
-            if visited { return }
-            match stroll_target(mut p, b, people) {
-                .Some(to) => {
-                    p.goal_kind = GOAL_STROLL
-                    p.goal = to
-                    p.has_corner = false
-                    p.seconds_until_move = 0.7 + random(mut p) * 1.5
-                }
-                .None => {
-                    p.seconds_until_move = 0.5 + random(mut p) * 2.0
+            if visited {
+                p.seconds_until_move = random_between(mut p, OWN_PLACE_LEAST_SECONDS, OWN_PLACE_MOST_SECONDS)
+            } else {
+                match stroll_target(mut p, b, people) {
+                    .Some(to) => {
+                        p.goal_kind = GOAL_STROLL
+                        p.goal = to
+                        p.has_corner = false
+                        p.rest_wait = false
+                        p.seconds_until_move = random_between(
+                            mut p, STROLL_POINT_LEAST_SECONDS, STROLL_POINT_MOST_SECONDS,
+                        )
+                    }
+                    .None => {
+                        p.seconds_until_move = random_between(
+                            mut p, STROLL_RETRY_LEAST_SECONDS, STROLL_RETRY_MOST_SECONDS,
+                        )
+                    }
                 }
             }
         }
@@ -1035,6 +1078,7 @@ pub fn step_network_with_errands(
         } else {
             let aim = errand_aim(people, b, errands, i, wish)
             people[i].errand = wish
+            people[i].rest_wait = false
             people[i].goal_kind = aim.kind
             people[i].goal = aim.goal
             if people[i].seated == 0.0 { people[i].sits_backwards = false }
@@ -1688,6 +1732,7 @@ test "idle people take a few steps nearby now and then, and come back" {
     let members: Vec<Member> = []
     for i in 0..4 { members.push(member("i$i", "p$i", "i$i", false)) }
     admit(mut people, members, 7)
+    for i in 0..4 { people[i].seconds_until_move = i.to_f32() * 0.1 }
     let b = building_of(people)
     let homes: Vec<Spot> = []
     for p in people {
@@ -2131,6 +2176,7 @@ test "seated people keep their new place when the break room or an island change
     let seated = slot_of(people, "a2")
     assert people[seated].break_slot == 2 && people[seated].seated == 1.0
     let slot_seated = people[seated].break_slot
+    people[slot_of(people, "a0")].seconds_until_move = 0.0
     let walker = 80u64
     for _ in 0..3000 {
         step_people_test(mut runner, mut people, b1, 0.05)
@@ -2304,6 +2350,7 @@ test "a round does not cut a stroll" {
     let members: Vec<Member> = []
     for i in 0..4 { members.push(member("s$i", "p$i", "l$i", false)) }
     admit(mut people, members.clone(), 7)
+    for i in 0..4 { people[i].seconds_until_move = 0.0 }
     let b = building_of(people)
     let idx = 0u64
     for _ in 0..3000 {

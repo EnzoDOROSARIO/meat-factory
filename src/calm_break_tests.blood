@@ -1,0 +1,358 @@
+namespace meat_factory
+
+priv fn calm_full_wait(p: Person) -> bool {
+    p.seconds_until_move >= OWN_PLACE_LEAST_SECONDS - 0.1 &&
+        p.seconds_until_move <= OWN_PLACE_MOST_SECONDS
+}
+
+priv fn calm_head_same(a: Vec<Vertex>, c: Vec<Vertex>) -> bool {
+    let first = 5 * VERTICES_PER_BOX
+    let last = 6 * VERTICES_PER_BOX
+    if a.len() != c.len() || a.len() < last { return false }
+    for i in first..last {
+        if std.f32.abs(a[i].x - c[i].x) > 0.00001 ||
+            std.f32.abs(a[i].y - c[i].y) > 0.00001 ||
+            std.f32.abs(a[i].z - c[i].z) > 0.00001 { return false }
+    }
+    true
+}
+
+test "ten resting people stroll rarely over thirty minutes" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(10, enter(NOBODY, 0))
+    let members: Vec<Member> = []
+    for i in 0..10 { members.push(member("c$i", "p", "c$i", false)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let homes: Vec<Spot> = []
+    for i in 0..10 { homes.push(break_place(b, people[i].break_slot).spot) }
+    let out = Vec.filled<u64>(10, 0)
+    let away = Vec.filled<bool>(10, false)
+    let ticks = 36000u64
+    let some_walk = 0u64
+    let two_walk = 0u64
+    let stayed_early = true
+    for tick in 0..ticks {
+        step_people_test(mut runner, mut people, b, 0.05)
+        let walking = 0u64
+        for i in 0..10 {
+            let p = people[i]
+            let leaves = !at_spot(p.spot, homes[i])
+            if tick < 4000 && leaves { stayed_early = false }
+            if leaves && !away[i] {
+                out[i] += 1
+                away[i] = true
+            }
+            if !leaves { away[i] = false }
+            if p.seated == 0.0 && !at_spot(p.spot, p.goal) { walking += 1 }
+        }
+        if walking > 0 { some_walk += 1 }
+        if walking > 1 { two_walk += 1 }
+    }
+    assert stayed_early
+    for i in 0..10 { assert out[i] >= 2 && out[i] <= 8 }
+    assert some_walk * 100 < ticks * 30
+    assert two_walk * 100 < ticks * 5
+}
+
+test "page opening gives resting people a full wait" {
+    let people = Vec.filled<Person>(4, enter(NOBODY, 0))
+    admit(mut people, [
+        member("p0", "p0", "p0", false), member("p1", "p1", "p1", false),
+    ], 7)
+    let b = building_of(people)
+    for p in people {
+        if p.thread == NOBODY { continue }
+        assert p.goal_kind == GOAL_BREAK && p.break_slot != NO_BREAK && p.rest_wait
+        assert calm_full_wait(p)
+        assert at_spot(p.spot, break_place(b, p.break_slot).spot)
+    }
+}
+
+test "a late arrival by the door gets a full rest wait at its place" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    let stay = member("a", "pa", "a", true)
+    admit(mut people, [stay.clone()], 7)
+    admit(mut people, [stay.clone(), member("late", "pl", "late", false)], 8)
+    let idx = slot_of(people, "late")
+    let b = building_of(people)
+    assert at_spot(people[idx].spot, porch_spot(b))
+    let home = break_place(b, people[idx].break_slot).spot
+    let arrived = false
+    for _ in 0..2000 {
+        step_people_test(mut runner, mut people, b, 0.05)
+        if at_spot(people[idx].spot, home) && people[idx].rest_wait {
+            arrived = true
+            break
+        }
+    }
+    assert arrived && calm_full_wait(people[idx]) && people[idx].goal_kind == GOAL_BREAK
+}
+
+test "work that stops gets a full rest wait at the own place" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    let resting = member("r", "pr", "r", false)
+    admit(mut people, [member("w", "pw", "w", true), resting.clone()], 7)
+    let idx = slot_of(people, "w")
+    assert people[idx].works && people[idx].break_slot == NO_BREAK
+    admit(mut people, [member("w", "pw", "w", false), resting.clone()], 8)
+    let b = building_of(people)
+    assert !people[idx].works && people[idx].break_slot != NO_BREAK
+    let home = break_place(b, people[idx].break_slot).spot
+    let arrived = false
+    for _ in 0..2000 {
+        step_people_test(mut runner, mut people, b, 0.05)
+        if at_spot(people[idx].spot, home) && people[idx].rest_wait {
+            arrived = true
+            break
+        }
+    }
+    assert arrived && calm_full_wait(people[idx]) && people[idx].goal_kind == GOAL_BREAK
+}
+
+test "a stroll point waits ten to thirty seconds and the return gets a full wait" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(4, enter(NOBODY, 0))
+    admit(mut people, [member("r", "pr", "r", false)], 7)
+    let b = building_of(people)
+    let home = break_place(b, people[0].break_slot).spot
+    people[0].seconds_until_move = 0.0
+    step_people_test(mut runner, mut people, b, 0.05)
+    assert people[0].goal_kind == GOAL_STROLL
+    let reached = false
+    for _ in 0..1000 {
+        step_people_test(mut runner, mut people, b, 0.05)
+        if people[0].goal_kind == GOAL_STROLL && at_spot(people[0].spot, people[0].goal) {
+            reached = true
+            break
+        }
+    }
+    assert reached
+    assert people[0].seconds_until_move >= STROLL_POINT_LEAST_SECONDS - 0.1 &&
+        people[0].seconds_until_move <= STROLL_POINT_MOST_SECONDS
+    people[0].seconds_until_move = 0.0
+    let back = false
+    for _ in 0..2000 {
+        step_people_test(mut runner, mut people, b, 0.05)
+        if at_spot(people[0].spot, home) && people[0].rest_wait && people[0].goal_kind == GOAL_BREAK {
+            back = true
+            break
+        }
+    }
+    assert back && calm_full_wait(people[0])
+}
+
+test "back from a visit gets a full rest wait" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    admit(mut people, [member("r", "pr", "r", false), member("w", "pw", "w", true)], 7)
+    let b = building_of(people)
+    let ri = slot_of(people, "r")
+    let wi = slot_of(people, "w")
+    let home = break_place(b, people[ri].break_slot).spot
+    let errands = Errands {}
+    begin(mut errands, ri.to_u32(), [wi.to_u32()])
+    assert goal_of(errands, ri.to_u32()) == Goal.Beside { person: wi.to_u32() }
+    let left = false
+    let back = false
+    for _ in 0..8000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if !at_spot(people[ri].spot, home) { left = true }
+        if left && goal_of(errands, ri.to_u32()) == Goal.Own &&
+            at_spot(people[ri].spot, home) && people[ri].rest_wait {
+            back = true
+            break
+        }
+    }
+    assert left && back
+    assert calm_full_wait(people[ri])
+}
+
+test "back from a meeting gets a full rest wait" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    admit(mut people, [
+        member("r0", "pr0", "r0", false), member("r1", "pr1", "r1", false),
+        member("r2", "pr2", "r2", false),
+    ], 7)
+    let b = building_of(people)
+    let home = break_place(b, people[0].break_slot).spot
+    let errands = Errands {}
+    begin(mut errands, 0, [1, 2])
+    assert goal_of(errands, 0) == (Goal.Meeting { room: 0, place: 0 })
+    let left = false
+    let back = false
+    for _ in 0..8000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if !at_spot(people[0].spot, home) { left = true }
+        if left && goal_of(errands, 0) == Goal.Own &&
+            at_spot(people[0].spot, home) && people[0].rest_wait {
+            back = true
+            break
+        }
+    }
+    assert left && back
+    assert calm_full_wait(people[0])
+}
+
+test "a stroll cut short by a visitor draws a full rest wait" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    admit(mut people, [member("r", "pr", "r", false), member("v", "pv", "v", false)], 7)
+    let b = building_of(people)
+    let ri = slot_of(people, "r")
+    let vi = slot_of(people, "v")
+    let home = break_place(b, people[ri].break_slot).spot
+    people[ri].seconds_until_move = 0.0
+    step_people_test(mut runner, mut people, b, 0.05)
+    assert people[ri].goal_kind == GOAL_STROLL
+    let beside = Spot { x: people[ri].spot.x + 0.5, z: people[ri].spot.z, heading: 0.0 }
+    people[vi].spot = beside
+    people[vi].goal = beside
+    people[vi].corner = beside
+    people[vi].has_corner = true
+    people[vi].goal_kind = GOAL_BESIDE
+    people[vi].errand = Goal.Beside { person: ri.to_u32() }
+    people[vi].seated = 0.0
+    people[vi].gait = 0.0
+    let errands = Errands {}
+    begin(mut errands, vi.to_u32(), [ri.to_u32()])
+    errands.visits[vi].state = VISIT_STAYING
+    errands.visits[vi].time = VISIT_STAY_SECONDS
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+    assert people[ri].goal_kind == GOAL_BREAK && at_spot(people[ri].spot, home) && !people[ri].rest_wait
+    let got = false
+    for _ in 0..400 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if people[ri].rest_wait {
+            got = true
+            break
+        }
+    }
+    assert got && at_spot(people[ri].spot, home) && calm_full_wait(people[ri])
+}
+
+test "a visitor at the end of the wait draws a new full wait" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    admit(mut people, [member("r", "pr", "r", false), member("v", "pv", "v", true)], 7)
+    let b = building_of(people)
+    let ri = slot_of(people, "r")
+    let vi = slot_of(people, "v")
+    let home = break_place(b, people[ri].break_slot).spot
+    let porch = porch_spot(b)
+    people[vi].spot = porch
+    people[vi].goal = porch
+    people[vi].corner = porch
+    people[vi].has_corner = false
+    people[vi].seated = 0.0
+    people[vi].gait = 0.0
+    let errands = Errands {}
+    begin(mut errands, vi.to_u32(), [ri.to_u32()])
+    assert goal_of(errands, vi.to_u32()) == Goal.Beside { person: ri.to_u32() }
+    people[ri].seconds_until_move = 0.0
+    step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+    assert at_spot(people[ri].spot, home)
+    assert people[ri].rest_wait && calm_full_wait(people[ri])
+    let visit_done = false
+    for _ in 0..2000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if goal_of(errands, vi.to_u32()) == Goal.Own {
+            visit_done = true
+            break
+        }
+    }
+    assert visit_done
+    for _ in 0..100 { step_errands_people_test(mut runner, mut people, b, mut errands, 0.05) }
+    assert at_spot(people[ri].spot, home) && people[ri].goal_kind == GOAL_BREAK
+}
+
+test "work that starts sends a resting or strolling person to the desk next step" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    let other = member("b", "pb", "b", false)
+    admit(mut people, [member("a", "pa", "a", false), other.clone()], 7)
+    let ai = slot_of(people, "a")
+    people[ai].seconds_until_move = 300.0
+    admit(mut people, [member("a", "pa", "a", true), other.clone()], 8)
+    let b = building_of(people)
+    step_people_test(mut runner, mut people, b, 0.05)
+    assert people[ai].works && people[ai].goal_kind == GOAL_DESK
+    assert at_spot(people[ai].goal, own_desk(b, people[ai]))
+
+    let strolling_people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    admit(mut strolling_people, [member("c", "pc", "c", false), member("d", "pd", "d", false)], 7)
+    let b2 = building_of(strolling_people)
+    let ci = slot_of(strolling_people, "c")
+    strolling_people[ci].seconds_until_move = 0.0
+    let strolling = false
+    for _ in 0..1000 {
+        step_people_test(mut runner, mut strolling_people, b2, 0.05)
+        if strolling_people[ci].goal_kind == GOAL_STROLL &&
+            at_spot(strolling_people[ci].spot, strolling_people[ci].goal) {
+            strolling = true
+            break
+        }
+    }
+    assert strolling
+    strolling_people[ci].seconds_until_move = 20.0
+    admit(mut strolling_people, [member("c", "pc", "c", true), member("d", "pd", "d", false)], 8)
+    let b3 = building_of(strolling_people)
+    step_people_test(mut runner, mut strolling_people, b3, 0.05)
+    assert strolling_people[ci].works && strolling_people[ci].goal_kind == GOAL_DESK
+    assert at_spot(strolling_people[ci].goal, own_desk(b3, strolling_people[ci]))
+}
+
+test "a resting head is still most of the time and moves some of the time" {
+    let people = Vec.filled<Person>(4, enter(NOBODY, 0))
+    admit(mut people, [member("r", "pr", "r", false)], 7)
+    let b = building_of(people)
+    let p = people[0]
+    p.seated = 1.0
+    p.gait = 0.0
+    p.works = false
+    p.place.office = false
+    p.goal_kind = GOAL_BREAK
+    p.spot = break_place(b, p.break_slot).spot
+    let base = p
+    base.beat = 0.0
+    let base_draw = draw([base], b)
+    let samples = 200u64
+    let moved = 0u64
+    for i in 0..samples {
+        let q = p
+        q.beat = i.to_f32() / samples.to_f32() * std.f32.TAU
+        if !calm_head_same(draw([q], b), base_draw) { moved += 1 }
+    }
+    assert moved > 0
+    assert moved * 2 < samples
+    assert moved * 100 > samples * 15
+    assert moved * 100 < samples * 35
+}
+
+test "a working head moves all the time while a resting head is still when calm is off" {
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    admit(mut people, [member("w", "pw", "w", true), member("r", "pr", "r", false)], 7)
+    let b = building_of(people)
+    let worker = people[slot_of(people, "w")]
+    let resting = people[slot_of(people, "r")]
+    assert worker.works && worker.seated == 1.0 && worker.goal_kind == GOAL_DESK
+    assert !resting.works && !resting.place.office && resting.break_slot != NO_BREAK
+    let resting_here = resting
+    resting_here.seated = 1.0
+    resting_here.gait = 0.0
+    resting_here.goal_kind = GOAL_BREAK
+    resting_here.spot = break_place(b, resting_here.break_slot).spot
+    let worker_a = worker
+    worker_a.beat = 0.1
+    let worker_b = worker
+    worker_b.beat = 0.3
+    assert !calm_head_same(draw([worker_a], b), draw([worker_b], b))
+    let resting_a = resting_here
+    resting_a.beat = 0.1
+    let resting_b = resting_here
+    resting_b.beat = 0.3
+    assert calm_head_same(draw([resting_a], b), draw([resting_b], b))
+}
