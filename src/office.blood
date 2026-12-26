@@ -321,7 +321,7 @@ priv fn put_person(mut out: Vec<Vertex>, s: Stance, p: Person, lift: f32, seat_a
 pub fn building_of(people: [Person]) -> Building {
     let places: Vec<Place> = []
     for p in people { if p.thread != NOBODY { places.push(p.place) } }
-    building_for(places, 0)
+    building_for(places)
 }
 
 priv fn free_place(p: Person, seated: [Person], office: bool) -> Place {
@@ -1862,7 +1862,6 @@ test "256 idle people: 22 rest in the break room, the others stay at their own d
     }
 }
 
-
 test "256 working people settle at their desks" {
     let runner = test_step()
     let people = Vec.filled<Person>(256, enter(NOBODY, 0))
@@ -1936,7 +1935,6 @@ test "256 later newcomers all come in and reach a break place or their desk" {
     assert arrived == 256 && inside == BREAK_PLACES.to_u64() && at_desks == 256 - BREAK_PLACES.to_u64()
     assert last_delay > 200.0
 }
-
 
 test "who works sits at their desk, idle people rest, and nobody shares a place" {
     let runner = test_step()
@@ -2194,7 +2192,6 @@ test "seated people keep their new place when the break room or an island change
     }
 }
 
-
 test "a building change puts off-room people on valid ways without crossing walls" {
     let runner = test_step()
     let people = Vec.filled<Person>(25, enter(NOBODY, 0))
@@ -2303,7 +2300,6 @@ test "break slots stay with their people when most people leave" {
     }
     assert at_spot(people[tenth].spot, target_now)
 }
-
 
 test "a round does not cut a stroll" {
     let runner = test_step()

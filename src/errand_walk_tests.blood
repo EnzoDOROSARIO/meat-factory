@@ -428,7 +428,7 @@ test "a round after which no frame ran drops its errands" {
 
 test "two meeting rooms are always in the near right corner, room 0 nearest it" {
     let empty: Vec<Place> = []
-    let b0 = building_for(empty, 0)
+    let b0 = building_for(empty)
     assert b0.rooms.len() == 4
     for m in 0..MEETING_ROOMS {
         let r = b0.rooms[room_index(b0, meeting_room_number(m))]
@@ -443,8 +443,8 @@ test "two meeting rooms are always in the near right corner, room 0 nearest it" 
     assert behind.far + behind.depth == near.far && behind.left == near.left
     let space = open_space([0])
     let none: Vec<u32> = []
-    let narrow = arrange_at_width(none, space, 11, 0)
-    let wide = arrange_at_width(none, space, 14, 0)
+    let narrow = arrange_at_width(none, space, 11)
+    let wide = arrange_at_width(none, space, 14)
     for b in [narrow, wide] {
         let m0 = b.rooms[room_index(b, meeting_room_number(0))]
         let m1 = b.rooms[room_index(b, meeting_room_number(1))]
@@ -455,7 +455,7 @@ test "two meeting rooms are always in the near right corner, room 0 nearest it" 
     }
     let places: Vec<Place> = []
     for n in 0..12u32 { places.push(place(2 + n, 0, 0, true)) }
-    let b = building_for(places, 0)
+    let b = building_for(places)
     let meets = 0u64
     for r in b.rooms { if is_meeting_room(r.number) { meets += 1 } }
     assert meets == MEETING_ROOMS
@@ -539,7 +539,7 @@ test "a meeting keeps its seats and its walkers arrive when the plan grows and s
 test "meeting rooms have glass on the outer edges, one shared wall and a left door" {
     let space = open_space([0])
     let none: Vec<u32> = []
-    let b = arrange_at_width(none, space, 11, 0)
+    let b = arrange_at_width(none, space, 11)
     for m in 0..MEETING_ROOMS {
         let r = b.rooms[room_index(b, meeting_room_number(m))]
         let all = walls(b)
@@ -802,7 +802,7 @@ test "a glass wall keeps two people apart" {
     let people = walking_people(8)
     admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
     let offices: Vec<u32> = [2, 3]
-    let b = arrange_at_width(offices, open_space([0]), 16, 0)
+    let b = arrange_at_width(offices, open_space([0]), 16)
     let ra = b.rooms[room_index(b, 2)]
     let rb = b.rooms[room_index(b, 3)]
     assert ra.left + ra.width == rb.left && ra.far == rb.far

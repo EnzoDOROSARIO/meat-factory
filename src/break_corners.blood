@@ -157,7 +157,7 @@ priv fn push_block(mut pieces: Vec<BreakPiece>, kind: u32, x: f32, z: f32, headi
 }
 
 priv fn push_rug(mut pieces: Vec<BreakPiece>, x: f32, z: f32, width: f32, depth: f32) {
-    pieces.push(BreakPiece { kind: BREAK_PIECE_RUG, x: x, z: z, heading: 0.0, width: width, depth: depth, height: 0.008, y: 0.007, color: vec3(0.72, 0.45, 0.34), accent: vec3(0.93, 0.84, 0.66), rug: true, seat: false, seat_height: 0.0 })
+    pieces.push(BreakPiece { kind: BREAK_PIECE_RUG, x: x, z: z, heading: 0.0, width: width, depth: depth, height: FLOOR_HEIGHT, y: FLOOR_HEIGHT, color: vec3(0.72, 0.45, 0.34), accent: vec3(0.93, 0.84, 0.66), rug: true, seat: false, seat_height: 0.0 })
 }
 
 priv fn break_seat_body(p: BreakSpot) -> (f32, f32) {

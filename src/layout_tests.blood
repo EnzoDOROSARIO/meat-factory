@@ -394,24 +394,21 @@ priv fn layout_check(b: Building) {
 
 test "every shape of the table stands against the far wall, leaves the break area open and keeps clear ways" {
     let pinned_counts: [u64; 5] = [0, 1, 2, 5, 12]
-    let idle_counts: [u64; 5] = [0, 3, 10, 60, 200]
     let island_counts: [u64; 4] = [1, 2, 6, 20]
     for pinned in pinned_counts {
-        for idle in idle_counts {
-            for islands in island_counts {
-                let places: Vec<Place> = []
-                for n in 0..pinned {
-                    places.push(layout_place(2 + n.to_u32(), 0, 0, true))
-                }
-                for island in 0..islands {
-                    places.push(layout_place(OPEN_SPACE_ROOM_NUMBER, island.to_u32(), 0, false))
-                }
-                let b = building_for(places, idle)
-                layout_check(b)
-                let br = layout_break_room(b)
-                assert b.width >= pinned * OFFICE_SIZE + 1
-                assert br.break_places == BREAK_PLACES.to_u64()
+        for islands in island_counts {
+            let places: Vec<Place> = []
+            for n in 0..pinned {
+                places.push(layout_place(2 + n.to_u32(), 0, 0, true))
             }
+            for island in 0..islands {
+                places.push(layout_place(OPEN_SPACE_ROOM_NUMBER, island.to_u32(), 0, false))
+            }
+            let b = building_for(places)
+            layout_check(b)
+            let br = layout_break_room(b)
+            assert b.width >= pinned * OFFICE_SIZE + 1
+            assert br.break_places == BREAK_PLACES.to_u64()
         }
     }
 }

@@ -582,11 +582,10 @@ test "an old passage point does not land in a meeting room when the plan changes
     for island in 0..5u32 {
         places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
     }
-    let before = building_for(places, 0)
+    let before = building_for(places)
     assert before.width == 14 && before.depth == 10
     let after = building_for(
-        [Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }], 32,
-    )
+        [Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }])
     assert after.width == 11 && after.depth == 10
     let old = Spot { x: 9.5, z: 7.5, heading: 0.0 }
     assert room_at(before, old) is .None
@@ -601,14 +600,14 @@ test "a walker in the passage keeps its z when the lines shrink" {
     for island in 0..5u32 {
         before_places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
     }
-    let before = building_for(before_places, 0)
+    let before = building_for(before_places)
     assert before.width == 14 && before.depth == 10
     assert before.rooms[0].far == 3 && before.rooms[0].lines.len() == 2
     let after_places: Vec<Place> = []
     for island in 0..2u32 {
         after_places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
     }
-    let after = building_for(after_places, 0)
+    let after = building_for(after_places)
     assert after.width == 11 && after.depth == 10
     assert after.rooms[0].far == 3 && after.rooms[0].lines.len() == 1
     let old = Spot { x: 9.25, z: 5.5, heading: 0.0 }
@@ -625,12 +624,12 @@ test "a person on a middle row outside the passage moves to the nearest new row"
     for island in 0..5u32 {
         before_places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
     }
-    let before = building_for(before_places, 0)
+    let before = building_for(before_places)
     let after_places: Vec<Place> = []
     for island in 0..2u32 {
         after_places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
     }
-    let after = building_for(after_places, 0)
+    let after = building_for(after_places)
     assert before.rooms[0].lines.len() == 2 && after.rooms[0].lines.len() == 1
     let old = Spot { x: 4.0, z: 5.5, heading: 0.0 }
     assert room_at(before, old) is .Some(OPEN_SPACE_ROOM_NUMBER)
@@ -732,23 +731,20 @@ test "a walker and a seated person stay in the break room when the building shri
 
 test "after a plan change nobody lands in a closed room they were not in before" {
     let pins: [u64; 4] = [0, 1, 5, 12]
-    let idles: [u64; 6] = [0, 1, 9, 17, 32, 64]
     let island_counts: [u64; 5] = [1, 2, 5, 10, 20]
     let plans: Vec<Building> = []
     for pinned in pins {
-        for idle in idles {
-            for islands in island_counts {
-                let places: Vec<Place> = []
-                for island in 0..islands {
-                    places.push(Place {
-                        room: OPEN_SPACE_ROOM_NUMBER, island: island.to_u32(), seat: 0, office: false,
-                    })
-                }
-                for n in 0..pinned {
-                    places.push(Place { room: 2 + n.to_u32(), island: 0, seat: 0, office: true })
-                }
-                plans.push(building_for(places, idle))
+        for islands in island_counts {
+            let places: Vec<Place> = []
+            for island in 0..islands {
+                places.push(Place {
+                    room: OPEN_SPACE_ROOM_NUMBER, island: island.to_u32(), seat: 0, office: false,
+                })
             }
+            for n in 0..pinned {
+                places.push(Place { room: 2 + n.to_u32(), island: 0, seat: 0, office: true })
+            }
+            plans.push(building_for(places))
         }
     }
     for k in 0..plans.len() {

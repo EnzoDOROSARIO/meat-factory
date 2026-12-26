@@ -626,7 +626,7 @@ test "strollers do not choose the same point or a point someone occupies" {
 }
 
 test "a visitor refuses points within a body width of a break place" {
-    let b = building_for([Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }], 0)
+    let b = building_for([Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }])
     let middle = break_place(b, 16).spot
     let near = Spot { x: middle.x + 0.02, z: middle.z, heading: 0.0 }
     assert on_break_place(b, middle)

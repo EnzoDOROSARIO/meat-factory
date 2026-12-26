@@ -8,7 +8,7 @@ priv const GLASS_COLOR: Vec3 = Vec3 { x: 0.72, y: 0.88, z: 0.94 }
 priv const BOARD_WIDTH: f32 = 0.25
 priv const BOARD_COLOR: Vec3 = Vec3 { x: 0.80, y: 0.66, z: 0.50 }
 /// Floors and rugs are slabs this high, one on the other, in metres.
-priv const FLOOR_HEIGHT: f32 = 0.015
+pub const FLOOR_HEIGHT: f32 = 0.015
 priv const PORCH_HEIGHT: f32 = 1.02
 priv const PORCH_WALL_COLOR: Vec3 = Vec3 { x: 0.22, y: 0.23, z: 0.27 }
 priv const PORCH_ROOF_COLOR: Vec3 = Vec3 { x: 0.15, y: 0.16, z: 0.19 }
@@ -245,12 +245,12 @@ priv fn put_break_piece(mut out: Vec<Vertex>, kit: Kit, s: Stance, origin: Spot,
             let border: f32 = 0.07
             let half_w = piece.width * 0.5
             let half_d = piece.depth * 0.5
-            put_block(mut out, here, -half_w, -half_d, FLOOR_HEIGHT, vec3(piece.width, FLOOR_HEIGHT, border), piece.accent)
-            put_block(mut out, here, -half_w, half_d - border, FLOOR_HEIGHT, vec3(piece.width, FLOOR_HEIGHT, border), piece.accent)
-            put_block(mut out, here, -half_w, -half_d + border, FLOOR_HEIGHT, vec3(border, FLOOR_HEIGHT, piece.depth - border * 2.0), piece.accent)
-            put_block(mut out, here, half_w - border, -half_d + border, FLOOR_HEIGHT, vec3(border, FLOOR_HEIGHT, piece.depth - border * 2.0), piece.accent)
-            put_block(mut out, here, -half_w + border, -half_d + border, FLOOR_HEIGHT,
-                vec3(piece.width - border * 2.0, FLOOR_HEIGHT, piece.depth - border * 2.0), piece.color)
+            put_block(mut out, here, -half_w, -half_d, piece.y, vec3(piece.width, piece.height, border), piece.accent)
+            put_block(mut out, here, -half_w, half_d - border, piece.y, vec3(piece.width, piece.height, border), piece.accent)
+            put_block(mut out, here, -half_w, -half_d + border, piece.y, vec3(border, piece.height, piece.depth - border * 2.0), piece.accent)
+            put_block(mut out, here, half_w - border, -half_d + border, piece.y, vec3(border, piece.height, piece.depth - border * 2.0), piece.accent)
+            put_block(mut out, here, -half_w + border, -half_d + border, piece.y,
+                vec3(piece.width - border * 2.0, piece.height, piece.depth - border * 2.0), piece.color)
         }
         BREAK_PIECE_LOW_TABLE => put_break_table(mut out, here, piece),
         BREAK_PIECE_STOOL => put_break_stool(mut out, here, piece),
@@ -537,7 +537,7 @@ test "glass panes are drawn from far to near whatever the order of the rooms" {
         Place { room: 2, island: 0, seat: 0, office: true },
         Place { room: 3, island: 0, seat: 0, office: true },
     ]
-    let b = building_for(places, 0)
+    let b = building_for(places)
     let depths = glass_depths(furnish(kit, b, [], []))
     assert depths.len() >= 4
     for i in 1..depths.len() {
