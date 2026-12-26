@@ -1,8 +1,5 @@
-/// Everything in the building that never moves, from Kenney's Furniture Kit: walls, desks, and what stands around them.
-/// `src/plan.blood` says where the rooms, the desks and the walls are; lengths are in its units.
 namespace meat_factory
 
-/// The glass walls of the rooms, and the dark posts and beams that hold them.
 priv const GLASS_HEIGHT: f32 = 1.05
 priv const FRAME_WIDTH: f32 = 0.035
 priv const FRAME_COLOR: Vec3 = Vec3 { x: 0.16, y: 0.17, z: 0.20 }
@@ -12,7 +9,6 @@ priv const BOARD_WIDTH: f32 = 0.25
 priv const BOARD_COLOR: Vec3 = Vec3 { x: 0.80, y: 0.66, z: 0.50 }
 /// Floors and rugs are slabs this high, one on the other, in metres.
 priv const FLOOR_HEIGHT: f32 = 0.015
-/// The porch stands lower than the building's wall.
 priv const PORCH_HEIGHT: f32 = 1.02
 priv const PORCH_WALL_COLOR: Vec3 = Vec3 { x: 0.22, y: 0.23, z: 0.27 }
 priv const PORCH_ROOF_COLOR: Vec3 = Vec3 { x: 0.15, y: 0.16, z: 0.19 }
@@ -132,31 +128,21 @@ priv fn put_far_wall(mut out: Vec<Vertex>, kit: Kit, s: Stance, width: u64, offi
     }
 }
 
-/// A cabinet facing the near side of the room, at `x_right` from the room's left wall and with its front at `z_front`.
-priv fn put_cabinet_near(mut out: Vec<Vertex>, kit: Kit, s: Stance, x_right: f32, z_front: f32, y: f32, model: Model, offset: Vec3) {
+priv fn put_facing_near(mut out: Vec<Vertex>, s: Stance, x_right: f32, z_front: f32, y: f32, model: Model, offset: Vec3) {
     let turned = Stance { x: s.x + x_right * UNIT, z: s.z + z_front * UNIT, sin: 0.0, cos: -1.0 }
     put(mut out, model, turned, vec3(offset.x, y, offset.z))
 }
 
-/// The coffee corner: two cabinets with a machine and a few books, from `x`, `z` in the room.
-priv fn put_coffee_corner(mut out: Vec<Vertex>, kit: Kit, s: Stance, x: f32, z: f32) {
+priv fn put_counter(
+    mut out: Vec<Vertex>, kit: Kit, s: Stance, x: f32, z: f32, on_top: Model, top_x: f32, top_z: f32,
+) {
     let front = z + 1.85
-    put_cabinet_near(mut out, kit, s, x + 0.53, front, 0.0, kit.cabinet, vec3(0.0, 0.0, 0.0))
-    put_cabinet_near(mut out, kit, s, x + 0.96, front, 0.0, kit.cabinet, vec3(0.0, 0.0, 0.0))
-    put_cabinet_near(mut out, kit, s, x + 0.42, front + 0.02, 0.45, kit.coffee_machine, vec3(0.0, 0.0, 0.0))
-    put_cabinet_near(mut out, kit, s, x + 0.85, front + 0.05, 0.45, kit.books, vec3(0.0, 0.0, 0.0))
+    put_facing_near(mut out, s, x + 0.53, front, 0.0, kit.cabinet, vec3(0.0, 0.0, 0.0))
+    put_facing_near(mut out, s, x + 0.96, front, 0.0, kit.cabinet, vec3(0.0, 0.0, 0.0))
+    put_facing_near(mut out, s, x + top_x, front + top_z, 0.45, on_top, vec3(0.0, 0.0, 0.0))
+    put_facing_near(mut out, s, x + 0.85, front + 0.05, 0.45, kit.books, vec3(0.0, 0.0, 0.0))
 }
 
-/// A plain counter for another group of the break room, with a plant and a few books.
-priv fn put_counter(mut out: Vec<Vertex>, kit: Kit, s: Stance, x: f32, z: f32) {
-    let front = z + 1.85
-    put_cabinet_near(mut out, kit, s, x + 0.53, front, 0.0, kit.cabinet, vec3(0.0, 0.0, 0.0))
-    put_cabinet_near(mut out, kit, s, x + 0.96, front, 0.0, kit.cabinet, vec3(0.0, 0.0, 0.0))
-    put_cabinet_near(mut out, kit, s, x + 0.40, front + 0.04, 0.45, kit.plant, vec3(0.0, 0.0, 0.0))
-    put_cabinet_near(mut out, kit, s, x + 0.85, front + 0.05, 0.45, kit.books, vec3(0.0, 0.0, 0.0))
-}
-
-/// The building's left wall, along z, with one doorway opening onto the porch.
 priv fn put_left_wall(mut out: Vec<Vertex>, kit: Kit, b: Building) {
     let origin = corner_stance(b, 0, 0)
     for wall in walls(b) {
@@ -168,7 +154,7 @@ priv fn put_left_wall(mut out: Vec<Vertex>, kit: Kit, b: Building) {
             put(mut out, if z % 2 == 1 { kit.window } else { kit.wall }, s, vec3(0.0, 0.0, 0.0))
         }
     }
-    let door = b.rooms[0].far + 1
+    let door = building_door_start(b).to_u64()
     let s = Stance { x: origin.x, z: origin.z + (door + 1).to_f32() * UNIT, sin: 1.0, cos: 0.0 }
     put(mut out, kit.doorway, s, vec3(0.0, 0.0, 0.0))
 }
@@ -189,11 +175,10 @@ priv fn put_office(mut out: Furniture, kit: Kit, b: Building, r: Room) {
     // Along the left wall, facing right.
     let sofa = stance(b, r, Spot { x: 0.03, z: 2.1, heading: std.f32.HALF_PI }, 0.0)
     put(mut out.solid, kit.sofa, sofa, vec3(0.0, 0.0, 0.41))
-    let beam = vec3(OFFICE_DOOR_HALF * 2.0, FRAME_WIDTH * UNIT, FRAME_WIDTH)
-    put_block(mut out.solid, s, LEFT_MARGIN - OFFICE_DOOR_HALF, depth - FRAME_WIDTH * 0.5, GLASS_HEIGHT * UNIT, beam, FRAME_COLOR)
+    let beam = vec3(OFFICE_DOOR_HALF_WIDTH * 2.0, FRAME_WIDTH * UNIT, FRAME_WIDTH)
+    put_block(mut out.solid, s, LEFT_MARGIN - OFFICE_DOOR_HALF_WIDTH, depth - FRAME_WIDTH * 0.5, GLASS_HEIGHT * UNIT, beam, FRAME_COLOR)
 }
 
-/// The break room: sofas, armchairs, rugs, small tables, counters and plants in groups of eight places.
 priv fn put_break_room(mut out: Furniture, kit: Kit, b: Building, r: Room) {
     let s = corner_stance(b, r.left, r.far)
     for i in 0..r.width {
@@ -216,28 +201,24 @@ priv fn put_break_room(mut out: Furniture, kit: Kit, b: Building, r: Room) {
         put(mut out.solid, kit.plant, s, vec3(x + 2.75, 0.384, z + 1.83))
         put(mut out.solid, kit.lamp, s, vec3(x + 3.05, 0.0, z + 2.25))
         if group == 0 {
-            put_coffee_corner(mut out.solid, kit, s, x + 0.05, z)
+            put_counter(mut out.solid, kit, s, x + 0.05, z, kit.coffee_machine, 0.42, 0.02)
         } else {
-            put_counter(mut out.solid, kit, s, x + 0.05, z)
+            put_counter(mut out.solid, kit, s, x + 0.05, z, kit.plant, 0.40, 0.04)
         }
     }
-    let beam = vec3(BREAK_DOOR_HALF * 2.0, FRAME_WIDTH * UNIT, FRAME_WIDTH)
-    put_block(mut out.solid, s, BREAK_DOOR_X - BREAK_DOOR_HALF, r.depth.to_f32() - FRAME_WIDTH * 0.5, GLASS_HEIGHT * UNIT, beam, FRAME_COLOR)
-}
-
-/// A place to sit together, 2 wide and 2 deep, from `x`, `z` in the space of `s`.
-priv fn put_lounge(mut out: Vec<Vertex>, kit: Kit, s: Stance, x: f32, z: f32) {
-    put(mut out, kit.rug, s, vec3(x + 0.215, FLOOR_HEIGHT / UNIT, z + 1.7))
-    put(mut out, kit.sofa, s, vec3(x + 0.55, 0.0, z + 0.55))
-    put(mut out, kit.lamp, s, vec3(x + 1.62, 0.0, z + 0.4))
-    let left = Stance { x: s.x + (x + 0.1) * UNIT, z: s.z + (z + 1.55) * UNIT, sin: 1.0, cos: 0.0 }
-    put(mut out, kit.armchair, left, vec3(0.0, 0.0, 0.41))
+    let beam = vec3(BREAK_DOOR_HALF_WIDTH * 2.0, FRAME_WIDTH * UNIT, FRAME_WIDTH)
+    put_block(mut out.solid, s, BREAK_DOOR_X - BREAK_DOOR_HALF_WIDTH, r.depth.to_f32() - FRAME_WIDTH * 0.5, GLASS_HEIGHT * UNIT, beam, FRAME_COLOR)
 }
 
 /// The free floor beside a row of offices.
 priv fn put_nook(mut out: Vec<Vertex>, kit: Kit, b: Building, nook: Nook) {
     let s = corner_stance(b, nook.left, nook.far)
-    if nook.width >= 2 { put_lounge(mut out, kit, s, nook.width.to_f32() * 0.5 - 1.0, 0.8) }
+    if nook.width >= 2 {
+        let x = nook.width.to_f32() * 0.5 - 1.0
+        put(mut out, kit.low_bookcase, s, vec3(x + 0.84, 0.0, 1.35))
+        put(mut out, kit.plant, s, vec3(x + 0.60, 0.0, 1.30))
+        put(mut out, kit.plant, s, vec3(x + 1.27, 0.0, 1.30))
+    }
 }
 
 /// The colour of the project whose island `island` is.
@@ -253,6 +234,7 @@ priv fn checkerboard_rug_shade(column: u64, line: u64) -> f32 {
     if (column + line) % 2 == 0 { LIGHT_RUG_SHADE } else { DARK_RUG_SHADE }
 }
 
+/// The islands of the open space, each project's on rugs of its colour.
 priv fn put_open_space(mut out: Vec<Vertex>, kit: Kit, b: Building, signs: [Sign]) {
     let r = b.rooms[0]
     let s = corner_stance(b, r.left, r.far)
@@ -270,26 +252,19 @@ priv fn put_open_space(mut out: Vec<Vertex>, kit: Kit, b: Building, signs: [Sign
         }
         for seat in 0..rows * 2 { put_desk(mut out, kit, stance(b, r, desk_spot(r, island, seat), 1.0), false) }
     }
-    let taken = r.columns * COLUMN_STEP
-    if r.width < taken + 2 { return }
-    for n in 0..(r.depth - 1) / 3 + 1 {
-        let z = 1.5 + (n * 3).to_f32()
-        if z + 2.0 > r.depth.to_f32() { break }
-        put_lounge(mut out, kit, s, (taken + r.width).to_f32() * 0.5 - 1.0, z)
-    }
 }
 
-/// The dark porch outside the building's door, where people appear and vanish out of sight.
 priv fn put_porch(mut out: Vec<Vertex>, b: Building) {
     let s = corner_stance(b, 0, 0)
-    let z = b.rooms[0].far.to_f32() + 1.0
+    let z = building_door_start(b)
     let height = PORCH_HEIGHT * UNIT
     let edge: f32 = 0.08
+    let front: f32 = 0.04
     put_block(mut out, s, -PORCH_DEPTH, z, -0.01, vec3(PORCH_DEPTH, 0.025, 1.0), vec3(0.32, 0.33, 0.36))
-    put_block(mut out, s, -PORCH_DEPTH, z - edge * 0.5, 0.0, vec3(PORCH_DEPTH, height, edge), PORCH_WALL_COLOR)
-    put_block(mut out, s, -PORCH_DEPTH, z + 1.0 - edge * 0.5, 0.0, vec3(PORCH_DEPTH, height, edge), PORCH_WALL_COLOR)
+    put_block(mut out, s, -PORCH_DEPTH, z - edge * 0.5, 0.0, vec3(PORCH_DEPTH + front, height, edge), PORCH_WALL_COLOR)
+    put_block(mut out, s, -PORCH_DEPTH, z + 1.0 - edge * 0.5, 0.0, vec3(PORCH_DEPTH + front, height, edge), PORCH_WALL_COLOR)
     put_block(mut out, s, -PORCH_DEPTH - edge * 0.5, z, 0.0, vec3(edge, height, 1.0), PORCH_WALL_COLOR)
-    put_block(mut out, s, -PORCH_DEPTH - 0.04, z - 0.04, height, vec3(PORCH_DEPTH + 0.08, 0.14, 1.08), PORCH_ROOF_COLOR)
+    put_block(mut out, s, -PORCH_DEPTH - front, z - 0.04, height, vec3(PORCH_DEPTH + front * 2.0, 0.14, 1.08), PORCH_ROOF_COLOR)
 }
 
 /// Sign `n` of the texture, whose first `written` texels have the text, on a plate that hangs above island `island`,
@@ -327,14 +302,19 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
     )
     put_floor(mut out.solid, b)
     put_left_wall(mut out.solid, kit, b)
-    // The far wall beside the hall, before the break room's own windows.
     put(mut out.solid, kit.wall, corner_stance(b, 0, 0), vec3(0.0, 0.0, 0.0))
     let origin = corner_stance(b, 0, 0)
     for w in walls(b) {
-        if w.glass { put_glass(mut out, origin, w.x, w.z, w.length, w.along_x) }
+        if w.glass {
+            if !w.along_x && w.z == 0.0 {
+                put_glass(mut out, origin, w.x, 0.04, w.length - 0.04, w.along_x)
+            } else {
+                put_glass(mut out, origin, w.x, w.z, w.length, w.along_x)
+            }
+        }
     }
     for r in b.rooms {
-        if r.number == BREAK_ROOM {
+        if r.number == BREAK_ROOM_NUMBER {
             put_break_room(mut out, kit, b, r)
         } else if r.office {
             put_office(mut out, kit, b, r)

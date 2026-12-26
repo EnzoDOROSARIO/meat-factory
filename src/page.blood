@@ -229,6 +229,9 @@ pub struct Office {
     view: View
     /// The last press: the floor point it holds, where it went down and whether it moved; all zeros at first.
     press: Press
+    frame_number: u32
+    answered_frame: u32
+    network: Network
 }
 
 /// The size of the `Office`.
@@ -257,6 +260,7 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
     office.crowd = WebGl.create_buffer()
     let b = building_of(office.people)
     move_to(mut office, b, [])
+    build_network(mut office.network, b)
     send(first_question())
 }
 
@@ -264,7 +268,8 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
 @export("office_frame")
 pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) needs { WebGl } {
     let b = building_of(office.people)
-    step(mut office.people, b, std.f32.clamp(seconds, 0.0, LONGEST_STEP))
+    office.frame_number += 1
+    step_network(mut office.people, b, mut office.network, std.f32.clamp(seconds, 0.0, LONGEST_STEP))
     if width == 0 || height == 0 { return }
     WebGl.viewport(0, 0, width, height)
     WebGl.clear(COLOR_AND_DEPTH)
@@ -332,10 +337,17 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32) ne
         .Ok(a) => {
             if a.present is .Some(members) {
                 let before = building_of(office.people)
-                admit(mut office.people, members, seed)
+                let animated = office.frame_number != office.answered_frame
+                office.answered_frame = office.frame_number
+                admit_round(mut office.people, members, seed, animated)
                 let after = building_of(office.people)
                 let signs = signs_of(after, office.people, members)
-                if after != before || signs_key(signs) != office.signs { move_to(mut office, after, signs) }
+                if after != before {
+                    move_to(mut office, after, signs)
+                    build_network(mut office.network, after)
+                } else if signs_key(signs) != office.signs {
+                    move_to(mut office, after, signs)
+                }
             }
             send(a.next)
         }

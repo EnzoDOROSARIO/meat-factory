@@ -14,11 +14,12 @@ whole office again.
   its left and on its right; islands of one project stand near each other when there is space.
 - A pinned thread sits in its own office behind glass walls, without a sign. Its direct subagents that lead no island of
   their own share an island in the open space when they are of the same project.
-- A hall runs along the left wall from the far wall to the one door, tying it to every corridor. The break room at the
-  far wall has sofas, armchairs, rugs, small tables, counters and a coffee corner, with a place of one's own for
-  everyone who is not pinned.
+- A hall runs along the left wall from the far wall to the one door, tying it to every corridor. The break room stands
+  at the far wall, the offices nearer, and the open space nearest; it has sofas, armchairs, rugs, small tables, counters
+  and a coffee corner, with a place of one's own for everyone who is not pinned.
 
-Who works sits at their desk and who rests walks around. A thread works while its agent works, and while a thread
+Who works sits at their desk, other idle people rest in the break room, and pinned people stay at their own desk also
+when idle. A thread works while its agent works, and while a thread
 below it, at any depth, works or waits; a subagent counts as working while it waits, and the threads above it work too.
 When neither it nor anything below it works any more, a thread that had something below it works on for 15 rounds
 (about 30 seconds), then the usual rules apply. A thread rests when it does not work and is either pinned or an idle

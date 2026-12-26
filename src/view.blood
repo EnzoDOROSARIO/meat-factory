@@ -144,7 +144,7 @@ priv fn view_floor(v: View, b: Building, aspect: f32, nx: f32, ny: f32) -> Vec3 
 priv fn test_places(islands: u64, offices: u32) -> Vec<Place> {
     let places: Vec<Place> = []
     for island in 0..islands {
-        places.push(Place { room: OPEN_SPACE, island: island.to_u32(), seat: 0, office: false })
+        places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island.to_u32(), seat: 0, office: false })
     }
     for n in 1..=offices {
         places.push(Place { room: n, island: 0, seat: 0, office: true })
@@ -176,7 +176,7 @@ priv fn inside_building(b: Building, p: Vec3) -> bool {
 }
 
 test "the whole building with its porch fits, and its door and break room can be zoomed to" {
-    let b = building(test_places(8, 1))
+    let b = building_with_all_idle(test_places(8, 1))
     let aspect: f32 = 1.6
     let origin = corner_stance(b, 0, 0)
     let v = no_view()
@@ -203,7 +203,7 @@ test "the whole building with its porch fits, and its door and break room can be
 }
 
 test "a zoom keeps the floor point under the pointer, and a drag keeps the held one" {
-    let b = building(test_places(12, 2))
+    let b = building_with_all_idle(test_places(12, 2))
     for aspect in [0.4f32, 1.0, 1.6, 3.0] {
         for (nx, ny) in [(-0.3f32, -0.2f32), (0.0, 0.0), (0.25, 0.25)] {
             let v = no_view()
@@ -233,7 +233,7 @@ test "a zoom keeps the floor point under the pointer, and a drag keeps the held 
 }
 
 test "the eye stays between the lowest height and the automatic framing" {
-    let b = building(test_places(8, 1))
+    let b = building_with_all_idle(test_places(8, 1))
     let aspect: f32 = 1.6
     let automatic_height = camera_eye(size(b), aspect).y
     assert automatic_height > LEAST_HEIGHT
@@ -251,7 +251,7 @@ test "the eye stays between the lowest height and the automatic framing" {
 }
 
 test "an eye above the automatic height stays there until zoomed in after the window widens or the office shrinks" {
-    let b = building(test_places(8, 1))
+    let b = building_with_all_idle(test_places(8, 1))
     let narrow: f32 = 0.4
     let wide: f32 = 3.0
     let tall = no_view()
@@ -265,8 +265,8 @@ test "an eye above the automatic height stays there until zoomed in after the wi
     let lowered = view_eye(tall, b, wide).y
     assert lowered < above_new && lowered > camera_eye(size(b), wide).y
 
-    let big = building(test_places(16, 2))
-    let small = building(test_places(2, 0))
+    let big = building_with_all_idle(test_places(16, 2))
+    let small = building_with_all_idle(test_places(2, 0))
     let aspect: f32 = 1.6
     let high = no_view()
     view_wheel(mut high, big, aspect, 0.0, 0.0, -100.0, 0, false)
@@ -281,7 +281,7 @@ test "an eye above the automatic height stays there until zoomed in after the wi
 }
 
 test "a long drag stays inside the building and comes back to the held point" {
-    let b = building(test_places(8, 1))
+    let b = building_with_all_idle(test_places(8, 1))
     let (width, height): (f32, f32) = (400.0, 1000.0)
     let aspect = width / height
     let (mid_x, mid_y): (f32, f32) = (width * 0.5, height * 0.5)
@@ -302,7 +302,7 @@ test "a long drag stays inside the building and comes back to the held point" {
         assert inside_building(b, middle_floor(b, v, aspect))
     }
 
-    let large = building(test_places(16, 2))
+    let large = building_with_all_idle(test_places(16, 2))
     let wide_aspect: f32 = 1.6
     let low = no_view()
     for _ in 0..60 { view_wheel(mut low, large, wide_aspect, 0.0, 0.0, -1000.0, 0, false) }
@@ -332,38 +332,38 @@ test "a chosen view stays with the islands when the building grows" {
     let aspect: f32 = 1.6
     let places: Vec<Place> = []
     for island in 0..4 {
-        places.push(Place { room: OPEN_SPACE, island: island.to_u32(), seat: 0, office: false })
+        places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island.to_u32(), seat: 0, office: false })
     }
-    let before = building(places)
+    let before = building_with_all_idle(places)
     let v = no_view()
     view_wheel(mut v, before, aspect, 0.0, 0.0, -100.0, 0, false)
     let corner_before = projected(before, v, aspect, island_point(before, 0))
 
     let column = places.clone()
-    column.push(Place { room: OPEN_SPACE, island: 4, seat: 0, office: false })
-    let with_column = building(column)
+    column.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: 4, seat: 0, office: false })
+    let with_column = building_with_all_idle(column)
     assert with_column.width > before.width
     let corner_column = projected(with_column, v, aspect, island_point(with_column, 0))
     assert close_to(corner_column.0, corner_before.0) && close_to(corner_column.1, corner_before.1)
 
     let line = column.clone()
-    line.push(Place { room: OPEN_SPACE, island: 5, seat: 0, office: false })
-    line.push(Place { room: OPEN_SPACE, island: 6, seat: 0, office: false })
-    let with_line = building(line)
+    line.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: 5, seat: 0, office: false })
+    line.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: 6, seat: 0, office: false })
+    let with_line = building_with_all_idle(line)
     assert with_line.depth > with_column.depth
     let corner_line = projected(with_line, v, aspect, island_point(with_line, 0))
     assert close_to(corner_line.0, corner_before.0) && close_to(corner_line.1, corner_before.1)
 
     let office = line.clone()
     office.push(Place { room: 1, island: 0, seat: 0, office: true })
-    let with_office = building(office)
+    let with_office = building_with_all_idle(office)
     assert with_office.depth > with_line.depth
     let corner_office = projected(with_office, v, aspect, island_point(with_office, 0))
     assert close_to(corner_office.0, corner_before.0) && close_to(corner_office.1, corner_before.1)
 }
 
 test "automatic framing stays on until a move or a zoom changes the view" {
-    let b = building(test_places(8, 1))
+    let b = building_with_all_idle(test_places(8, 1))
     let aspect: f32 = 1.6
     let automatic = camera_eye(size(b), aspect)
 
@@ -387,7 +387,7 @@ test "automatic framing stays on until a move or a zoom changes the view" {
 }
 
 test "a press that moves 3 pixels or less changes nothing, chosen or not" {
-    let b = building(test_places(8, 1))
+    let b = building_with_all_idle(test_places(8, 1))
     let (width, height): (f32, f32) = (800.0, 500.0)
     let aspect = width / height
     let v = no_view()
@@ -400,7 +400,7 @@ test "a press that moves 3 pixels or less changes nothing, chosen or not" {
 }
 
 test "a drag past the 3 pixel limit follows the pointer near the press" {
-    let b = building(test_places(8, 1))
+    let b = building_with_all_idle(test_places(8, 1))
     let (width, height): (f32, f32) = (800.0, 500.0)
     let aspect = width / height
     let v = no_view()
@@ -415,7 +415,7 @@ test "a drag past the 3 pixel limit follows the pointer near the press" {
 }
 
 test "whole goes back only after a press that did not move" {
-    let b = building(test_places(8, 1))
+    let b = building_with_all_idle(test_places(8, 1))
     let aspect: f32 = 1.6
     let automatic = camera_eye(size(b), aspect)
     let v = no_view()
@@ -433,7 +433,7 @@ test "whole goes back only after a press that did not move" {
 }
 
 test "wheel lines, pages and pinches change the height by their rates" {
-    let b = building(test_places(8, 1))
+    let b = building_with_all_idle(test_places(8, 1))
     let aspect: f32 = 1.6
     let automatic_height = camera_eye(size(b), aspect).y
 
