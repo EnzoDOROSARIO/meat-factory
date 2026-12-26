@@ -8,7 +8,8 @@ namespace meat_factory
 pub struct Person {
     /// `thread_key` of the agent's thread, or `NOBODY`.
     thread: u64
-    /// A number for the project of their island, or for themselves in an office of their own; and one for whose island.
+    /// A number for the project of their island, or for themselves in an office of their own; and one for the lead of
+    /// their island.
     home: u64
     lead: u64
     /// Which of the `CHARACTERS` they look like.
@@ -97,7 +98,7 @@ priv fn enter(thread: u64, seed: u32) -> Person {
 
 /// Somewhere in one of the room's aisles, to stay there for some seconds.
 priv fn pick_goal(mut p: Person, r: Room) {
-    let aisles = r.columns + 1
+    let aisles = r.columns * 2
     p.goal.x = aisle(r, (random(mut p) * aisles.to_f32()).to_u64())
     p.goal.z = std.f32.lerp(row(r, 0), row(r, r.lines.len()), random(mut p))
     p.rest = 1.0 + random(mut p) * 5.0
@@ -289,7 +290,7 @@ pub fn building_of(people: [Person]) -> Building {
     building(places)
 }
 
-/// The first free desk for `p`: an office of their own, or one at the island of their team when it has one already.
+/// The first free desk for `p`: an office of their own, or one at their lead's island when it has one already.
 /// `seated` are the people who have a place.
 priv fn free_place(p: Person, seated: [Person], office: bool) -> Place {
     if office {
@@ -312,8 +313,8 @@ priv fn free_place(p: Person, seated: [Person], office: bool) -> Place {
     place
 }
 
-/// The project of every member's island: the one of the thread at the top of their team, unless that one is pinned and
-/// sits elsewhere.
+/// The project of every member's island: the one of the thread that leads it, unless that thread is pinned and sits
+/// elsewhere.
 priv fn island_projects(members: [Member]) -> Vec<str> {
     let projects: Vec<str> = []
     for m in members {
@@ -379,7 +380,7 @@ pub fn signs_of(b: Building, people: [Person], members: [Member]) -> Vec<Sign> {
 }
 
 /// Lets in who is new, while there is room, and out who is not in `members`. Everyone keeps their desk until
-/// their team or its project is another one, or until most of the open space is empty. Then they walk to the new one, or
+/// their lead or its project is another one, or until most of the open space is empty. Then they walk to the new one, or
 /// come in through the door when it is in another room.
 pub fn admit(mut people: [Person], members: [Member], seed: u32) {
     let threads: Vec<u64> = []
@@ -527,7 +528,8 @@ priv fn person(people: [Person], thread: str) -> Person {
 /// Whether `p` is where one can walk, not among the desks.
 priv fn on_the_way(p: Person, r: Room) -> bool {
     let last = r.lines.len()
-    let inside = p.spot.z >= row(r, 0) && p.spot.z <= row(r, last) && p.spot.x >= aisle(r, 0) && p.spot.x <= aisle(r, r.columns)
+    let last_aisle = r.columns * 2 - 1
+    let inside = p.spot.z >= row(r, 0) && p.spot.z <= row(r, last) && p.spot.x >= aisle(r, 0) && p.spot.x <= aisle(r, last_aisle)
     inside && (in_aisle(r, p.spot.x) || in_row(r, p.spot.z))
 }
 
@@ -641,6 +643,125 @@ test "people stay, leave and come in" {
 
     admit(mut people, [], 9)
     for p in people { assert p.thread == NOBODY }
+}
+
+test "every lead sits with its own executors on its own island" {
+    let people = Vec.filled<Person>(32, enter(NOBODY, 0))
+    let members: Vec<Member> = []
+    members.push(member("top", "p", "top", true))
+    let counts = [2u64, 3, 5]
+    for i in 0..3 {
+        let lead = "lead$i"
+        members.push(member(lead, "p", lead, true))
+        for k in 0..counts[i] {
+            members.push(member("e$i-$k", "p", lead, true))
+        }
+    }
+    members.push(member("other1", "p", "other1", true))
+    members.push(member("other2", "p", "other2", true))
+    admit(mut people, members, 7)
+    let islands: Vec<u32> = []
+    for thread in ["top", "lead0", "lead1", "lead2", "other1", "other2"] {
+        let island = person(people, thread).place.island
+        assert !islands.contains(island)
+        islands.push(island)
+    }
+    for i in 0..3 {
+        let lead = "lead$i"
+        let island = person(people, lead).place.island
+        for k in 0..counts[i] {
+            assert person(people, "e$i-$k").place.island == island
+        }
+    }
+    for p in people {
+        if p.thread == NOBODY { continue }
+        if p.place.island == person(people, "top").place.island { assert p.thread == thread_key("top") }
+        for other in ["other1", "other2"] {
+            if p.place.island == person(people, other).place.island { assert p.thread == thread_key(other) }
+        }
+    }
+    let places: Vec<Place> = []
+    for p in people { if p.thread != NOBODY { assert !places.contains(p.place); places.push(p.place) } }
+}
+
+test "an executor that starts a subagent gets a new island and walks there" {
+    let people = Vec.filled<Person>(4, enter(NOBODY, 0))
+    admit(mut people, [member("lead", "p", "lead", true), member("exec", "p", "lead", true)], 7)
+    let before = person(people, "exec").place
+    let spot = person(people, "exec").spot
+    admit(mut people, [
+        member("lead", "p", "lead", true), member("exec", "p", "exec", true), member("sub", "p", "exec", true),
+    ], 8)
+    let exec = person(people, "exec")
+    assert exec.place.island != before.island
+    assert exec.spot.x == spot.x && exec.spot.z == spot.z
+    assert person(people, "sub").place.island == exec.place.island
+    let b = building_of(people)
+    let desk = own_desk(exec, b.rooms[0])
+    assert exec.spot.x != desk.x || exec.spot.z != desk.z
+    for _ in 0..1000 { step(mut people, b, 0.05) }
+    let there = person(people, "exec")
+    assert there.spot.x == desk.x && there.spot.z == desk.z && there.seated == 1.0
+}
+
+test "a lead whose last executor leaves keeps its island" {
+    let people = Vec.filled<Person>(4, enter(NOBODY, 0))
+    admit(mut people, [member("lead", "p", "lead", true), member("exec", "p", "lead", true)], 7)
+    let before = person(people, "lead").place
+    admit(mut people, [member("lead", "p", "lead", true)], 8)
+    let lead = person(people, "lead")
+    assert lead.place == before
+    assert lead.place.island == before.island && lead.place.seat == before.seat
+    assert person(people, "exec").thread == NOBODY
+}
+
+test "a pinned thread's subagent that leads a team sits on its own island" {
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    let members = [
+        pinned("boss", true), member("plain", "p", "boss", true), member("lead", "p", "lead", true),
+        member("worker", "p", "lead", true),
+    ]
+    admit(mut people, members, 7)
+    let boss = person(people, "boss").place
+    assert boss.office
+    let lead = person(people, "lead").place
+    let worker = person(people, "worker").place
+    let plain = person(people, "plain").place
+    assert !lead.office && !worker.office && !plain.office
+    assert lead.room == OPEN_SPACE && worker.room == OPEN_SPACE && plain.room == OPEN_SPACE
+    assert lead.island == worker.island
+    assert lead.island != plain.island && worker.island != plain.island
+}
+
+test "256 people in many small teams each sit at a different desk" {
+    let people = Vec.filled<Person>(256, enter(NOBODY, 0))
+    let members: Vec<Member> = []
+    for team in 0..64 {
+        let lead = "lead$team"
+        let project = "p${team % 3}"
+        members.push(member(lead, project, lead, team % 2 == 0))
+        for i in 0..3 {
+            members.push(member("e$team-$i", project, lead, i % 2 == 0))
+        }
+    }
+    admit(mut people, members, 7)
+    let places: Vec<Place> = []
+    for p in people {
+        assert p.thread != NOBODY
+        assert !places.contains(p.place)
+        places.push(p.place)
+    }
+    let islands: Vec<u32> = []
+    for team in 0..64 {
+        let lead = "lead$team"
+        let place = person(people, lead).place
+        assert !islands.contains(place.island)
+        islands.push(place.island)
+        for i in 0..3 {
+            let exec = person(people, "e$team-$i").place
+            assert exec.island == place.island && exec.seat != place.seat
+        }
+    }
 }
 
 test "every island has a sign with its project's name, and the offices have none" {

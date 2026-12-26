@@ -7,7 +7,7 @@
 ///
 /// - A subagent that a CLI (Claude Code) started by itself has a thread but no run, so `runs.list` misses it:
 ///   `threads.counts` names the subagents that work or wait, and their ancestors are at work too.
-/// - A thread with something working below it is at work too, also when its own agent does nothing: they are one team.
+/// - A thread with something working below it is at work too, also when its own agent does nothing.
 ///   When nothing below it or in it works any more, it stays at work for `DELAY_ROUNDS` rounds.
 /// - No operation lists the pinned or the idle threads, and asking every thread for its facts is too much for every
 ///   round, so that happens only when the server counts more of them than are known.
@@ -42,7 +42,7 @@ pub struct Member {
     thread: str
     /// Empty when their thread has none.
     project: str
-    /// The thread at the top of their team, which can be their own.
+    /// The thread whose island they sit on: their own, or their direct parent's.
     lead: str
     pinned: bool
     working: bool
@@ -58,6 +58,8 @@ pub struct Notes {
     counted: u64
     /// Threads that stay at work for a while after the work below them stopped, and the rounds left.
     held: Vec<Hold>
+    /// Threads that led an island of their own because of their subagents, while they stay in the office.
+    island_leads: Vec<str>
     /// Found in this round.
     working: Vec<str>
     still_resting: Vec<str>
@@ -136,7 +138,9 @@ priv struct ThreadsInput { threads: Vec<str> }
 @derive(std.Json)
 priv struct PageInput { limit: u64, @std.Json(omit_empty) cursor: Option<str> }
 
-priv fn round(move resting: Vec<str>, resting_count: u64, move held: Vec<Hold>, wait: u32) -> Question {
+priv fn round(
+    move resting: Vec<str>, resting_count: u64, move held: Vec<Hold>, move island_leads: Vec<str>, wait: u32,
+) -> Question {
     Question {
         operation: "runs.list",
         input: "{\"states\":[\"running\"],\"limit\":1000}",
@@ -147,6 +151,7 @@ priv fn round(move resting: Vec<str>, resting_count: u64, move held: Vec<Hold>, 
             resting_count: resting_count,
             counted: 0,
             held: held,
+            island_leads: island_leads,
             working: [],
             still_resting: [],
             leading: [],
@@ -159,10 +164,12 @@ priv fn round(move resting: Vec<str>, resting_count: u64, move held: Vec<Hold>, 
     }
 }
 
-pub fn first_question() -> Question { round([], 0, [], 0) }
+pub fn first_question() -> Question { round([], 0, [], [], 0) }
 
 /// Starts over after a question the server did not answer (it restarts): until a round completes, everyone stays.
-pub fn unanswered(move notes: Notes) -> Question { round(notes.resting, notes.resting_count, notes.held, ROUND_WAIT) }
+pub fn unanswered(move notes: Notes) -> Question {
+    round(notes.resting, notes.resting_count, notes.held, notes.island_leads, ROUND_WAIT)
+}
 
 priv fn add_new(mut threads: Vec<str>, thread: str) {
     if !threads.contains(thread) { threads.push(thread.clone()) }
@@ -249,22 +256,39 @@ priv fn next_holds(notes: Notes) -> Vec<Hold> {
     next
 }
 
-/// The top of `thread`'s team: the last one above it who is there, or the first who is pinned.
-priv fn lead_of(thread: str, family: [Kin], present: Vec<str>) -> str {
-    let lead = thread.clone()
-    for _ in 0..present.len() {
-        let .Some(kin) = kin_of(family, lead) else { break }
-        if kin.pinned { break }
-        let .Some(parent) = kin.parent else { break }
-        if !present.contains(parent) { break }
-        lead = parent
+priv fn has_subagent(thread: str, family: [Kin], present: Vec<str>) -> bool {
+    for kin in family {
+        let .Some(parent) = kin.parent else { continue }
+        if parent == thread && present.contains(kin.thread) { return true }
     }
-    lead
+    false
+}
+
+/// Threads that have a direct subagent in the office, and those that led an island before and are still there.
+priv fn next_island_leads(notes: Notes, present: Vec<str>) -> Vec<str> {
+    let next: Vec<str> = []
+    for thread in notes.island_leads {
+        if present.contains(thread) { add_new(mut next, thread) }
+    }
+    for thread in present {
+        if has_subagent(thread, notes.family, present) { add_new(mut next, thread) }
+    }
+    next
+}
+
+/// The thread that leads `thread`'s island: itself if it leads one, otherwise its direct parent.
+priv fn lead_of(thread: str, family: [Kin], present: Vec<str>, island_leads: Vec<str>) -> str {
+    if island_leads.contains(thread) { return thread.clone() }
+    let .Some(kin) = kin_of(family, thread) else { return thread.clone() }
+    if kin.pinned { return thread.clone() }
+    let .Some(parent) = kin.parent else { return thread.clone() }
+    if present.contains(parent) { parent } else { thread.clone() }
 }
 
 priv fn complete(move notes: Notes) -> Answer {
     let working = working_now(notes)
     let present = everyone(notes, working)
+    let island_leads = next_island_leads(notes, present)
     let members: Vec<Member> = []
     for thread in present {
         let project = ""
@@ -272,13 +296,13 @@ priv fn complete(move notes: Notes) -> Answer {
         members.push(Member {
             thread: thread.clone(),
             project: project,
-            lead: lead_of(thread, notes.family, present),
+            lead: lead_of(thread, notes.family, present, island_leads),
             pinned: if kin_of(notes.family, thread) is .Some(kin) { kin.pinned } else { false },
             working: working.contains(thread),
         })
     }
     let held = next_holds(notes)
-    Answer { next: round(notes.resting, notes.resting_count, held, ROUND_WAIT), present: .Some(members) }
+    Answer { next: round(notes.resting, notes.resting_count, held, island_leads, ROUND_WAIT), present: .Some(members) }
 }
 
 /// Asks about the next threads, or goes on when there are none left.

@@ -283,7 +283,7 @@ test "teams are there with their leads and projects" {
         who.push("${m.thread} ${m.project} ${m.lead}${if m.pinned { " pinned" } else { "" }}${if m.working { "" } else { " rests" }}")
     }
     who.sort()
-    assert std.text.join(who, ", ") == "t0 x t0, t1 x t0, t2 y t0, t3  t3 pinned, t4  t3, t5  t3, t6  t7, t7  t7"
+    assert std.text.join(who, ", ") == "t0 x t0, t1 x t1, t2 y t1, t3  t3 pinned, t4  t3, t5  t3, t6  t7, t7  t7"
 }
 
 test "a pinned subagent that nobody knew is found at once" {
@@ -519,7 +519,7 @@ test "a held thread's facts are asked, and those above it stay with it" {
     assert who == " / "
 }
 
-test "a run's parents work in the same round with the top as lead" {
+test "a run's parents work in the same round, each leading its own island" {
     let s = server()
     s.runs = ["t2"]
     s.parents = [("t2", "t1"), ("t1", "t0")]
@@ -528,7 +528,7 @@ test "a run's parents work in the same round with the top as lead" {
     let who: Vec<str> = []
     for m in present { who.push("${m.thread} ${m.lead}${if m.working { "" } else { " rests" }}") }
     who.sort()
-    assert std.text.join(who, ", ") == "t0 t0, t1 t0, t2 t0"
+    assert std.text.join(who, ", ") == "t0 t0, t1 t1, t2 t1"
 }
 
 test "a parent without facts ends" {
@@ -543,4 +543,85 @@ test "a parent without facts ends" {
     who.sort()
     assert std.text.join(who, ", ") == "t1 t1, t2 t1"
     assert s.asked == 5
+}
+
+test "a thread with subagents leads its own island, and the others lead none" {
+    let s = server()
+    let runs: Vec<str> = ["top", "other1", "other2"]
+    let parents: Vec<(str, str)> = []
+    let counts = [2u64, 3, 5]
+    for i in 0..3 {
+        let lead = "lead$i"
+        runs.push(lead.clone())
+        parents.push((lead.clone(), "top"))
+        for k in 0..counts[i] {
+            let exec = "e$i-$k"
+            runs.push(exec.clone())
+            parents.push((exec, lead.clone()))
+        }
+    }
+    s.runs = runs
+    s.parents = parents
+    let next = first_question()
+    let present = members(mut s, mut next)?
+    assert present.len() == 16
+    for m in present {
+        let is_top = m.thread == "top" || m.thread == "other1" || m.thread == "other2"
+        if is_top || m.thread.starts_with("lead") {
+            assert m.lead == m.thread
+        } else {
+            let parent = second(s.parents, m.thread) ?? ""
+            assert m.lead == parent
+        }
+    }
+}
+
+test "a lead keeps its island after its last subagent leaves, until it leaves the office" {
+    let s = server()
+    s.runs = ["l"]
+    s.pins = ["p"]
+    s.parents = [("e", "l"), ("l", "p")]
+    s.subagents = [("e", "working")]
+    let next = first_question()
+    let present = members(mut s, mut next)?
+    for m in present {
+        if m.thread == "l" || m.thread == "e" { assert m.lead == "l" }
+        if m.thread == "p" { assert m.lead == "p" }
+    }
+    s.subagents = []
+    for _ in 0..20 {
+        let kept = members(mut s, mut next)?
+        for m in kept {
+            assert m.thread != "e"
+            if m.thread == "l" { assert m.lead == "l" }
+        }
+    }
+    let retry = unanswered(next.notes)
+    assert retry.notes.island_leads.contains("l")
+    let again = members(mut s, mut retry)?
+    for m in again { if m.thread == "l" { assert m.lead == "l" } }
+
+    s.runs = []
+    let gone: Vec<Member> = []
+    for _ in 0..20 { gone = members(mut s, mut retry)? }
+    for m in gone { assert m.thread != "l" }
+    assert !retry.notes.island_leads.contains("l")
+    s.runs = ["l"]
+    let back = members(mut s, mut retry)?
+    for m in back { if m.thread == "l" { assert m.lead == "p" } }
+}
+
+test "a pinned thread's subagent that has subagents leads its own island" {
+    let s = server()
+    s.runs = []
+    s.pins = ["p"]
+    s.parents = [("c", "p"), ("g", "c"), ("d", "p")]
+    s.subagents = [("c", "working"), ("g", "waiting"), ("d", "working")]
+    let next = first_question()
+    let present = members(mut s, mut next)?
+    assert present.len() == 4
+    for m in present {
+        let expected = if m.thread == "c" || m.thread == "g" { "c" } else { "p" }
+        assert m.lead == expected
+    }
 }
