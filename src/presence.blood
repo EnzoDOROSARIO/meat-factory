@@ -641,10 +641,7 @@ pub fn answer(move notes: Notes, reply: [u8], now: u64) -> Answer fails { std.js
             ask_threads(move notes)
         }
         .Board => {
-            match read_board_reply(reply) {
-                .Some(board) => { notes.board = .Some(note_of(board)) }
-                .None => { notes.board = .None }
-            }
+            notes.board = read_board_reply(reply).map { move board => note_of(board) }
             ask_mail(move notes)
         }
         .Mail => {

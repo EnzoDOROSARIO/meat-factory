@@ -21,6 +21,31 @@ pub struct Board { columns: [BoardColumn; 5], shown: u32 }
 /// All that a column of the whiteboard has room for. One card more than that stands for any larger number.
 pub const COLUMN_ROOM: u32 = 12
 
+/// The five states in the order of a Board, with their category names.
+const CARD_STATE_TABLE: [(CardState, str); 5] = [
+    (.Backlog, "backlog"),
+    (.Todo, "todo"),
+    (.Doing, "doing"),
+    (.Review, "review"),
+    (.Done, "done"),
+]
+
+pub fn state_number(state: CardState) -> u32 {
+    for i in 0..CARD_STATE_TABLE.len() {
+        if CARD_STATE_TABLE[i].0 == state { return i.to_u32() }
+    }
+    0
+}
+
+pub fn state_at(slot: u64) -> CardState { CARD_STATE_TABLE[slot].0 }
+
+pub fn slot_of_name(name: str) -> Option<u64> {
+    for i in 0..CARD_STATE_TABLE.len() {
+        if CARD_STATE_TABLE[i].1 == name { return .Some(i) }
+    }
+    .None
+}
+
 pub fn no_board() -> Board {
     Board { columns: [BoardColumn { state: .Backlog, cards: 0 }; 5], shown: 0 }
 }

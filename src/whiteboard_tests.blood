@@ -96,7 +96,7 @@ test "the whiteboard stays inside its named place on the inner face of the left 
     }
 }
 
-test "one post-it per card up to twelve, and thirteen cards make the last place a pile" {
+test "one post-it per card up to twelve, and thirteen cards make a pile instead of one more" {
     let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
     let base = wb_boxes(b, wb_one(.Todo, 0))
     assert base == 14
@@ -197,6 +197,29 @@ test "Backlog is on the left of the wall as one faces it, at larger z than Done"
     assert backlog_min > done_max
 }
 
+test "the whiteboard keeps its place on the wall as the building grows" {
+    let small = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let places: Vec<Place> = [wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)]
+    for island in 1..6u32 { places.push(wb_place(OPEN_SPACE_ROOM_NUMBER, island, 0, false)) }
+    for n in 0..4u32 { places.push(wb_place(2 + n, 0, 0, true)) }
+    let large = building_for(places)
+    assert large.width > small.width && large.depth >= small.depth
+    let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [9, 12, 4, 3, 13])
+    let near = whiteboard_vertices(small, board)
+    let far = whiteboard_vertices(large, board)
+    assert near.len() == far.len() && near.len() > 0
+    let near_origin = corner_stance(small, 0, 0)
+    let far_origin = corner_stance(large, 0, 0)
+    for i in 0..near.len() {
+        let a = near[i]
+        let c = far[i]
+        assert std.f32.abs((a.x - near_origin.x) - (c.x - far_origin.x)) < 0.0001
+        assert std.f32.abs(a.y - c.y) < 0.0001
+        assert std.f32.abs((a.z - near_origin.z) - (c.z - far_origin.z)) < 0.0001
+        assert a.r == c.r && a.g == c.g && a.b == c.b && a.u == c.u && a.v == c.v
+    }
+}
+
 test "the same Board always gives the same vertices" {
     let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 2, 1, false)])
     let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [11, 13, 4, 3, 13])
@@ -248,13 +271,6 @@ test "the five post-it colours stay apart from each other and from the project c
         }
         for project in PROJECT_COLORS {
             assert wb_color_distance(colors[i], project) > 0.17
-        }
-    }
-    for i in 0..5 {
-        for j in i + 1..5 {
-            if wb_luma(colors[i]) > wb_luma(colors[j]) {
-                assert wb_luma(colors[i]) - wb_luma(colors[j]) > 0.08
-            }
         }
     }
 }

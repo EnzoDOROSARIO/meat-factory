@@ -58,16 +58,6 @@ priv const WB_STATE_COLORS: [Vec3; 5] = [
     Vec3 { x: 0.891, y: 1.2015, z: 0.999 },
 ]
 
-priv fn state_number(state: CardState) -> u32 {
-    match state {
-        .Backlog => 0,
-        .Todo => 1,
-        .Doing => 2,
-        .Review => 3,
-        .Done => 4,
-    }
-}
-
 priv fn state_color(state: CardState) -> Vec3 { WB_STATE_COLORS[state_number(state).to_u64()] }
 
 /// A stable number in `0..1` from a state, a card's place and a salt, so nothing moves between frames.
