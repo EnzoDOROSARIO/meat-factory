@@ -1,8 +1,6 @@
 /// The office's side of the page: the WebGL calls that draw it, and the functions the page calls.
 ///
-/// `web/loader.js` provides the two services below and calls the exports: `office_open` once, `office_frame` for every
-/// frame, `office_answer` for every reply to a question, `office_press`, `office_drag` and `office_wheel` for the
-/// pointer and the wheel, and `office_whole` to go back to the whole office. It owns the memory of the `Office`,
+/// `web/loader.js` provides the two services below. It owns the memory of the `Office`,
 /// `office_bytes` of zeros at first.
 namespace meat_factory
 

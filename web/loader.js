@@ -1,7 +1,5 @@
-// What only JavaScript can do for the office, which is written in Blood (`src/`): start its WebAssembly, pass its WebGL
-// calls, questions and pointer and wheel events on, and give NOTREcode the view. `scripts/build.ts` puts this after
-// `officeWasm`, the compiled `src/`, `characterTextures`, the PNGs in `assets/blocky-characters`, and
-// `furnitureModels`, the `.glb` files in `assets/furniture-kit` by name, all in base64.
+// `scripts/build.ts` puts this after `officeWasm`, the compiled `src/`, `characterTextures`, the PNGs in
+// `assets/blocky-characters`, and `furnitureModels`, the `.glb` files in `assets/furniture-kit` by name, all in base64.
 
 const bytesOf = base64 => Uint8Array.from(atob(base64), char => char.charCodeAt(0))
 

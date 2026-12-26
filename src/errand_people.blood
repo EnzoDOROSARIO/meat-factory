@@ -8,19 +8,33 @@ priv fn errand_slot(people: [Person], thread: str) -> Option<u32> {
     .None
 }
 
+priv fn errand_recipients(people: [Person], sender: u32, threads: [str]) -> Vec<u32> {
+    let recipients: Vec<u32> = []
+    for thread in threads {
+        let .Some(recipient) = errand_slot(people, thread) else { continue }
+        if recipient == sender || recipients.contains(recipient) { continue }
+        recipients.push(recipient)
+    }
+    recipients
+}
+
 pub fn begin_round_errands(round: [Errand], people: [Person], mut errands: Errands) {
     let desks = desk_islands(people, building_of(people))
     set_desks(mut errands, desks)
+    let postponed: Vec<(u32, u32)> = []
     for errand in round {
         let .Some(sender) = errand_slot(people, errand.sender) else { continue }
-        let recipients: Vec<u32> = []
-        for thread in errand.recipients {
-            let .Some(recipient) = errand_slot(people, thread) else { continue }
-            if recipient == sender || recipients.contains(recipient) { continue }
-            recipients.push(recipient)
-        }
+        let recipients = errand_recipients(people, sender, errand.recipients)
         if recipients.is_empty() { continue }
-        begin(mut errands, sender, recipients)
+        if recipients.len() == 1 && can_desk_talk(errands, sender, recipients[0]) {
+            postponed.push((sender, recipients[0]))
+        } else {
+            begin(mut errands, sender, recipients)
+        }
+    }
+    for pair in postponed {
+        let (sender, target) = pair
+        begin(mut errands, sender, [target])
     }
 }
 

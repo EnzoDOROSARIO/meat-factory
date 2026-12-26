@@ -101,12 +101,14 @@ pub fn talking(people: [Person], b: Building, errands: Errands) -> [bool; 256] {
         let ready = 0u64
         for j in 0..room.count.to_u64() {
             let who = room.members[j].person.to_u64()
-            if who < count && arrived[who] && can_talk(people[who]) { ready += 1 }
+            if who < count && errands.visits[who].state != VISIT_FINISHING && arrived[who] &&
+                can_talk(people[who]) { ready += 1 }
         }
         if ready < 2 { continue }
         for j in 0..room.count.to_u64() {
             let who = room.members[j].person.to_u64()
-            if who < count && arrived[who] && can_talk(people[who]) { out[who] = true }
+            if who < count && errands.visits[who].state != VISIT_FINISHING && arrived[who] &&
+                can_talk(people[who]) { out[who] = true }
         }
     }
     for k in 0..errands.desk_talk_count.to_u64() {
@@ -229,6 +231,17 @@ priv fn overlap(a: Bounds, b: Bounds) -> bool {
     a.min_x < b.max_x && a.max_x > b.min_x && a.min_y < b.max_y && a.max_y > b.min_y
 }
 
+priv fn screen_signs(m: [f32], signs: TalkSigns) -> [Bounds; 256] {
+    let empty = Bounds {
+        min_x: std.f32.INFINITY, max_x: -std.f32.INFINITY, min_y: std.f32.INFINITY, max_y: -std.f32.INFINITY,
+    }
+    let out: [Bounds; 256] = [empty; 256]
+    for k in 0..signs.count.to_u64() {
+        if sign_bounds(m, signs.items[k]) is .Some(box) { out[k] = box }
+    }
+    out
+}
+
 priv fn world_y_for_screen_y(m: [f32], x: f32, z: f32, target: f32) -> f32 {
     let a = m[5]
     let b = m[1] * x + m[9] * z + m[13]
@@ -238,7 +251,7 @@ priv fn world_y_for_screen_y(m: [f32], x: f32, z: f32, target: f32) -> f32 {
 }
 
 priv fn lift_bubble(
-    m: [f32], signs: TalkSigns, anchor: Vec3, width: f32, height: f32,
+    m: [f32], sign_boxes: [Bounds], sign_count: u64, anchor: Vec3, width: f32, height: f32,
 ) -> Vec3 {
     let (sin, cos) = std.f32.sin_cos(CAMERA_HEADING)
     let rx = cos
@@ -250,9 +263,10 @@ priv fn lift_bubble(
         let .Some(bubble) = bubble_bounds(m, rx, rz, anchor.x, y, anchor.z, width, height) else { break }
         let raised = false
         let next_y = y
-        for k in 0..signs.count.to_u64() {
-            let .Some(sign) = sign_bounds(m, signs.items[k]) else { continue }
-            if !overlap(bubble, sign) { continue }
+        for k in 0..sign_count {
+            let sign = sign_boxes[k]
+            if sign.max_x <= bubble.min_x || sign.min_x >= bubble.max_x { continue }
+            if bubble.min_y >= sign.max_y || bubble.max_y <= sign.min_y { continue }
             let higher = world_y_for_screen_y(m, anchor.x, anchor.z, sign.max_y + TALK_SIGN_MARGIN)
             if higher > next_y {
                 next_y = higher
@@ -348,14 +362,21 @@ pub fn draw_talk(
     people: [Person], b: Building, errands: Errands, signs: TalkSigns, eye: Vec3, aspect: f32, reduced: bool,
 ) -> Vec<Vertex> {
     let out: Vec<Vertex> = []
+    let count = std.num.min(people.len(), 256)
     let speaking = talking(people, b, errands)
+    let any = false
+    for i in 0..count {
+        if speaking[i] { any = true }
+    }
+    if !any { return out }
     let m = camera_matrix(eye, aspect)
+    let sign_boxes = screen_signs(m, signs)
+    let sign_count = signs.count.to_u64()
     let (sin, cos) = std.f32.sin_cos(CAMERA_HEADING)
     let tex = white()
     let size = talk_size(eye)
     let width = TALK_WIDTH * size
     let height = TALK_HEIGHT * size
-    let count = std.num.min(people.len(), 256)
     for i in 0..count {
         if !speaking[i] { continue }
         let elapsed = people[i].talk
@@ -363,7 +384,7 @@ pub fn draw_talk(
         let grow = if reduced { 1.0 } else { soft_step(elapsed / TALK_GROW_SECONDS) }
         if grow <= 0.0 { continue }
         let anchor0 = talk_anchor(people, b, i)
-        let anchor = lift_bubble(m, signs, anchor0, width, height)
+        let anchor = lift_bubble(m, sign_boxes, sign_count, anchor0, width, height)
         let s = Stance { x: anchor.x, z: anchor.z, sin: sin, cos: cos }
         let sc = size * grow
         let w = TALK_WIDTH * sc
