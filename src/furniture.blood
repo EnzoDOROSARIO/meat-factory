@@ -206,15 +206,12 @@ priv fn put_break_room(mut out: Furniture, kit: Kit, b: Building, r: Room) {
             put_counter(mut out.solid, kit, s, x + 0.05, z, kit.plant, 0.40, 0.04)
         }
     }
-    let beam = vec3(BREAK_DOOR_HALF_WIDTH * 2.0, FRAME_WIDTH * UNIT, FRAME_WIDTH)
-    put_block(mut out.solid, s, BREAK_DOOR_X - BREAK_DOOR_HALF_WIDTH, r.depth.to_f32() - FRAME_WIDTH * 0.5, GLASS_HEIGHT * UNIT, beam, FRAME_COLOR)
 }
 
-/// The free floor beside a row of offices.
-priv fn put_nook(mut out: Vec<Vertex>, kit: Kit, b: Building, nook: Nook) {
-    let s = corner_stance(b, nook.left, nook.far)
-    if nook.width >= 2 {
-        let x = nook.width.to_f32() * 0.5 - 1.0
+priv fn put_meeting_row_gap(mut out: Vec<Vertex>, kit: Kit, b: Building, gap: MeetingRowGap) {
+    let s = corner_stance(b, gap.left, gap.far)
+    if gap.width >= 2 {
+        let x = gap.width.to_f32() * 0.5 - 1.0
         put(mut out, kit.low_bookcase, s, vec3(x + 0.84, 0.0, 1.35))
         put(mut out, kit.plant, s, vec3(x + 0.60, 0.0, 1.30))
         put(mut out, kit.plant, s, vec3(x + 1.27, 0.0, 1.30))
@@ -302,7 +299,6 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
     )
     put_floor(mut out.solid, b)
     put_left_wall(mut out.solid, kit, b)
-    put(mut out.solid, kit.wall, corner_stance(b, 0, 0), vec3(0.0, 0.0, 0.0))
     let origin = corner_stance(b, 0, 0)
     for w in walls(b) {
         if w.glass {
@@ -322,7 +318,7 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
             put_meeting_room(mut out, kit, b, r.left, r.far)
         }
     }
-    for nook in b.nooks { put_nook(mut out.solid, kit, b, nook) }
+    for gap in b.meeting_row_gaps { put_meeting_row_gap(mut out.solid, kit, b, gap) }
     put_open_space(mut out.solid, kit, b, signs)
     put_porch(mut out.solid, b)
     let places = sign_places(signs)

@@ -2,7 +2,7 @@
   "name": "meat-factory",
   "version": "0.1.0",
   "private": true,
-  "description": "A NOTREcode plugin: every agent is a little person in an office with desks, glass offices and a break room, drawn with WebGL from Blood.",
+  "description": "A NOTREcode plugin: every agent is a little person in an office with desks, glass offices against the far wall and an open break area, drawn with WebGL from Blood.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.ts"

@@ -95,11 +95,11 @@ test "a walker put back on a way keeps its heading" {
     admit(mut people, members.clone(), 7)
     let b0 = building_of(people)
     let idx = slot_of(people, "walker")
-    let hall_x = admit_min_left(b0) * 0.5
-    let hall_z = b0.rooms[room_index(b0, BREAK_ROOM_NUMBER)].far.to_f32() +
+    let corridor_x = b0.width.to_f32() * 0.5
+    let corridor_z = b0.rooms[room_index(b0, BREAK_ROOM_NUMBER)].far.to_f32() +
         b0.rooms[room_index(b0, BREAK_ROOM_NUMBER)].depth.to_f32() + FAR_ROW
     let heading = 1.2345
-    people[idx].spot = Spot { x: hall_x, z: hall_z, heading: heading }
+    people[idx].spot = Spot { x: corridor_x, z: corridor_z, heading: heading }
     people[idx].seated = 0.0
     let grown = members.clone()
     for i in 0..34 { grown.push(member("g$i", "p", "team", false)) }
@@ -142,21 +142,21 @@ test "a seated person stands through animation when their break slot only change
     assert people[tenth].seated > 0.8 && people[tenth].seated < 1.0
 }
 
-test "people in a corridor and the hall move with their walk with the building" {
+test "people in a corridor move with their walk with the building" {
     let people = admit_people(60)
     let members: Vec<Member> = [pinned("boss", true), member("c", "p", "team", false), member("h", "p", "team", false)]
     admit(mut people, members.clone(), 7)
     let b0 = building_of(people)
     let old_break = b0.rooms[room_index(b0, BREAK_ROOM_NUMBER)]
-    let corridor_x = old_break.left.to_f32() + BREAK_DOOR_X
+    let corridor_x = old_break.left.to_f32() + 1.5
     let corridor_z = old_break.far.to_f32() + old_break.depth.to_f32() + FAR_ROW
-    let hall_x = LEFT_MARGIN
+    let other_x = old_break.left.to_f32() + 3.0
     let heading = 0.777
     let ic = slot_of(people, "c")
     let ih = slot_of(people, "h")
     people[ic].spot = Spot { x: corridor_x, z: corridor_z, heading: heading }
     people[ic].seated = 0.0
-    people[ih].spot = Spot { x: hall_x, z: corridor_z, heading: heading }
+    people[ih].spot = Spot { x: other_x, z: corridor_z, heading: heading }
     people[ih].seated = 0.0
     assert room_at(b0, people[ic].spot) is .None && spot_on_ways(ways(b0), people[ic].spot)
     assert room_at(b0, people[ih].spot) is .None && spot_on_ways(ways(b0), people[ih].spot)
@@ -176,7 +176,7 @@ test "people in a corridor and the hall move with their walk with the building" 
     assert room_at(b1, now_c.spot) is .None
     assert spot_on_ways(ways(b1), now_c.spot)
     assert !link_crosses_wall(Spot { x: corridor_x, z: corridor_z, heading: 0.0 }, now_c.spot, walls(b1))
-    assert std.f32.abs(now_h.spot.x - hall_x) < 0.0001 && std.f32.abs(now_h.spot.z - corridor_z) < 0.0001
+    assert std.f32.abs(now_h.spot.x - other_x) < 0.0001 && std.f32.abs(now_h.spot.z - (corridor_z + dz)) < 0.0001
     assert std.f32.abs(now_h.spot.heading - heading) < 0.0001
     assert room_at(b1, now_h.spot) is .None && spot_on_ways(ways(b1), now_h.spot)
 }

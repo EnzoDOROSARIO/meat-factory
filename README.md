@@ -1,7 +1,7 @@
 # meat-factory
 
 A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
-random character. Everyone has a desk: who works sits at it, who is idle and not pinned rests in the break room, and who
+random character. Everyone has a desk: who works sits at it, who is idle and not pinned rests in the open break area, and who
 is pinned and idle stays at their office desk. People come in and go out through the door onto the porch. When an agent
 writes to one other, the sender walks to their side for a short visit; when it writes to several, they meet in a meeting
 room for a short moment. Only each message's sender, recipients and time are used, never its text. Drag the plan to move
@@ -18,24 +18,27 @@ again.
   island has an aisle on its left and on its right; islands of one project stand near each other when there is space.
 - A pinned thread sits in its own office behind glass walls, without a sign. Its direct subagents that lead no island of
   their own share an island in the open space when they are of the same project.
-- A hall runs along the left wall from the far wall to the one door, tying it to every corridor. The break room stands
-  at the far wall, the offices nearer, and the open space nearest; it has sofas, armchairs, rugs, small tables, counters
-  and a coffee corner, with a place of one's own for everyone who is not pinned.
+- The pinned threads' glass offices stand in one row against the far wall, from the far left corner. The break area is
+  open floor beside them along the same wall, without walls of its own; it has sofas, armchairs, rugs, small tables,
+  counters and a coffee corner, with a place of one's own for everyone who is not pinned. The meeting rooms start at the
+  left, in one row or two, a corridor below the break area; when that is deeper than the offices and at least three
+  offices stand to its left, they stand beside it, a corridor below the offices. The open space and its islands lie
+  below, with the entrance door on the left wall.
 
-Who works sits at their desk, other idle people rest in the break room, and pinned people stay at their own desk also
-when idle. A thread works while its agent works, and while a thread
-below it, at any depth, works or waits; a subagent counts as working while it waits, and the threads above it work too.
-When neither it nor anything below it works any more, a thread that had something below it works on for 15 rounds
-(about 30 seconds), then the usual rules apply. A thread rests when it does not work and is either pinned or an idle
-thread the thread list shows under "Earlier" that is not done, snoozed or archived. Done, snoozed or archived threads
-are not in the office, unless they are pinned, work, or are held by the delay. NOTREcode counts a thread as done when
-nothing was written in it for a while (6 hours, unless you changed that). The open space grows with its islands, and
-offices come and go with the pinned threads, for up to 256 people.
+Who works sits at their desk, other idle people rest in the open break area, and pinned people stay at their own desk
+also when idle. A thread works while its agent works, and while a thread below it, at any depth, works or waits; a
+subagent counts as working while it waits, and the threads above it work too. When neither it nor anything below it
+works any more, a thread that had something below it works on for 15 rounds (about 30 seconds), then the usual rules
+apply. A thread rests when it does not work and is either pinned or an idle thread the thread list shows under
+"Earlier" that is not done, snoozed or archived. Done, snoozed or archived threads are not in the office, unless they
+are pinned, work, or are held by the delay. NOTREcode counts a thread as done when nothing was written in it for a
+while (6 hours, unless you changed that). The open space grows with its islands, and offices come and go with the
+pinned threads, for up to 256 people.
 
 | Path | What it is |
 | --- | --- |
 | `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, who rests where, how they walk over the ways, and how they look doing it |
-| `src/plan.blood` | The floor plan: the open space with its islands, the break room, the offices, the walls, and the ways between them |
+| `src/plan.blood` | The floor plan: the open space with its islands, the open break area, the pinned offices against the far wall, the meeting rooms, the walls, and the ways between them |
 | `src/furniture.blood` | The walls, the desks, the signs and the other furniture |
 | `src/errands.blood` | Visits and meetings: who goes where, and for how long |
 | `src/errand_people.blood` | Who walks on an errand, beside whom, and when they arrive |

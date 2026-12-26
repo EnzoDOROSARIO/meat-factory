@@ -217,9 +217,7 @@ priv fn on_door(b: Building, point: Spot) -> bool {
     for r in b.rooms {
         let left = r.left.to_f32()
         let near = r.far.to_f32() + r.depth.to_f32()
-        let door = if r.number == BREAK_ROOM_NUMBER {
-            Spot { x: left + BREAK_DOOR_X, z: near, heading: 0.0 }
-        } else if is_meeting_room(r.number) {
+        let door = if is_meeting_room(r.number) {
             Spot { x: left + MEETING_DOOR_X, z: near, heading: 0.0 }
         } else if r.office {
             Spot { x: left + LEFT_MARGIN, z: near, heading: 0.0 }

@@ -268,6 +268,7 @@ test "an eye above the furthest height stays there until zoomed in after the win
     assert lowered < above_new && lowered > camera_eye(size(b), wide).y * FURTHEST_PER_AUTOMATIC_HEIGHT
 
     let big = building_with_all_idle(test_places(32, 4))
+
     let small = building_with_all_idle(test_places(2, 0))
     let aspect: f32 = 1.6
     let high = no_view()
@@ -357,9 +358,9 @@ test "a chosen view stays with the islands when the building grows" {
     assert close_to(corner_line.0, corner_before.0) && close_to(corner_line.1, corner_before.1)
 
     let office = line.clone()
-    office.push(Place { room: 1, island: 0, seat: 0, office: true })
+    for room in 1..=2u32 { office.push(Place { room: room, island: 0, seat: 0, office: true }) }
     let with_office = building_with_all_idle(office)
-    assert with_office.depth > with_line.depth
+    assert with_office.width > with_line.width || with_office.depth > with_line.depth
     let corner_office = projected(with_office, v, aspect, island_point(with_office, 0))
     assert close_to(corner_office.0, corner_before.0) && close_to(corner_office.1, corner_before.1)
 }

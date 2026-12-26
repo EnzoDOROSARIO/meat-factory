@@ -1,7 +1,7 @@
 {
   "id": "meat-factory",
   "name": "Meat factory",
-  "description": "Every agent as a person in an office: pinned agents stay at their own desk also when idle, and other idle agents rest in the break room; a person visits the one they wrote to, or meets in a room when they wrote to several.",
+  "description": "Every agent as a person in an office: pinned agents stay at their own desk in glass offices against the far wall, also when idle, and other idle agents rest in the open break area; a person visits the one they wrote to, or meets in a room when they wrote to several.",
   "version": "0.1.0",
   "entry": "plugin/meat-factory.plugin.ts",
   "capabilities": {

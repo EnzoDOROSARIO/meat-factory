@@ -459,21 +459,13 @@ priv fn admit_room_shift(from: Spot, old_r: Room, new_r: Room) -> Spot {
     }
 }
 
-priv fn admit_min_left(b: Building) -> f32 {
-    let least = 0.0f32
-    let any = false
-    for r in b.rooms {
-        if r.number == OPEN_SPACE_ROOM_NUMBER { continue }
-        let left = r.left.to_f32()
-        if !any || left < least { least = left; any = true }
-    }
-    least
-}
-
-priv fn admit_intervals(b: Building) -> Vec<(f32, f32)> {
+priv fn admit_intervals(b: Building, x: f32) -> Vec<(f32, f32)> {
     let out: Vec<(f32, f32)> = []
     for r in b.rooms {
         if r.number == OPEN_SPACE_ROOM_NUMBER { continue }
+        let left = r.left.to_f32()
+        let right = left + r.width.to_f32()
+        if x < left - 0.001 || x > right + 0.001 { continue }
         let low = r.far.to_f32()
         out.push((low, low + r.depth.to_f32()))
     }
@@ -492,9 +484,9 @@ priv fn admit_intervals(b: Building) -> Vec<(f32, f32)> {
 @derive(Copy)
 priv struct AdmitGap { low: f32, high: f32 }
 
-priv fn admit_gaps(b: Building) -> Vec<AdmitGap> {
+priv fn admit_gaps(b: Building, x: f32) -> Vec<AdmitGap> {
     let out: Vec<AdmitGap> = []
-    let spans = admit_intervals(b)
+    let spans = admit_intervals(b, x)
     if spans.is_empty() { return out }
     let high = spans[0].1
     for i in 1..spans.len() {
@@ -512,8 +504,8 @@ priv fn admit_gaps(b: Building) -> Vec<AdmitGap> {
     out
 }
 
-priv fn admit_gap_index(b: Building, z: f32) -> Option<u64> {
-    let spans = admit_gaps(b)
+priv fn admit_gap_index(b: Building, x: f32, z: f32) -> Option<u64> {
+    let spans = admit_gaps(b, x)
     let eps = 0.001
     for i in 0..spans.len() {
         if z >= spans[i].low - eps && z <= spans[i].high + eps { return .Some(i) }
@@ -522,11 +514,10 @@ priv fn admit_gap_index(b: Building, z: f32) -> Option<u64> {
 }
 
 priv fn admit_shifted_open(before: Building, after: Building, spot: Spot) -> Spot {
-    let room_left = admit_min_left(before)
-    if spot.x < room_left - 0.0001 { return spot }
-    if admit_gap_index(before, spot.z) is .Some(index) {
-        let old_spans = admit_gaps(before)
-        let new_spans = admit_gaps(after)
+    let x = std.f32.clamp(spot.x, 0.0, after.width.to_f32())
+    if admit_gap_index(before, x, spot.z) is .Some(index) {
+        let old_spans = admit_gaps(before, x)
+        let new_spans = admit_gaps(after, x)
         if index < new_spans.len() {
             let dz = new_spans[index].low - old_spans[index].low
             return admit_moved(spot, spot.x, spot.z + dz)
@@ -808,7 +799,11 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                         let hit = nearest_way_point(after, after_ways, shifted, .None)
                         moved = admit_moved(old_spot, hit.x, hit.z)
                     }
-                    if people[i].seated > 0.0 && !at_spot(moved, old_spot) { people[i].seated = 0.0 }
+
+                    if people[i].seated > 0.0 && !at_spot(moved, old_spot) &&
+                        !at_spot(moved, break_place(after, people[i].break_slot).spot) {
+                        people[i].seated = 0.0
+                    }
                 }
             } else if has_room(after, number) {
                 let old_r = before.rooms[room_index(before, number)]
@@ -1772,7 +1767,8 @@ test "256 later newcomers all come in and reach their break places" {
     let b = building_of(people)
     let net = ways(b)
     let last_delay = 255.0 * ENTER_GAP_SECONDS
-    for _ in 0..2200 { step_people_test(mut runner, mut people, b, 0.2) }
+    for _ in 0..400 { step_people_test(mut runner, mut people, b, 1.0) }
+
     let arrived = 0u64
     for p in people {
         assert p.thread != NOBODY && !p.gone && p.delay == 0.0
@@ -1940,10 +1936,10 @@ priv fn leaver_run(use_rounds: bool) -> (u64, bool) {
     for i in 0..12 { members.push(pinned("o$i", true)) }
     admit(mut people, members, 7)
     let stay: Vec<Member> = []
-    for m in members { if m.thread != "o0" { stay.push(m.clone()) } }
+    for m in members { if m.thread != "o11" { stay.push(m.clone()) } }
     admit(mut people, stay.clone(), 8)
     let b = building_of(people)
-    let idx = slot_of(people, "o0")
+    let idx = slot_of(people, "o11")
     let goal = people[idx].goal
     let last = std.f32.hypot(people[idx].spot.x - goal.x, people[idx].spot.z - goal.z)
     let away = false
@@ -1953,7 +1949,7 @@ priv fn leaver_run(use_rounds: bool) -> (u64, bool) {
         if use_rounds && tick > 0 && tick % 40 == 0 { admit(mut people, stay.clone(), 8 + tick.to_u32()) }
         step_people_test(mut runner, mut people, b, 0.05)
         ticks = tick + 1
-        let p = person(people, "o0")
+        let p = person(people, "o11")
         if p.thread == NOBODY || p.gone { return (ticks, away) }
         let now = std.f32.hypot(p.spot.x - p.goal.x, p.spot.z - p.goal.z)
         if now > last + 0.01 { away = true }
@@ -2432,8 +2428,10 @@ test "a mover whose spot is outside a smaller room moves the shortest way inside
     let e = person(people, "e")
     assert r.columns == 2
     assert e.place.island == 1
-    assert std.f32.abs(e.spot.x - 5.62) < 1e-4
-    assert std.f32.abs(e.spot.z - 1.5 - r.far.to_f32()) < 1e-4
+    assert std.f32.abs(e.spot.x - 6.62) < 1e-4
+    assert std.f32.abs(e.spot.z - 0.78 - r.far.to_f32()) < 1e-4
+    assert spot_on_ways(ways(after_building), e.spot)
+    assert spot_inside(after_building, OPEN_SPACE_ROOM_NUMBER, e.spot)
 }
 
 test "a lead whose last executor leaves keeps its island" {

@@ -1,0 +1,635 @@
+namespace meat_factory
+
+priv fn layout_place(room: u32, island: u32, seat: u32, office: bool) -> Place {
+    Place { room: room, island: island, seat: seat, office: office }
+}
+
+priv fn layout_break_room(b: Building) -> Room {
+    for r in b.rooms {
+        if r.number == BREAK_ROOM_NUMBER { return r.clone() }
+    }
+    b.rooms[0].clone()
+}
+
+priv fn layout_segment_hits(
+    a: Spot, c: Spot, x0: f32, z0: f32, x1: f32, z1: f32,
+) -> bool {
+    let eps: f32 = 0.0005
+    if std.f32.abs(a.x - c.x) < eps {
+        let low = std.f32.min(a.z, c.z)
+        let high = std.f32.max(a.z, c.z)
+        a.x > x0 + eps && a.x < x1 - eps && high > z0 + eps && low < z1 - eps
+    } else if std.f32.abs(a.z - c.z) < eps {
+        let low = std.f32.min(a.x, c.x)
+        let high = std.f32.max(a.x, c.x)
+        a.z > z0 + eps && a.z < z1 - eps && high > x0 + eps && low < x1 - eps
+    } else {
+        true
+    }
+}
+
+priv fn layout_wall_on_office(w: Wall, r: Room) -> bool {
+    let left = r.left.to_f32()
+    let far = r.far.to_f32()
+    let right = left + r.width.to_f32()
+    let near = far + r.depth.to_f32()
+    let eps: f32 = 0.001
+    let side = !w.along_x && w.glass &&
+        ((std.f32.abs(w.x - left) < eps && r.left > 0) || std.f32.abs(w.x - right) < eps) &&
+        std.f32.abs(w.z - far) < eps && std.f32.abs(w.length - r.depth.to_f32()) < eps
+    let door = w.along_x && w.glass && std.f32.abs(w.z - near) < eps &&
+        w.x >= left - eps && w.x + w.length <= right + eps
+    let top = w.along_x && w.glass && std.f32.abs(w.z - far) < eps && r.far > 0 &&
+        w.x >= left - eps && w.x + w.length <= right + eps
+    side || door || top
+}
+
+priv fn layout_wall_on_meeting(w: Wall, r: Room) -> bool {
+    let left = r.left.to_f32()
+    let far = r.far.to_f32()
+    let right = left + r.width.to_f32()
+    let near = far + r.depth.to_f32()
+    let eps: f32 = 0.001
+    let side = !r.office && !w.along_x &&
+        ((r.left > 0 && std.f32.abs(w.x - left) < eps) || std.f32.abs(w.x - right) < eps) &&
+        std.f32.abs(w.z - far) < eps && std.f32.abs(w.length - r.depth.to_f32()) < eps
+    let top = w.along_x && r.far > 0 && std.f32.abs(w.z - far) < eps &&
+        w.x >= left - eps && w.x + w.length <= right + eps
+    let near_wall = w.along_x && std.f32.abs(w.z - near) < eps &&
+        w.x >= left + MEETING_DOOR_WIDTH - eps && w.x + w.length <= right + eps
+    side || top || near_wall
+}
+
+priv fn layout_check_structure(b: Building) {
+    let rooms = b.rooms
+    assert rooms[0].number == OPEN_SPACE_ROOM_NUMBER && rooms[0].left == 0 && rooms[0].width == b.width
+    assert rooms[0].far + rooms[0].depth <= b.depth
+    let offices: Vec<Room> = []
+    let meetings: Vec<Room> = []
+    let breaks = 0u64
+    for r in rooms {
+        assert r.left + r.width <= b.width && r.far + r.depth <= b.depth
+        if r.office {
+            assert r.far == 0 && r.width == OFFICE_SIZE && r.depth == OFFICE_SIZE
+            assert r.left % OFFICE_SIZE == 0
+            offices.push(r.clone())
+        }
+        if is_meeting_room(r.number) {
+            assert r.width == MEETING_WIDTH && r.depth == MEETING_DEPTH && !r.office
+            meetings.push(r.clone())
+        }
+        if r.number == BREAK_ROOM_NUMBER { breaks += 1 }
+        for other in rooms {
+            let apart = r.left >= other.left + other.width || other.left >= r.left + r.width
+            assert r.number == other.number || apart || r.far >= other.far + other.depth || other.far >= r.far + r.depth
+        }
+    }
+    assert breaks == 1 && meetings.len() == MEETING_ROOMS
+    let br = layout_break_room(b)
+    assert br.far == 0 && br.left == offices.len() * OFFICE_SIZE && br.left + br.width == b.width
+    assert br.depth >= OFFICE_SIZE && br.depth % 3 == 0 && break_layout(br).columns >= 1
+    assert rooms[0].far >= br.depth
+    for i in 0..offices.len() {
+        let found = false
+        for r in offices { if r.left == i * OFFICE_SIZE { found = true } }
+        assert found
+    }
+    for i in 0..MEETING_ROOMS {
+        let found = false
+        for r in meetings { if r.number == meeting_room_number(i) { found = true } }
+        assert found
+    }
+    for gap in b.meeting_row_gaps {
+        assert gap.left + gap.width <= b.width && gap.far >= OFFICE_SIZE && gap.far + MEETING_DEPTH <= b.depth
+    }
+    let all = walls(b)
+    let far_walls = 0u64
+    for w in all {
+        let on_building = (w.along_x && w.x == 0.0 && w.z == 0.0 && !w.glass &&
+            std.f32.abs(w.length - b.width.to_f32()) < 0.001) ||
+            (!w.along_x && w.x == 0.0 && !w.glass) || w.x < 0.0
+        let on_office = false
+        for r in offices { if layout_wall_on_office(w, r) { on_office = true } }
+        let on_meeting = false
+        for r in meetings { if layout_wall_on_meeting(w, r) { on_meeting = true } }
+        assert on_building || on_office || on_meeting
+        if w.along_x && w.x == 0.0 && w.z == 0.0 && std.f32.abs(w.length - b.width.to_f32()) < 0.001 {
+            far_walls += 1
+        }
+        let br_left = br.left.to_f32()
+        let br_right = br_left + br.width.to_f32()
+        let br_near = br.far.to_f32() + br.depth.to_f32()
+        let eps: f32 = 0.001
+        let near_break = w.along_x && std.f32.abs(w.z - br_near) < eps &&
+            w.x < br_right - eps && w.x + w.length > br_left + eps
+        assert !near_break
+        let right_break = !w.along_x && std.f32.abs(w.x - br_right) < eps &&
+            w.z < br_near - eps && w.z + w.length > br.far.to_f32() + eps
+        assert !right_break
+        if br.left > 0 {
+            let beyond_office = !w.along_x && std.f32.abs(w.x - br_left) < eps &&
+                w.z + w.length > OFFICE_SIZE.to_f32() + eps && w.z < br_near - eps
+            assert !beyond_office
+        }
+    }
+    assert far_walls == 1
+}
+
+priv fn layout_check_furniture(b: Building, w: Ways) {
+    let br = layout_break_room(b)
+    let layout = break_layout(br)
+    for group in 0..layout.groups {
+        let o = break_module_origin(br, group)
+        let x = br.left.to_f32() + o.x
+        let z = br.far.to_f32() + o.z
+        let boxes: [(f32, f32, f32, f32); 8] = [
+            (x + 0.05, z + 0.08, x + 1.03, z + 0.49),
+            (x + 1.11, z + 0.08, x + 2.09, z + 0.49),
+            (x + 2.16, z + 0.08, x +2.65, z + 0.49),
+            (x + 2.68, z + 0.08, x + 3.17, z + 0.49),
+            (x + 2.24, z + 1.67, x + 2.974, z + 2.06),
+            (x + 0.15, z + 1.85, x + 1.01, z + 2.30),
+            (x + 3.034, z + 2.102, x + 3.186, z + 2.278),
+            (x + 0.43, z + 1.61, x + 0.61, z + 1.79),
+        ]
+        for link in w.links {
+            let a = w.points[link.0]
+            let c = w.points[link.1]
+            for box in boxes {
+                assert !layout_segment_hits(a, c, box.0, box.1, box.2, box.3)
+            }
+        }
+    }
+    for r in b.rooms {
+        if r.office {
+            let left = r.left.to_f32()
+            let far = r.far.to_f32()
+            let boxes: [(f32, f32, f32, f32); 2] = [
+                (left + 1.133, far + 1.38, left + 1.867, far + 1.77),
+                (left + 0.03, far + 1.12, left + 0.44, far + 2.1),
+            ]
+            for link in w.links {
+                let a = w.points[link.0]
+                let c = w.points[link.1]
+                for box in boxes {
+                    assert !layout_segment_hits(a, c, box.0, box.1, box.2, box.3)
+                }
+            }
+        }
+        if is_meeting_room(r.number) {
+            let left = r.left.to_f32()
+            let far = r.far.to_f32()
+            let x0 = left + TABLE_LEFT
+            let x1 = left + TABLE_RIGHT
+            let z0 = far + TABLE_FAR
+            let z1 = far + TABLE_NEAR
+            for link in w.links {
+                let a = w.points[link.0]
+                let c = w.points[link.1]
+                assert !layout_segment_hits(a, c, x0, z0, x1, z1)
+            }
+        }
+    }
+}
+
+priv fn layout_check_links(b: Building, w: Ways) {
+    let all = walls(b)
+    for link in w.links {
+        let a = w.points[link.0]
+        let c = w.points[link.1]
+        assert std.f32.abs(a.x - c.x) < 0.001 || std.f32.abs(a.z - c.z) < 0.001
+        assert !link_crosses_wall(a, c, all)
+        for r in b.rooms {
+            if !r.office { continue }
+            let left = r.left.to_f32()
+            let far = r.far.to_f32()
+            let right = left + r.width.to_f32()
+            let near = far + r.depth.to_f32()
+            let eps: f32 = 0.001
+            let hits = if std.f32.abs(a.x - c.x) < eps {
+                let low = std.f32.min(a.z, c.z)
+                let high = std.f32.max(a.z, c.z)
+                a.x > left + eps && a.x < right - eps && high > far + eps && low < near - eps
+            } else {
+                let low = std.f32.min(a.x, c.x)
+                let high = std.f32.max(a.x, c.x)
+                a.z > far + eps && a.z < near - eps && high > left + eps && low < right - eps
+            }
+            if hits {
+                let a_in = a.x >= left - eps && a.x <= right + eps && a.z >= far - eps && a.z <= near + eps
+                let c_in = c.x >= left - eps && c.x <= right + eps && c.z >= far - eps && c.z <= near + eps
+                assert a_in || c_in
+            }
+        }
+    }
+    layout_check_furniture(b, w)
+}
+
+priv fn layout_reached(w: Ways, start: u32) -> Vec<u64> {
+    let seen = Vec.filled<u64>(w.points.len(), 0)
+    let stack: Vec<u32> = [start]
+    seen[start] = 1
+    while stack.len() > 0 {
+        let node = stack.pop() ?? 0
+        for k in w.starts[node]..w.starts[node + 1] {
+            let next = w.around[k]
+            if seen[next] == 0 {
+                seen[next] = 1
+                stack.push(next)
+            }
+        }
+    }
+    seen
+}
+
+priv fn layout_reached_spot(w: Ways, seen: Vec<u64>, spot: Spot) {
+    let id = w.ids.lookup(key_of(spot.x, spot.z)) ?? { assert false; 0 }
+    assert seen[id] == 1
+}
+
+priv fn layout_check_ways(b: Building) {
+    let w = ways(b)
+    assert w.points.len() <= MAX_WAY_POINTS
+    assert w.links.len() <= MAX_WAY_LINKS
+    layout_check_links(b, w)
+    let porch = porch_spot(b)
+    let start = w.ids.lookup(key_of(porch.x, porch.z)) ?? { assert false; 0 }
+    let seen = layout_reached(w, start)
+    layout_reached_spot(w, seen, porch)
+    layout_reached_spot(w, seen, building_door(b))
+    let open = b.rooms[0]
+    for island in 0..open.islands.len() {
+        let rows = std.num.max((open.islands[island] + 1) / 2, 1)
+        for seat in 0..rows * 2 {
+            let local = desk_spot(open, island, seat)
+            layout_reached_spot(
+                w, seen, Spot { x: open.left.to_f32() + local.x, z: open.far.to_f32() + local.z, heading: 0.0 },
+            )
+        }
+    }
+    for r in b.rooms {
+        let left = r.left.to_f32()
+        let far = r.far.to_f32()
+        if r.office {
+            let desk = desk_spot(r, 0, 0)
+            layout_reached_spot(w, seen, Spot { x: left + desk.x, z: far + desk.z, heading: 0.0 })
+            layout_reached_spot(w, seen, Spot { x: left + LEFT_MARGIN, z: far + r.depth.to_f32(), heading: 0.0 })
+        }
+        if r.number == BREAK_ROOM_NUMBER {
+            for slot in 0..r.break_places.to_u32() {
+                let p = break_place(b, slot)
+                layout_reached_spot(w, seen, p.spot)
+                layout_reached_spot(w, seen, p.walkway_point)
+            }
+        }
+        if is_meeting_room(r.number) {
+            for n in 0..MEETING_PLACES {
+                let at = meeting_place(n).spot
+                layout_reached_spot(w, seen, Spot { x: left + at.x, z: far + at.z, heading: 0.0 })
+            }
+            layout_reached_spot(
+                w, seen, Spot { x: left + MEETING_DOOR_X, z: far + r.depth.to_f32(), heading: 0.0 },
+            )
+        }
+    }
+}
+
+priv fn layout_check(b: Building) {
+    layout_check_structure(b)
+    layout_check_ways(b)
+}
+
+test "every shape of the table stands against the far wall, leaves the break area open and keeps clear ways" {
+    let pinned_counts: [u64; 5] = [0, 1, 2, 5, 12]
+    let idle_counts: [u64; 5] = [0, 3, 10, 60, 200]
+    let island_counts: [u64; 3] = [1, 6, 20]
+    for pinned in pinned_counts {
+        for idle in idle_counts {
+            for islands in island_counts {
+                let places: Vec<Place> = []
+                for n in 0..pinned {
+                    places.push(layout_place(2 + n.to_u32(), 0, 0, true))
+                }
+                for island in 0..islands {
+                    places.push(layout_place(OPEN_SPACE_ROOM_NUMBER, island.to_u32(), 0, false))
+                }
+                let b = building_for(places, idle)
+                layout_check(b)
+                let br = layout_break_room(b)
+                assert b.width >= pinned * OFFICE_SIZE + 1
+                assert br.break_places >= idle
+                assert break_layout(br).columns >= 1
+            }
+        }
+    }
+}
+
+priv fn layout_people_inside(b: Building, people: [Person]) {
+    let all = walls(b)
+    let w = ways(b)
+    for p in people {
+        if p.thread == NOBODY || p.gone { continue }
+        if p.spot.x >= 0.0 {
+            assert p.spot.x <= b.width.to_f32() + 0.001 && p.spot.z >= -0.001 && p.spot.z <= b.depth.to_f32() + 0.001
+        } else {
+            let porch = porch_spot(b)
+            assert std.f32.abs(p.spot.z - porch.z) < 0.6 && p.spot.x >= -PORCH_DEPTH - 0.001
+        }
+        for wall in all {
+            if wall.along_x {
+                let inside_x = p.spot.x > wall.x + 0.001 && p.spot.x < wall.x + wall.length - 0.001
+                assert !(inside_x && std.f32.abs(p.spot.z - wall.z) < 0.001)
+            } else {
+                let inside_z = p.spot.z > wall.z + 0.001 && p.spot.z < wall.z + wall.length - 0.001
+                assert !(inside_z && std.f32.abs(p.spot.x - wall.x) < 0.001)
+            }
+        }
+        if p.delay == 0.0 && !p.leaving {
+            assert spot_on_ways(w, p.spot)
+        }
+    }
+}
+
+test "arrivals, departures, pins and unpins keep everyone in the building and on clear ways" {
+    let runner = test_step()
+    let people = Vec.filled<Person>(64, enter(NOBODY, 0))
+    let a = member("a", "p", "a", true)
+    let b = member("b", "p", "b", true)
+    let c = member("c", "p", "c", false)
+    let d = member("d", "q", "d", false)
+    let pin = pinned("pin", false)
+    let stage1 = [a.clone(), b.clone(), c.clone(), d.clone(), pin.clone()]
+    admit(mut people, stage1, 7)
+    let b1 = building_of(people)
+    layout_check(b1)
+    layout_people_inside(b1, people)
+    for _ in 0..40 { step_people_test(mut runner, mut people, b1, 0.05) }
+    layout_people_inside(b1, people)
+    let stage2 = [a.clone(), b.clone(), c.clone(), d.clone(), pinned("pin", true), pinned("pin2", false)]
+    admit(mut people, stage2, 8)
+    let b2 = building_of(people)
+    layout_check(b2)
+    layout_people_inside(b2, people)
+    for _ in 0..40 { step_people_test(mut runner, mut people, b2, 0.05) }
+    layout_people_inside(b2, people)
+    let stage3: Vec<Member> = [a.clone(), member("c", "p", "c", true), d.clone(), pinned("pin", true)]
+    for i in 0..20 { stage3.push(member("m$i", "r$i", "m$i", false)) }
+    admit(mut people, stage3, 9)
+    let b3 = building_of(people)
+    layout_check(b3)
+    layout_people_inside(b3, people)
+    for _ in 0..80 { step_people_test(mut runner, mut people, b3, 0.05) }
+    layout_people_inside(b3, people)
+    let stage4 = [a.clone(), pinned("c", true), d.clone(), pinned("pin", false), pinned("pin2", false)]
+    admit(mut people, stage4, 10)
+    let b4 = building_of(people)
+    layout_check(b4)
+    for _ in 0..120 { step_people_test(mut runner, mut people, b4, 0.05) }
+    assert building_of(people) == b4
+    layout_people_inside(b4, people)
+}
+
+test "the network limits hold with 256 people and nobody stands in a wall" {
+    for kind in 0..3u64 {
+        let runner = test_step()
+        let people = Vec.filled<Person>(256, enter(NOBODY, 0))
+        let members: Vec<Member> = []
+        for i in 0..256u32 {
+            if kind == 0 {
+                members.push(pinned("p$i", i % 3 == 0))
+            } else if kind == 1 {
+                members.push(member("p$i", "p${i % 4}", "p$i", i % 2 == 0))
+            } else {
+                if i % 5 == 0 {
+                    members.push(pinned("p$i", i % 2 == 0))
+                } else {
+                    members.push(member("p$i", "p${i % 6}", "p${i % 3}", i % 4 == 0))
+                }
+            }
+        }
+        admit(mut people, members, 7)
+        let b = building_of(people)
+        layout_check_structure(b)
+        let w = ways(b)
+        assert w.points.len() <= MAX_WAY_POINTS && w.links.len() <= MAX_WAY_LINKS
+        layout_check_links(b, w)
+        layout_people_inside(b, people)
+        for _ in 0..20 { step_people_test(mut runner, mut people, b, 0.05) }
+        layout_people_inside(b, people)
+    }
+}
+
+priv fn layout_near_spot(a: Spot, b: Spot) -> bool {
+    std.f32.abs(a.x - b.x) < 0.002 && std.f32.abs(a.z - b.z) < 0.002
+}
+
+priv fn layout_not_in_office(b: Building, p: Person) {
+    let eps: f32 = 0.001
+    for r in b.rooms {
+        if !r.office { continue }
+        if p.place.office && p.place.room == r.number { continue }
+        let inside_x = p.spot.x > r.left.to_f32() + eps && p.spot.x < (r.left + r.width).to_f32() - eps
+        let inside_z = p.spot.z > r.far.to_f32() + eps && p.spot.z < (r.far + r.depth).to_f32() - eps
+        assert !(inside_x && inside_z)
+    }
+}
+
+priv fn layout_not_in_wall(b: Building, spot: Spot) {
+    let eps: f32 = 0.001
+    for wall in walls(b) {
+        if wall.along_x {
+            let inside_x = spot.x > wall.x + eps && spot.x < wall.x + wall.length - eps
+            assert !(inside_x && std.f32.abs(spot.z - wall.z) < eps)
+        } else {
+            let inside_z = spot.z > wall.z + eps && spot.z < wall.z + wall.length - eps
+            assert !(inside_z && std.f32.abs(spot.x - wall.x) < eps)
+        }
+    }
+}
+
+test "people in the break area do not jump when a thread is pinned" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let base: Vec<Member> = [pinned("boss", true), pinned("boss2", true)]
+    for k in 0..6u32 { base.push(member("i$k", "p", "team", false)) }
+    admit(mut people, base.clone(), 7)
+    let i0 = slot_of(people, "i0")
+    let i1 = slot_of(people, "i1")
+    let i2 = slot_of(people, "i2")
+    let i3 = slot_of(people, "i3")
+    let i4 = slot_of(people, "i4")
+    let i5 = slot_of(people, "i5")
+    people[i2].break_slot = 6
+    people[i5].break_slot = 12
+    let before = building_of(people)
+    let br0 = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
+    assert br0.break_places == 16
+    for idx in [i0, i1, i2, i3, i4, i5] {
+        let slot = people[idx].break_slot
+        let at = break_place(before, slot).spot
+        people[idx].seated = 1.0
+        people[idx].spot = at
+        people[idx].goal = at
+        people[idx].corner = at
+        people[idx].has_corner = true
+        people[idx].goal_kind = GOAL_BREAK
+        people[idx].errand = Goal.Own
+        people[idx].gait = 0.0
+    }
+    people[i2].seated = 0.0
+    people[i3].seated = 0.0
+    people[i3].goal_kind = GOAL_STROLL
+    people[i3].spot = break_place(before, 3).walkway_point
+    people[i3].goal = break_place(before, 4).walkway_point
+    people[i3].corner = people[i3].spot
+    people[i3].has_corner = false
+    let old_spots: Vec<Spot> = []
+    for idx in [i0, i1, i2, i3, i4, i5] { old_spots.push(people[idx].spot) }
+    let pinned_members = base.clone()
+    pinned_members[2] = pinned("i0", false)
+    admit(mut people, pinned_members, 8)
+    let after = building_of(people)
+    assert after != before
+    let br1 = after.rooms[room_index(after, BREAK_ROOM_NUMBER)]
+    assert br1.left == br0.left + OFFICE_SIZE
+    let all_after = walls(after)
+    let idxs = [i0, i1, i2, i3, i4, i5]
+    for n in 0..idxs.len() {
+        let idx = idxs[n]
+        let p = people[idx]
+        let old = old_spots[n]
+        let shifted = Spot {
+            x: old.x + br1.left.to_f32() - br0.left.to_f32(),
+            z: old.z + br1.far.to_f32() - br0.far.to_f32(),
+            heading: old.heading,
+        }
+        assert spot_on_ways(ways(after), p.spot)
+        assert !link_crosses_wall(shifted, p.spot, all_after)
+        layout_not_in_office(after, p)
+        layout_not_in_wall(after, p.spot)
+        assert p.goal_kind != GOAL_STROLL || idx == i3
+    }
+    let old_at = break_module_origin(br0, 0)
+    let new_at = break_module_origin(br1, 0)
+    let dx = (br1.left.to_f32() - br0.left.to_f32()) + (new_at.x - old_at.x)
+    let dz = (br1.far.to_f32() - br0.far.to_f32()) + (new_at.z - old_at.z)
+    assert layout_near_spot(people[i0].spot, break_place(after, 0).spot)
+    let standing = Spot { x: old_spots[2].x + dx, z: old_spots[2].z + dz, heading: old_spots[2].heading }
+    assert layout_near_spot(people[i2].spot, standing)
+    let strolling = Spot { x: old_spots[3].x + dx, z: old_spots[3].z + dz, heading: old_spots[3].heading }
+    assert layout_near_spot(people[i3].spot, strolling)
+    assert people[i3].goal_kind == GOAL_BREAK
+    assert people[i5].break_slot != 12
+}
+
+test "people in the break area do not jump when a thread is unpinned" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let base: Vec<Member> = [
+        pinned("boss", true), pinned("target", true), pinned("boss3", true), pinned("boss4", true),
+    ]
+    for k in 0..6u32 { base.push(member("i$k", "p", "team", false)) }
+    admit(mut people, base.clone(), 7)
+    let i0 = slot_of(people, "i0")
+    let i1 = slot_of(people, "i1")
+    let i2 = slot_of(people, "i2")
+    let i3 = slot_of(people, "i3")
+    let i4 = slot_of(people, "i4")
+    let i5 = slot_of(people, "i5")
+    people[i1].break_slot = 6
+    people[i5].break_slot = 16
+    let before = building_of(people)
+    let br0 = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
+    assert br0.break_places == 32
+    for idx in [i0, i1, i2, i3, i4, i5] {
+        let slot = people[idx].break_slot
+        let at = break_place(before, slot).spot
+        people[idx].seated = 1.0
+        people[idx].spot = at
+        people[idx].goal = at
+        people[idx].corner = at
+        people[idx].has_corner = true
+        people[idx].goal_kind = GOAL_BREAK
+        people[idx].errand = Goal.Own
+        people[idx].gait = 0.0
+    }
+    people[i1].seated = 0.0
+    people[i3].seated = 0.0
+    people[i3].goal_kind = GOAL_STROLL
+    people[i3].spot = break_place(before, 3).walkway_point
+    people[i3].goal = break_place(before, 4).walkway_point
+    people[i3].corner = people[i3].spot
+    people[i3].has_corner = false
+    let old_spots: Vec<Spot> = []
+    for idx in [i0, i1, i2, i3, i4, i5] { old_spots.push(people[idx].spot) }
+    let unpinned_members = base.clone()
+    unpinned_members[1] = member("target", "p", "team", false)
+    admit(mut people, unpinned_members, 8)
+    let after = building_of(people)
+    assert after != before
+    let br1 = after.rooms[room_index(after, BREAK_ROOM_NUMBER)]
+    assert br1.left == br0.left - OFFICE_SIZE
+    let all_after = walls(after)
+    let idxs = [i0, i1, i2, i3, i4, i5]
+    for n in 0..idxs.len() {
+        let idx = idxs[n]
+        let p = people[idx]
+        let old = old_spots[n]
+        let shifted = Spot {
+            x: old.x + br1.left.to_f32() - br0.left.to_f32(),
+            z: old.z + br1.far.to_f32() - br0.far.to_f32(),
+            heading: old.heading,
+        }
+        assert spot_on_ways(ways(after), p.spot)
+        assert !link_crosses_wall(shifted, p.spot, all_after)
+        layout_not_in_office(after, p)
+        layout_not_in_wall(after, p.spot)
+    }
+    let old_at = break_module_origin(br0, 0)
+    let new_at = break_module_origin(br1, 0)
+    let dx = (br1.left.to_f32() - br0.left.to_f32()) + (new_at.x - old_at.x)
+    let dz = (br1.far.to_f32() - br0.far.to_f32()) + (new_at.z - old_at.z)
+    assert layout_near_spot(people[i0].spot, break_place(after, 0).spot)
+    let standing = Spot { x: old_spots[1].x + dx, z: old_spots[1].z + dz, heading: old_spots[1].heading }
+    assert layout_near_spot(people[i1].spot, standing)
+    let strolling = Spot { x: old_spots[3].x + dx, z: old_spots[3].z + dz, heading: old_spots[3].heading }
+    assert layout_near_spot(people[i3].spot, strolling)
+    assert people[i3].goal_kind == GOAL_BREAK
+    assert people[i5].break_slot != 16
+}
+
+test "people whose seat only shifts with the break area stay seated when a second thread is pinned" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let base: Vec<Member> = [pinned("p0", true)]
+    for k in 0..8u32 { base.push(member("i$k", "p", "team", false)) }
+    admit(mut people, base.clone(), 7)
+    let before = building_of(people)
+    let before_seated: Vec<bool> = []
+    let before_spots: Vec<Spot> = []
+    for k in 0..8u32 {
+        let idx = slot_of(people, "i$k")
+        before_seated.push(people[idx].seated > 0.5)
+        before_spots.push(people[idx].spot)
+    }
+    let second = base.clone()
+    second.push(pinned("p1", true))
+    admit(mut people, second, 8)
+    let after = building_of(people)
+    let br0 = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
+    let br1 = after.rooms[room_index(after, BREAK_ROOM_NUMBER)]
+    assert br1.left == br0.left + OFFICE_SIZE
+    let checked = 0u64
+    for k in 0..8u32 {
+        if !before_seated[k] { continue }
+        let idx = slot_of(people, "i$k")
+        let slot = people[idx].break_slot
+        let shifted = Spot {
+            x: before_spots[k].x + br1.left.to_f32() - br0.left.to_f32(),
+            z: before_spots[k].z + br1.far.to_f32() - br0.far.to_f32(),
+            heading: before_spots[k].heading,
+        }
+        assert layout_near_spot(shifted, break_place(after, slot).spot)
+        assert layout_near_spot(people[idx].spot, shifted)
+        assert people[idx].seated == 1.0
+        checked += 1
+    }
+    assert checked == 6
+}
