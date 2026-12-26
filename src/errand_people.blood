@@ -425,7 +425,8 @@ pub fn errand_arrivals(people: [Person], b: Building, errands: Errands) -> [bool
                 if t.thread == NOBODY || t.gone || t.delay > 0.0 || !t.entered || t.leaving ||
                     p.seated > 0.001 { continue }
                 if target_moving(t) {
-                    if apart(body_spot(p), body_spot(t)) <= BESIDE_REACH && beside_connected(people, b, i, other) {
+                    if errands.whiteboard[other].state != WHITEBOARD_WALKING &&
+                        apart(body_spot(p), body_spot(t)) <= BESIDE_REACH && beside_connected(people, b, i, other) {
                         arrived[i] = true
                     }
                 } else if p.goal_kind == GOAL_BESIDE && spot_same(p.spot, p.goal) {

@@ -806,3 +806,57 @@ test "building change while walking on the whiteboard way keeps the step small" 
     }
     assert done
 }
+
+test "a follower close behind a walker only arrives at the whiteboard" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [member("a", "pa", "a", true), member("b", "pb", "b", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let sb = slot_of(people, "b").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sb)
+    let placed = false
+    for _ in 0..500 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[sb.to_u64()].state == WHITEBOARD_WALKING && people[sb.to_u64()].has_corner {
+            let bp = people[sb.to_u64()].spot
+            let corner = people[sb.to_u64()].corner
+            let dx = corner.x - bp.x
+            let dz = corner.z - bp.z
+            let length = std.f32.hypot(dx, dz)
+            if length > 0.001 {
+                let behind = Spot {
+                    x: bp.x - dx / length * 0.6, z: bp.z - dz / length * 0.6, heading: bp.heading,
+                }
+                if spot_on_ways(ways_with_whiteboard(b), behind) && !on_whiteboard_place(behind) &&
+                    room_at(b, behind) is .Some(OPEN_SPACE_ROOM_NUMBER) {
+                    people[sa.to_u64()].spot = behind
+                    people[sa.to_u64()].goal = behind
+                    people[sa.to_u64()].corner = behind
+                    people[sa.to_u64()].has_corner = false
+                    people[sa.to_u64()].seated = 0.0
+                    people[sa.to_u64()].gait = 0.0
+                    people[sa.to_u64()].sits_backwards = false
+                    placed = true
+                    break
+                }
+            }
+        }
+    }
+    assert placed
+    begin(mut errands, sa, [sb])
+    let both_talk = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[sb.to_u64()].state == WHITEBOARD_WALKING {
+            assert errands.visits[sa.to_u64()].state != VISIT_STAYING
+            assert errands.visits[sa.to_u64()].state != VISIT_FINISHING
+        }
+        if talking(people, b, errands)[sa.to_u64()] && talking(people, b, errands)[sb.to_u64()] {
+            both_talk = true
+            break
+        }
+    }
+    assert both_talk
+}

@@ -178,14 +178,18 @@ pub fn begin_whiteboard_visit(mut errands: Errands, person: u32) {
     }
     let who = person.to_u8()
     if whiteboard_can_go(errands, who) && free_whiteboard_place(errands) is .Some(place) {
-        errands.whiteboard[at] = WhiteboardVisit {
-            state: WHITEBOARD_WALKING, place: place.to_u8(), time: 0.0, stayed: 0.0,
-        }
-        errands.desks[at] = NO_DESK
-        clear_desk_talks_of(mut errands, who)
+        start_whiteboard_walking(mut errands, at, place)
         return
     }
     errands.whiteboard[at] = WhiteboardVisit { state: WHITEBOARD_WAITING, place: 0, time: 0.0, stayed: 0.0 }
+}
+
+priv fn start_whiteboard_walking(mut errands: Errands, person: u64, place: u32) {
+    errands.whiteboard[person] = WhiteboardVisit {
+        state: WHITEBOARD_WALKING, place: place.to_u8(), time: 0.0, stayed: 0.0,
+    }
+    errands.desks[person] = NO_DESK
+    clear_desk_talks_of(mut errands, person.to_u8())
 }
 
 priv fn start_whiteboard_waiting(mut errands: Errands) {
@@ -206,11 +210,7 @@ priv fn start_whiteboard_waiting(mut errands: Errands) {
         }
         if !found { return }
         let place = free_whiteboard_place(errands) ?? 0
-        errands.whiteboard[best] = WhiteboardVisit {
-            state: WHITEBOARD_WALKING, place: place.to_u8(), time: 0.0, stayed: 0.0,
-        }
-        errands.desks[best] = NO_DESK
-        clear_desk_talks_of(mut errands, best.to_u8())
+        start_whiteboard_walking(mut errands, best, place)
     }
 }
 
@@ -1731,18 +1731,18 @@ test "a whiteboard stay ends after thirty seconds even with changes without end"
     arrived[0] = true
     step_errands_test(mut e, 1.0, arrived)
     assert e.whiteboard[0].state == WHITEBOARD_STAYING
-    for k in 0..9 {
-        for _ in 0..3 { step_errands_test(mut e, 1.0, none) }
-        begin_whiteboard_visit(mut e, 0)
-        assert e.whiteboard[0].state == WHITEBOARD_STAYING
-        if k == 8 { assert e.whiteboard[0].stayed < WHITEBOARD_STAY_LIMIT_SECONDS }
-    }
-    for _ in 0..3 {
-        begin_whiteboard_visit(mut e, 0)
-        step_errands_test(mut e, 1.0, none)
+    let ended_second: u64 = 0
+    for second in 1..=40 {
         if e.whiteboard[0].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut e, 0) }
+        step_errands_test(mut e, 1.0, none)
+        if e.whiteboard[0].state == WHITEBOARD_NONE {
+            ended_second = second
+            break
+        }
+        assert e.whiteboard[0].state == WHITEBOARD_STAYING &&
+            e.whiteboard[0].stayed < WHITEBOARD_STAY_LIMIT_SECONDS
     }
-    for _ in 0..10 { if e.whiteboard[0].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut e, 0) } ; step_errands_test(mut e, 1.0, none) }
+    assert ended_second == 30
     assert e.whiteboard[0].state == WHITEBOARD_NONE && e.whiteboard[0].stayed == 0.0
 }
 
