@@ -1,0 +1,336 @@
+namespace meat_factory
+
+priv fn wb_place(room: u32, island: u32, seat: u32, office: bool) -> Place {
+    Place { room: room, island: island, seat: seat, office: office }
+}
+
+priv fn wb_board(states: [CardState], counts: [u32]) -> Board {
+    let columns: [BoardColumn; 5] = [BoardColumn { state: .Backlog, cards: 0 }; 5]
+    let n = std.num.min(std.num.min(states.len(), counts.len()), 5)
+    for i in 0..n {
+        columns[i] = BoardColumn { state: states[i], cards: counts[i] }
+    }
+    Board { columns: columns, shown: n.to_u32() }
+}
+
+priv fn wb_one(state: CardState, cards: u32) -> Board {
+    let columns: [BoardColumn; 5] = [BoardColumn { state: state, cards: 0 }; 5]
+    columns[0] = BoardColumn { state: state, cards: cards }
+    Board { columns: columns, shown: 1 }
+}
+
+priv fn wb_boxes(b: Building, board: Board) -> u64 {
+    whiteboard_vertices(b, board).len() / 36
+}
+
+priv fn wb_same_vertices(a: [Vertex], b: [Vertex]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let u = a[i]
+        let v = b[i]
+        if u.x != v.x || u.y != v.y || u.z != v.z || u.r != v.r || u.g != v.g || u.b != v.b ||
+            u.u != v.u || u.v != v.v {
+            return false
+        }
+    }
+    true
+}
+
+priv fn wb_kit() -> Kit {
+    let wall = one_corner_model(Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(0.9, 0.1, 0.1),
+    })
+    let window = one_corner_model(Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(0.1, 0.9, 0.1),
+    })
+    let doorway = one_corner_model(Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(0.1, 0.1, 0.9),
+    })
+    let plain = Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(0.8, 0.8, 0.8),
+    }
+    Kit {
+        desk: one_corner_model(plain), chair: one_corner_model(plain), screen: one_corner_model(plain),
+        keyboard: one_corner_model(plain), mouse: one_corner_model(plain), wall: wall, window: window,
+        doorway: doorway, open_bookcase: one_corner_model(plain), closed_bookcase: one_corner_model(plain),
+        books: one_corner_model(plain), plant: one_corner_model(plain), cabinet: one_corner_model(plain),
+        coffee_machine: one_corner_model(plain), low_bookcase: one_corner_model(plain),
+        laptop: one_corner_model(plain), lamp: one_corner_model(plain), rug: one_corner_model(plain),
+        sofa: one_corner_model(plain), armchair: one_corner_model(plain),
+    }
+}
+
+priv fn wb_color_distance(a: Vec3, c: Vec3) -> f32 {
+    std.f32.hypot(a.x - c.x, std.f32.hypot(a.y - c.y, a.z - c.z))
+}
+
+priv fn wb_luma(c: Vec3) -> f32 { 0.299 * c.x + 0.587 * c.y + 0.114 * c.z }
+
+priv fn wb_tint(v: Vertex, c: Vec3) -> bool {
+    std.f32.abs(v.g * c.x - v.r * c.y) < 0.002 && std.f32.abs(v.b * c.x - v.r * c.z) < 0.002
+}
+
+test "no columns means no whiteboard vertices, and zero columns still hides a full board" {
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    assert whiteboard_vertices(b, no_board()).len() == 0
+    let hidden = Board { columns: [BoardColumn { state: .Done, cards: 12 }; 5], shown: 0 }
+    assert whiteboard_vertices(b, hidden).len() == 0
+}
+
+test "the whiteboard stays inside its named place on the inner face of the left wall" {
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [13, 12, 1, 0, 7])
+    let vertices = whiteboard_vertices(b, board)
+    assert vertices.len() > 0
+    let origin = corner_stance(b, 0, 0)
+    let wall_x = origin.x
+    let z_low = origin.z + WHITEBOARD_Z_START * UNIT
+    let z_high = origin.z + WHITEBOARD_Z_END * UNIT
+    let y_low = WHITEBOARD_BOTTOM * UNIT
+    let y_high = WHITEBOARD_TOP * UNIT
+    let far_x = wall_x + WHITEBOARD_DEPTH * UNIT
+    for v in vertices {
+        assert v.x > wall_x && v.x <= far_x + 0.0001
+        assert v.y >= y_low - 0.0001 && v.y <= y_high + 0.0001
+        assert v.z >= z_low - 0.0001 && v.z <= z_high + 0.0001
+    }
+}
+
+test "one post-it per card up to twelve, and thirteen cards make the last place a pile" {
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let base = wb_boxes(b, wb_one(.Todo, 0))
+    assert base == 14
+    for cards in 1..=12u32 {
+        assert wb_boxes(b, wb_one(.Todo, cards)) == base + cards.to_u64()
+    }
+    let pile = wb_boxes(b, wb_one(.Todo, 13))
+    assert pile == base + 11 + WB_PILE_LAYERS
+    assert pile > base + 12
+    assert WB_PILE_LAYERS >= 2
+}
+
+test "thirteen cards put the pile in the first place of the last row, the other two in it stay single" {
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let origin = corner_stance(b, 0, 0)
+    let z_low = origin.z + WHITEBOARD_Z_START * UNIT
+    let z_high = origin.z + WHITEBOARD_Z_END * UNIT
+    let inner_low = z_low + WB_FRAME_WIDTH
+    let inner_high = z_high - WB_FRAME_WIDTH
+    let content_low = inner_low + WB_COLUMN_PAD
+    let content_high = inner_high - WB_COLUMN_PAD
+    let cell_w = (content_high - content_low) / 3.0
+    let y_low = WHITEBOARD_BOTTOM * UNIT
+    let y_high = WHITEBOARD_TOP * UNIT
+    let grid_top = y_high - WB_FRAME_WIDTH - WB_STRIP_TOP_GAP - WB_STRIP_HEIGHT - WB_GRID_TOP_GAP
+    let grid_bottom = y_low + WB_FRAME_WIDTH + WB_GRID_BOTTOM_GAP
+    let cell_h = (grid_top - grid_bottom) / 4.0
+    let front = origin.x + WB_INK_BACK + WB_POST_THICKNESS
+    let color = state_color(.Done)
+    let deep = 0u64
+    let last_row_others = 0u64
+    let vertices = whiteboard_vertices(b, wb_one(.Done, 13))
+    for v in vertices {
+        if !wb_tint(v, color) { continue }
+        if v.x > front + 0.0015 {
+            deep += 1
+            assert v.z >= content_high - cell_w - 0.001 && v.z <= content_high + 0.001
+            assert v.y >= grid_bottom - 0.001 && v.y <= grid_bottom + cell_h + 0.001
+        }
+        if v.x <= front + 0.001 && v.y >= grid_bottom - 0.001 && v.y <= grid_bottom + cell_h + 0.001 {
+            if v.z >= content_high - 3.0 * cell_w - 0.001 && v.z <= content_high - cell_w + 0.001 {
+                last_row_others += 1
+            }
+        }
+    }
+    assert deep > 0 && last_row_others > 0
+    for v in whiteboard_vertices(b, wb_one(.Done, 12)) {
+        if wb_tint(v, color) { assert v.x <= front + 0.0015 }
+    }
+}
+
+test "each of one to five empty columns keeps its strip and its line" {
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    for n in 1..=5u64 {
+        let states: Vec<CardState> = []
+        for state in [CardState.Backlog, .Todo, .Doing, .Review, .Done] {
+            if states.len() < n { states.push(state) }
+        }
+        let counts = Vec.filled<u32>(n, 0)
+        let board = wb_board(states, counts)
+        let boxes = wb_boxes(b, board)
+        assert boxes == 12 + 2 * n
+        let vertices = whiteboard_vertices(b, board)
+        assert vertices.len() > 0
+        for i in 0..n {
+            let color = state_color(states[i])
+            let seen = 0u64
+            for v in vertices {
+                if wb_tint(v, color) { seen += 1 }
+            }
+            assert seen > 0
+        }
+    }
+}
+
+test "Backlog is on the left of the wall as one faces it, at larger z than Done" {
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [3, 0, 0, 0, 3])
+    let vertices = whiteboard_vertices(b, board)
+    let backlog = state_color(.Backlog)
+    let done = state_color(.Done)
+    let backlog_min = std.f32.INFINITY
+    let backlog_max = -std.f32.INFINITY
+    let done_min = std.f32.INFINITY
+    let done_max = -std.f32.INFINITY
+    for v in vertices {
+        if wb_tint(v, backlog) {
+            backlog_min = std.f32.min(backlog_min, v.z)
+            backlog_max = std.f32.max(backlog_max, v.z)
+        }
+        if wb_tint(v, done) {
+            done_min = std.f32.min(done_min, v.z)
+            done_max = std.f32.max(done_max, v.z)
+        }
+    }
+    assert backlog_min > -std.f32.INFINITY && backlog_max > backlog_min
+    assert done_min > -std.f32.INFINITY && done_max > done_min
+    assert backlog_min > done_max
+}
+
+test "the same Board always gives the same vertices" {
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 2, 1, false)])
+    let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [11, 13, 4, 3, 13])
+    let first = whiteboard_vertices(b, board)
+    let second = whiteboard_vertices(b, board)
+    assert wb_same_vertices(first, second)
+}
+
+test "post-its and strips stay within their columns and the frame for one to five columns" {
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let origin = corner_stance(b, 0, 0)
+    let z_low = origin.z + WHITEBOARD_Z_START * UNIT
+    let z_high = origin.z + WHITEBOARD_Z_END * UNIT
+    let inner_low = z_low + WB_FRAME_WIDTH
+    let inner_high = z_high - WB_FRAME_WIDTH
+    let y_low = WHITEBOARD_BOTTOM * UNIT + WB_FRAME_WIDTH
+    let y_high = WHITEBOARD_TOP * UNIT - WB_FRAME_WIDTH
+    let states = [CardState.Backlog, .Todo, .Doing, .Review, .Done]
+    for n in 1..=5u64 {
+        let counts = Vec.filled<u32>(n, 13)
+        let board = wb_board(states, counts)
+        let vertices = whiteboard_vertices(b, board)
+        let width = (inner_high - inner_low) / n.to_f32()
+        for i in 0..n {
+            let high = inner_high - i.to_f32() * width
+            let low = high - width
+            let color = state_color(states[i])
+            let seen = 0u64
+            for v in vertices {
+                if wb_tint(v, color) {
+                    seen += 1
+                    assert v.z >= low + WB_COLUMN_PAD - 0.001 && v.z <= high - WB_COLUMN_PAD + 0.001
+                    assert v.y >= y_low - 0.001 && v.y <= y_high + 0.001
+                }
+            }
+            assert seen > 0
+        }
+    }
+}
+
+test "the five post-it colours stay apart from each other and from the project colours" {
+    let colors = [
+        state_color(.Backlog), state_color(.Todo), state_color(.Doing), state_color(.Review), state_color(.Done),
+    ]
+    for i in 0..5 {
+        for j in i + 1..5 {
+            assert wb_color_distance(colors[i], colors[j]) > 0.18
+            assert std.f32.abs(wb_luma(colors[i]) - wb_luma(colors[j])) > 0.08
+        }
+        for project in PROJECT_COLORS {
+            assert wb_color_distance(colors[i], project) > 0.17
+        }
+    }
+    for i in 0..5 {
+        for j in i + 1..5 {
+            if wb_luma(colors[i]) > wb_luma(colors[j]) {
+                assert wb_luma(colors[i]) - wb_luma(colors[j]) > 0.08
+            }
+        }
+    }
+}
+
+test "the left wall keeps its furniture without a whiteboard, and hides the windows behind one" {
+    let kit = wb_kit()
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let plain = furnish(kit, b, [], [], false)
+    let covered = furnish(kit, b, [], [], true)
+    let red = count_hue(plain.solid, 0)
+    let green = count_hue(plain.solid, 1)
+    let blue = count_hue(plain.solid, 2)
+    assert count_hue(covered.solid, 0) == red + 2
+    assert count_hue(covered.solid, 1) == green - 2
+    assert count_hue(covered.solid, 2) == blue
+    assert plain.cast == covered.cast && plain.solid.len() == covered.solid.len()
+}
+
+priv fn count_hue(vertices: Vec<Vertex>, channel: u32) -> u64 {
+    let count = 0u64
+    for v in vertices {
+        let main = if channel == 0 { v.r } else if channel == 1 { v.g } else { v.b }
+        let other_a = if channel == 0 { v.g } else if channel == 1 { v.r } else { v.r }
+        let other_b = if channel == 0 { v.b } else if channel == 1 { v.b } else { v.g }
+        if main > other_a && main > other_b { count += 1 }
+    }
+    count
+}
+
+priv fn wb_check_place_free(b: Building) {
+    assert b.depth.to_f32() >= 10.0 && b.depth.to_f32() >= WHITEBOARD_Z_END
+    assert building_door_start(b) + 1.0 <= WHITEBOARD_Z_START
+    for r in b.rooms {
+        if r.number == OPEN_SPACE_ROOM_NUMBER { continue }
+        let apart = r.left.to_f32() >= WHITEBOARD_STAND_X || (r.left + r.width).to_f32() <= 0.0 ||
+            r.far.to_f32() >= WHITEBOARD_Z_END || (r.far + r.depth).to_f32() <= WHITEBOARD_Z_START
+        assert apart
+    }
+    let open = b.rooms[0]
+    for island in 0..open.islands.len() {
+        let rows = std.num.max((open.islands[island] + 1) / 2, 1)
+        for seat in 0..rows * 2 {
+            let spot = desk_spot(open, island, seat)
+            assert spot.x >= LEFT_MARGIN
+            let (sin, _) = std.f32.sin_cos(spot.heading)
+            assert spot.x + sin * SEAT_DEPTH >= WHITEBOARD_STAND_X + 0.5
+        }
+    }
+    for slot in 0..b.rooms[room_index(b, BREAK_ROOM_NUMBER)].break_places.to_u32() {
+        let place = break_place(b, slot)
+        assert place.spot.z < WHITEBOARD_Z_START || place.spot.x > WHITEBOARD_STAND_X
+    }
+    for point in ways(b).points {
+        if point.z >= WHITEBOARD_Z_START && point.z <= WHITEBOARD_Z_END {
+            assert point.x > WHITEBOARD_STAND_X
+        }
+    }
+}
+
+test "the whiteboard place is free for every covered building size" {
+    let island_counts = [1u32, 2, 3, 4, 6, 8, 12, 16]
+    for count in island_counts {
+        let places: Vec<Place> = []
+        for island in 0..count {
+            places.push(wb_place(OPEN_SPACE_ROOM_NUMBER, island, 0, false))
+            places.push(wb_place(OPEN_SPACE_ROOM_NUMBER, island, 1, false))
+        }
+        wb_check_place_free(building_for(places))
+    }
+    let office_counts = [0u32, 1, 2, 3, 4, 6, 8, 12]
+    for count in office_counts {
+        let places: Vec<Place> = [wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)]
+        for n in 0..count { places.push(wb_place(2 + n, 0, 0, true)) }
+        wb_check_place_free(building_for(places))
+    }
+    let deep: Vec<Place> = [wb_place(OPEN_SPACE_ROOM_NUMBER, 3, 1, false)]
+    for n in 0..5u32 { deep.push(wb_place(2 + n, 0, 0, true)) }
+    wb_check_place_free(building_for(deep))
+}

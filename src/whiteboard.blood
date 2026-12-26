@@ -1,0 +1,221 @@
+/// The whiteboard on the left wall: a plain surface with post-its in columns, one per card of NOTREcode's Board.
+namespace meat_factory
+
+/// Distances from the inner face of the wall, in metres.
+priv const WB_FRAME_BACK: f32 = 0.002
+priv const WB_FRAME_FRONT: f32 = 0.058
+priv const WB_FRAME_WIDTH: f32 = 0.05
+priv const WB_SURFACE_BACK: f32 = 0.004
+priv const WB_SURFACE_FRONT: f32 = 0.030
+priv const WB_INK_BACK: f32 = 0.0285
+priv const WB_INK_FRONT: f32 = 0.034
+priv const WB_PILE_STEP: f32 = 0.0055
+priv const WB_PILE_THICKNESS: f32 = 0.006
+
+priv const WB_COLUMN_PAD: f32 = 0.06
+priv const WB_STRIP_HEIGHT: f32 = 0.058
+priv const WB_STRIP_TOP_GAP: f32 = 0.045
+priv const WB_STRIP_WIDTH_MAX: f32 = 0.62
+priv const WB_STRIP_WIDTH_SHARE: f32 = 0.55
+priv const WB_GRID_TOP_GAP: f32 = 0.07
+priv const WB_GRID_BOTTOM_GAP: f32 = 0.06
+priv const WB_SEPARATOR_WIDTH: f32 = 0.008
+priv const WB_POST_THICKNESS: f32 = 0.005
+priv const WB_TURN_MAX: f32 = 0.075
+priv const WB_SHIFT_MAX: f32 = 0.009
+
+priv const WB_PILE_LAYERS: u64 = 5
+priv const WB_PILE_TURNS: [f32; 5] = [0.30, -0.24, 0.17, -0.11, 0.06]
+priv const WB_PILE_SHIFT_Z: [f32; 5] = [0.0, 0.005, -0.005, 0.003, 0.0]
+priv const WB_PILE_SHIFT_Y: [f32; 5] = [0.0, -0.005, 0.005, -0.003, 0.0]
+priv const WB_PILE_SHADES: [f32; 5] = [0.52, 0.96, 0.56, 0.84, 1.0]
+
+priv const WB_TRAY_LENGTH: f32 = 1.1
+priv const WB_TRAY_FRONT: f32 = 0.102
+priv const WB_TRAY_LIP_FRONT: f32 = 0.106
+priv const WB_TRAY_THICKNESS: f32 = 0.024
+priv const WB_TRAY_LIP_HEIGHT: f32 = 0.046
+
+priv const WB_SURFACE: Vec3 = Vec3 { x: 1.32, y: 1.33, z: 1.34 }
+priv const WB_FRAME_METAL: Vec3 = Vec3 { x: 1.0, y: 1.03, z: 1.07 }
+priv const WB_TRAY: Vec3 = Vec3 { x: 0.86, y: 0.89, z: 0.93 }
+priv const WB_LINE: Vec3 = Vec3 { x: 0.96, y: 0.99, z: 1.03 }
+priv const WB_MARKER_COLORS: [Vec3; 3] = [
+    Vec3 { x: 0.22, y: 0.32, z: 0.58 },
+    Vec3 { x: 0.98, y: 0.30, z: 0.28 },
+    Vec3 { x: 0.24, y: 0.54, z: 0.36 },
+]
+priv const WB_MARKER_Z: [f32; 3] = [-0.30, 0.0, 0.30]
+
+/// The post-it colours of the five states, in the order of `CardState`: Backlog, Todo, Doing, Review, Done.
+/// Their lightness rises from Doing through Backlog, Review, Done to Todo, so they stay apart without red and green.
+/// They are brighter than the lit faces they end up on, so the shading leaves them pale as paper.
+priv const WB_STATE_COLORS: [Vec3; 5] = [
+    Vec3 { x: 0.69, y: 0.66, z: 0.80 },
+    Vec3 { x: 1.3365, y: 1.2555, z: 0.756 },
+    Vec3 { x: 0.405, y: 0.621, z: 0.945 },
+    Vec3 { x: 1.215, y: 0.7695, z: 0.378 },
+    Vec3 { x: 0.891, y: 1.2015, z: 0.999 },
+]
+
+priv fn state_number(state: CardState) -> u32 {
+    match state {
+        .Backlog => 0,
+        .Todo => 1,
+        .Doing => 2,
+        .Review => 3,
+        .Done => 4,
+    }
+}
+
+priv fn state_color(state: CardState) -> Vec3 { WB_STATE_COLORS[state_number(state).to_u64()] }
+
+/// A stable number in `0..1` from a state, a card's place and a salt, so nothing moves between frames.
+@overflow(wrap)
+priv fn varied(state: u32, card: u32, salt: u32) -> f32 {
+    let n: u32 = state * 0x9E3779B1 + card * 0x85EBCA6B + salt * 0xC2B2AE35 + 0x27D4EB2F
+    let n = n ^ (n >> 16)
+    let n = n * 0x7FEB352D
+    let n = n ^ (n >> 15)
+    (n & 0xFFFF).to_f32() / 65535.0
+}
+
+priv fn still() -> Stance { Stance { x: 0.0, z: 0.0, sin: 0.0, cos: 1.0 } }
+
+priv fn board_box(
+    mut out: Vec<Vertex>, wall_x: f32, z0: f32, z1: f32, y0: f32, y1: f32, x0: f32, x1: f32, color: Vec3,
+) {
+    let at = vec3(wall_x + (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5)
+    put_slab(mut out, at, vec3(x1 - x0, y1 - y0, z1 - z0), color)
+}
+
+priv fn post_it(
+    mut out: Vec<Vertex>, center: Vec3, side: f32, thickness: f32, color: Vec3, turn: f32,
+) {
+    put_box(mut out, still(), Box {
+        at: center, size: vec3(thickness, side, side), hinge: center.y, color: color, net: PLAIN,
+    }, WHITE_CELL, turn)
+}
+
+priv fn put_frame(mut out: Vec<Vertex>, wall_x: f32, z_low: f32, z_high: f32, y_low: f32, y_high: f32) {
+    let z0 = z_low + WB_FRAME_WIDTH * 0.5
+    let z1 = z_high - WB_FRAME_WIDTH * 0.5
+    let y0 = y_low + WB_FRAME_WIDTH * 0.5
+    let y1 = y_high - WB_FRAME_WIDTH * 0.5
+    board_box(mut out, wall_x, z0, z1, y0, y1, WB_SURFACE_BACK, WB_SURFACE_FRONT, WB_SURFACE)
+    board_box(mut out, wall_x, z_low, z_high, y_high - WB_FRAME_WIDTH, y_high, WB_FRAME_BACK, WB_FRAME_FRONT, WB_FRAME_METAL)
+    board_box(mut out, wall_x, z_low, z_high, y_low, y_low + WB_FRAME_WIDTH, WB_FRAME_BACK, WB_FRAME_FRONT, WB_FRAME_METAL)
+    board_box(mut out, wall_x, z_high - WB_FRAME_WIDTH, z_high, y_low + WB_FRAME_WIDTH, y_high - WB_FRAME_WIDTH,
+        WB_FRAME_BACK, WB_FRAME_FRONT, WB_FRAME_METAL)
+    board_box(mut out, wall_x, z_low, z_low + WB_FRAME_WIDTH, y_low + WB_FRAME_WIDTH, y_high - WB_FRAME_WIDTH,
+        WB_FRAME_BACK, WB_FRAME_FRONT, WB_FRAME_METAL)
+}
+
+priv fn put_tray(mut out: Vec<Vertex>, wall_x: f32, z_center: f32, y_low: f32) {
+    let half = WB_TRAY_LENGTH * 0.5
+    let shelf_top = y_low + 0.006 + WB_TRAY_THICKNESS
+    board_box(mut out, wall_x, z_center - half, z_center + half, y_low + 0.006, shelf_top,
+        0.034, WB_TRAY_FRONT, WB_TRAY)
+    board_box(mut out, wall_x, z_center - half + 0.01, z_center + half - 0.01, y_low + 0.007, y_low + 0.007 + WB_TRAY_LIP_HEIGHT,
+        WB_TRAY_FRONT - 0.004, WB_TRAY_LIP_FRONT, WB_TRAY)
+    for i in 0..3u64 {
+        let color = WB_MARKER_COLORS[i]
+        let z = z_center + WB_MARKER_Z[i]
+        board_box(mut out, wall_x, z - 0.07, z + 0.07, shelf_top, shelf_top + 0.018, 0.059, 0.081, color)
+        board_box(mut out, wall_x, z + 0.06, z + 0.10, shelf_top, shelf_top + 0.020, 0.057, 0.084,
+            scale(color, 0.82))
+    }
+}
+
+priv fn column_bounds(inner_low: f32, inner_high: f32, columns: u64, column: u64) -> (f32, f32) {
+    let width = (inner_high - inner_low) / columns.to_f32()
+    let high = inner_high - column.to_f32() * width
+    (high - width, high)
+}
+
+priv fn put_strip(
+    mut out: Vec<Vertex>, wall_x: f32, low: f32, high: f32, y_top: f32, color: Vec3,
+) {
+    let content = high - low - WB_COLUMN_PAD * 2.0
+    let width = std.num.min(content * WB_STRIP_WIDTH_SHARE, WB_STRIP_WIDTH_MAX)
+    let middle = (low + high) * 0.5
+    board_box(mut out, wall_x, middle - width * 0.5, middle + width * 0.5, y_top - WB_STRIP_HEIGHT, y_top,
+        WB_INK_BACK, WB_INK_FRONT, color)
+}
+
+priv fn put_separator(
+    mut out: Vec<Vertex>, wall_x: f32, z: f32, y_low: f32, y_high: f32,
+) {
+    board_box(mut out, wall_x, z - WB_SEPARATOR_WIDTH * 0.5, z + WB_SEPARATOR_WIDTH * 0.5,
+        y_low + WB_FRAME_WIDTH + 0.03, y_high - WB_FRAME_WIDTH - 0.03, WB_INK_BACK, WB_INK_FRONT, WB_LINE)
+}
+
+priv fn put_column_cards(
+    mut out: Vec<Vertex>, wall_x: f32, low: f32, high: f32, grid_top: f32, grid_bottom: f32,
+    state: CardState, cards: u32,
+) {
+    if cards == 0 { return }
+    let content = high - low - WB_COLUMN_PAD * 2.0
+    let cell_w = content / 3.0
+    let cell_h = (grid_top - grid_bottom) / 4.0
+    let side = std.num.min(cell_w * 0.70, cell_h * 0.78)
+    let number = state_number(state)
+    let color = state_color(state)
+    let slots = if cards > COLUMN_ROOM { 12 } else { cards }
+    let content_high = high - WB_COLUMN_PAD
+    for slot in 0..slots {
+        let across = slot % 3
+        let down = slot / 3
+        let base_z = content_high - (across.to_f32() + 0.5) * cell_w
+        let base_y = grid_top - (down.to_f32() + 0.5) * cell_h
+        if cards > COLUMN_ROOM && slot == 9 {
+            for layer in 0..WB_PILE_LAYERS {
+                let back = WB_INK_BACK + layer.to_f32() * WB_PILE_STEP
+                let center = vec3(wall_x + back + WB_PILE_THICKNESS * 0.5,
+                    base_y + WB_PILE_SHIFT_Y[layer], base_z + WB_PILE_SHIFT_Z[layer])
+                post_it(mut out, center, side, WB_PILE_THICKNESS, scale(color, WB_PILE_SHADES[layer]),
+                    WB_PILE_TURNS[layer])
+            }
+            continue
+        }
+        let turn = (varied(number, slot, 1) - 0.5) * 2.0 * WB_TURN_MAX
+        let shift_z = (varied(number, slot, 2) - 0.5) * 2.0 * WB_SHIFT_MAX
+        let shift_y = (varied(number, slot, 3) - 0.5) * 2.0 * WB_SHIFT_MAX
+        let lightness = 0.94 + varied(number, slot, 4) * 0.12
+        let center = vec3(wall_x + WB_INK_BACK + WB_POST_THICKNESS * 0.5, base_y + shift_y, base_z + shift_z)
+        post_it(mut out, center, side, WB_POST_THICKNESS, scale(color, lightness), turn)
+    }
+}
+
+/// Every vertex of the whiteboard for `board`, or none when it has no columns (`shown == 0`).
+pub fn whiteboard_vertices(b: Building, board: Board) -> Vec<Vertex> {
+    let out: Vec<Vertex> = []
+    let columns = std.num.min(board.shown, 5).to_u64()
+    if columns == 0 { return out }
+    let origin = corner_stance(b, 0, 0)
+    let wall_x = origin.x
+    let z_low = origin.z + WHITEBOARD_Z_START * UNIT
+    let z_high = origin.z + WHITEBOARD_Z_END * UNIT
+    let y_low = WHITEBOARD_BOTTOM * UNIT
+    let y_high = WHITEBOARD_TOP * UNIT
+    let inner_low = z_low + WB_FRAME_WIDTH
+    let inner_high = z_high - WB_FRAME_WIDTH
+    let inner_y_low = y_low + WB_FRAME_WIDTH
+    let inner_y_high = y_high - WB_FRAME_WIDTH
+    put_frame(mut out, wall_x, z_low, z_high, y_low, y_high)
+    put_tray(mut out, wall_x, (z_low + z_high) * 0.5, y_low)
+    let strip_top = inner_y_high - WB_STRIP_TOP_GAP
+    let grid_top = strip_top - WB_STRIP_HEIGHT - WB_GRID_TOP_GAP
+    let grid_bottom = inner_y_low + WB_GRID_BOTTOM_GAP
+    for i in 0..columns {
+        let column = board.columns[i]
+        let (low, high) = column_bounds(inner_low, inner_high, columns, i)
+        let color = state_color(column.state)
+        put_strip(mut out, wall_x, low, high, strip_top, color)
+        put_column_cards(mut out, wall_x, low, high, grid_top, grid_bottom, column.state, column.cards)
+        if i + 1 < columns {
+            put_separator(mut out, wall_x, low, y_low, y_high)
+        }
+    }
+    out
+}

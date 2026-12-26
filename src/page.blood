@@ -432,7 +432,7 @@ priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, P
     let written = upload_signs_and_measure_texts(signs)
     office.signs = signs_key(signs)
     office.talk_signs = talk_signs(b, signs, written.clone())
-    let furniture = furnish(load_kit(), b, signs, written)
+    let furniture = furnish(load_kit(), b, signs, written, office.board.shown != 0)
     office.solid_vertices = furniture.solid.len().to_u32()
     office.glass_vertices = furniture.glass.len().to_u32()
     let cast = furniture.cast.to_u32()
@@ -452,6 +452,20 @@ priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, P
     }
 }
 
+/// Shows `board` on the whiteboard; gives whether it came or went, so the wall behind it is furnished again.
+pub fn show_board(mut office: Office, board: Board) -> bool needs { WebGl } {
+    if office.board == board { return false }
+    let before = office.board.shown != 0
+    let after = board.shown != 0
+    office.board = board
+    let b = building_of(office.people)
+    let vertices = whiteboard_vertices(b, board)
+    bind_vertices(office.whiteboard)
+    upload(vertices, STATIC_DRAW)
+    office.whiteboard_vertices = vertices.len().to_u32()
+    before != after
+}
+
 priv fn send(question: Question) needs { Page } {
     Page.ask(question.operation, question.input, question.wait, std.json.encode(question.notes))
 }
@@ -466,6 +480,8 @@ pub struct Office {
     camera: u32
     furniture: u32
     crowd: u32
+    whiteboard: u32
+    whiteboard_vertices: u32
     solid_vertices: u32
     glass_vertices: u32
     program: u32
@@ -495,6 +511,8 @@ pub struct Office {
     network: Network
     errands: Errands
     talk_signs: TalkSigns
+    /// The Board shown on the whiteboard; all zeros is one with no columns.
+    board: Board
     reduced: bool
 }
 
@@ -562,6 +580,8 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
     office.crowd = WebGl.create_buffer()
     office.shadows = WebGl.create_buffer()
     office.quad = WebGl.create_buffer()
+    office.whiteboard = WebGl.create_buffer()
+    office.board = no_board()
     bind_vertices(office.quad)
     let quad = quad_vertices()
     upload(quad, STATIC_DRAW)
@@ -587,6 +607,10 @@ pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) n
     WebGl.uniform_float(office.shadow_floor, 1.0)
     bind_vertices(office.furniture)
     WebGl.draw_arrays(TRIANGLES, 0, office.solid_vertices)
+    if office.whiteboard_vertices > 0 {
+        bind_vertices(office.whiteboard)
+        WebGl.draw_arrays(TRIANGLES, 0, office.whiteboard_vertices)
+    }
     WebGl.uniform_float(office.shadow_floor, 0.0)
     let shadows = draw_shadows(office.people, b)
     if shadows.len() > 0 {
@@ -680,7 +704,8 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32, se
                 round_errands(animated, a.errands, office.people, mut office.errands)
                 let after = building_of(office.people)
                 let signs = signs_of(after, office.people, members)
-                if after != before {
+                let hung = show_board(mut office, no_board())
+                if after != before || hung {
                     move_to(mut office, after, signs)
                     build_network(mut office.network, after)
                 } else if signs_key(signs) != office.signs {

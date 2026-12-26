@@ -128,15 +128,17 @@ priv fn put_far_wall(mut out: Furniture, kit: Kit, s: Stance, width: u64, office
     }
 }
 
-priv fn put_left_wall(mut out: Furniture, kit: Kit, b: Building) {
+priv fn put_left_wall(mut out: Furniture, kit: Kit, b: Building, has_board: bool) {
     let origin = corner_stance(b, 0, 0)
     for wall in walls(b) {
         if wall.glass || wall.along_x || wall.x != 0.0 { continue }
         let first = wall.z.round().to_u64()
         let last = (wall.z + wall.length).round().to_u64()
         for z in first..last {
+            let board = has_board &&
+                (z + 1).to_f32() > WHITEBOARD_Z_START && z.to_f32() < WHITEBOARD_Z_END
             let s = Stance { x: origin.x, z: origin.z + (z + 1).to_f32() * UNIT, sin: 1.0, cos: 0.0 }
-            put(mut out.outer, if z % 2 == 1 { kit.window } else { kit.wall }, s, vec3(0.0, 0.0, 0.0))
+            put(mut out.outer, if !board && z % 2 == 1 { kit.window } else { kit.wall }, s, vec3(0.0, 0.0, 0.0))
         }
     }
     let door = building_door_start(b).to_u64()
@@ -351,7 +353,7 @@ priv fn glass_wall_depth(w: Wall) -> f32 {
 }
 
 /// The building without its people. The text of `signs[n]` takes `written[n]` texels.
-pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furniture {
+pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>, has_board: bool) -> Furniture {
     let out = Furniture { solid: [], glass: [], outer: [], cast: 0 }
     let all = size(b)
     let wall = 0.07 * UNIT
@@ -359,7 +361,7 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
         mut out.solid, vec3(-wall * 0.5, -0.1, -wall * 0.5), vec3(all.x + wall, 0.2, all.z + wall), vec3(0.62, 0.66, 0.70),
     )
     put_floor(mut out.solid, b)
-    put_left_wall(mut out, kit, b)
+    put_left_wall(mut out, kit, b, has_board)
     let origin = corner_stance(b, 0, 0)
     let glass_walls: Vec<Wall> = []
     for w in walls(b) {
@@ -428,9 +430,9 @@ test "an island without a project keeps its rug and desks, with no plate and no 
     admit(mut people, members, 7)
     let b = building_of(people)
     assert b.rooms[0].islands.len() == 1
-    let bare = furnish(kit, b, [], [])
-    let unnamed = furnish(kit, b, [Sign { text: .None, color: 0, islands: [0] }], [0.0])
-    let named = furnish(kit, b, [Sign { text: .Some("me/shop"), color: 0, islands: [0] }], [100.0])
+    let bare = furnish(kit, b, [], [], false)
+    let unnamed = furnish(kit, b, [Sign { text: .None, color: 0, islands: [0] }], [0.0], false)
+    let named = furnish(kit, b, [Sign { text: .Some("me/shop"), color: 0, islands: [0] }], [100.0], false)
     assert unnamed.solid.len() == bare.solid.len() + VERTICES_PER_BOX
     assert named.solid.len() == unnamed.solid.len() + 6 + VERTICES_PER_BOX
     assert unnamed.glass.len() == bare.glass.len() && named.glass.len() == bare.glass.len()
@@ -463,7 +465,7 @@ test "outer wall, window and doorway pieces stay outside the range that casts" {
     }
     let people = Vec.filled<Person>(4, enter(NOBODY, 0))
     admit(mut people, [pinned("boss", true), member("a", "/home/me/shop", "a", true)], 7)
-    let f = furnish(kit, building_of(people), [], [])
+    let f = furnish(kit, building_of(people), [], [], false)
     for i in 0..f.cast {
         let v = f.solid[i]
         let marked = (v.g == 0.0 && v.b == 0.0 && v.r > 0.0) || (v.r == 0.0 && v.b == 0.0 && v.g > 0.0) ||
@@ -538,7 +540,7 @@ test "glass panes are drawn from far to near whatever the order of the rooms" {
         Place { room: 3, island: 0, seat: 0, office: true },
     ]
     let b = building_for(places)
-    let depths = glass_depths(furnish(kit, b, [], []))
+    let depths = glass_depths(furnish(kit, b, [], [], false))
     assert depths.len() >= 4
     for i in 1..depths.len() {
         assert depths[i - 1] >= depths[i] - 0.0001
@@ -549,7 +551,7 @@ test "glass panes are drawn from far to near whatever the order of the rooms" {
     swapped[last] = rooms[last - 1].clone()
     swapped[last - 1] = rooms[last].clone()
     let other = Building { rooms: swapped, width: b.width, depth: b.depth }
-    let other_depths = glass_depths(furnish(kit, other, [], []))
+    let other_depths = glass_depths(furnish(kit, other, [], [], false))
     assert other_depths.len() == depths.len()
     for i in 1..other_depths.len() {
         assert other_depths[i - 1] >= other_depths[i] - 0.0001
