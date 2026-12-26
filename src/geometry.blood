@@ -146,18 +146,22 @@ pub fn floor_point(eye: Vec3, aspect: f32, nx: f32, ny: f32) -> Vec3 {
 test "the whole room is in the view" {
     for room in [vec3(6.6, 2.8, 8.8), vec3(37.0, 2.8, 40.0)] {
         for aspect in [0.4f32, 1.0, 1.6, 3.0] {
-            let eye = camera_eye(room, aspect)
-            let m = camera_matrix(eye, aspect)
-            assert m.len() == 16
-            for x in [-0.5f32, 0.5] {
-                for y in [0.0f32, 1.0] {
-                    for z in [-0.5f32, 0.5] {
-                        let p = vec3(room.x * x, room.y * y, room.z * z)
-                        let clip: Vec<f32> = []
-                        for i in 0..4 { clip.push(m[i] * p.x + m[i + 4] * p.y + m[i + 8] * p.z + m[i + 12]) }
-                        assert clip[3] > 0.0
-                        for i in 0..2 { assert std.f32.abs(clip[i]) < clip[3] }
-                        assert clip[2] > -clip[3] && clip[2] < clip[3]
+            let automatic = camera_eye(room, aspect)
+            let middle = floor_point(automatic, aspect, 0.0, 0.0)
+            for scale_by in [1.0f32, FURTHEST_SCALE] {
+                let eye = add(middle, scale(sub(automatic, middle), scale_by))
+                let m = camera_matrix(eye, aspect)
+                assert m.len() == 16
+                for x in [-0.5f32, 0.5] {
+                    for y in [0.0f32, 1.0] {
+                        for z in [-0.5f32, 0.5] {
+                            let p = vec3(room.x * x, room.y * y, room.z * z)
+                            let clip: Vec<f32> = []
+                            for i in 0..4 { clip.push(m[i] * p.x + m[i + 4] * p.y + m[i + 8] * p.z + m[i + 12]) }
+                            assert clip[3] > 0.0
+                            for i in 0..2 { assert std.f32.abs(clip[i]) < clip[3] }
+                            assert clip[2] > -clip[3] && clip[2] < clip[3]
+                        }
                     }
                 }
             }
