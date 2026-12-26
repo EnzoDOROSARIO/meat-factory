@@ -86,6 +86,7 @@ priv fn mail_reply(mut s: MailServer, operation: str, input: str) -> str fails {
         assert input == "{\"box\":\"all\",\"limit\":50}"
         return s.mail.clone()
     }
+    if operation == "meat-factory.board" { return "{\"columns\":[],\"visits\":[]}" }
     assert operation == "threads.list"
     std.json.encode(Threads { threads: [], next: .None })
 }

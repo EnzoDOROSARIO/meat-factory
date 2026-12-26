@@ -26,6 +26,8 @@ priv struct FakeServer {
     /// How many operations it ran.
     asked: u64
     operations: Vec<str>
+    /// The reply of `meat-factory.board`; empty stands for a failed or missing operation.
+    board_reply: str
 }
 
 priv fn server() -> FakeServer {
@@ -35,6 +37,7 @@ priv fn server() -> FakeServer {
         runs: ["t0"], subagents: [], pins: [], idle: [], done: [], unknown: [], threads: threads, parents: [],
         projects: [], subagent_counts: [], now: TEST_NOW, settle_after: 21600000, updated: [], archived: [],
         elsewhere: [], snoozed: [], states: [], wake_timers: [], wake_events: [], asked: 0, operations: [],
+        board_reply: "{\"columns\":[],\"visits\":[]}",
     }
 }
 
@@ -179,6 +182,7 @@ priv fn reply(s: FakeServer, operation: str, input: str) -> str fails { std.json
         return std.json.encode(Known { threads: found })
     }
     if operation == "agents.read" { return "[]" }
+    if operation == "meat-factory.board" { return s.board_reply.clone() }
     assert operation == "threads.list"
     let from = std.json.Cursor.new(input).str_or("cursor", "0")?
     let start = std.num.parse_u64(from)?
@@ -190,8 +194,8 @@ priv fn reply(s: FakeServer, operation: str, input: str) -> str fails { std.json
     std.json.encode(Threads { threads: page, next: if end < live.len() { .Some("$end") } else { .None } })
 }
 
-/// Runs a round from the question in `next`, leaves the next round's there, and gives who is there.
-priv fn members(mut s: FakeServer, mut next: Question) -> Vec<Member> fails { std.json.Bad, std.Malformed, std.Overflow } {
+/// Runs a round from the question in `next`, leaves the next round's there, and gives who is there and the board.
+priv fn round_end(mut s: FakeServer, mut next: Question) -> (Vec<Member>, Option<Board>) fails { std.json.Bad, std.Malformed, std.Overflow } {
     s.asked = 0
     s.operations = []
     loop {
@@ -201,9 +205,15 @@ priv fn members(mut s: FakeServer, mut next: Question) -> Vec<Member> fails { st
         let notes = std.json.decode<Notes>(std.json.encode(next.notes))?
         let answered = answer(move notes, reply(s, next.operation, next.input)?, s.now)?
         next = answered.next
-        if answered.present is .Some(present) { return present.clone() }
+        if answered.present is .Some(present) { return (present.clone(), answered.board) }
         assert next.wait == 0
     }
+}
+
+/// Runs a round from the question in `next`, leaves the next round's there, and gives who is there.
+priv fn members(mut s: FakeServer, mut next: Question) -> Vec<Member> fails { std.json.Bad, std.Malformed, std.Overflow } {
+    let (present, _) = round_end(mut s, mut next)?
+    present
 }
 
 priv fn held_rounds(holds: [Hold], thread: str) -> u64 {
@@ -238,7 +248,7 @@ test "working agents, and pinned threads that rest, are present" {
     assert s.asked > 7
     who = play(mut s, mut next)?
     assert who == "t0 t1 t2 / t249 t3"
-    assert s.asked == 5
+    assert s.asked == 6
 
     // One pin replaces another, a working thread is pinned, and its work ends.
     s.pins = ["t4", "t1"]
@@ -266,7 +276,7 @@ test "idle threads rest, done ones are not there" {
     s.idle = ["t7", "t249"]
     who = play(mut s, mut next)?
     assert who == "t0 / t249 t7"
-    assert s.asked == 5
+    assert s.asked == 6
 
     // One gets work while the one that worked stops: the count stays the same, but there is someone new.
     s.idle = ["t0", "t249"]
@@ -279,7 +289,7 @@ test "idle threads rest, done ones are not there" {
     s.pins = ["t249"]
     who = play(mut s, mut next)?
     assert who == "t7 / t0 t249"
-    assert s.asked == 5
+    assert s.asked == 6
 }
 
 test "idle threads and plain subagents rest, and finished ones do not" {
@@ -344,7 +354,7 @@ test "more pins than one question takes" {
     let _ = play(mut s, mut next)?
     let who = play(mut s, mut next)?
     assert who.split(" ").len() == 152
-    assert s.asked == 7
+    assert s.asked == 8
 }
 
 test "a failed question keeps the pins and starts over later" {
@@ -357,7 +367,7 @@ test "a failed question keeps the pins and starts over later" {
     assert retry.operation == "runs.list"
     let who = play(mut s, mut retry)?
     assert who == "t0 / t5"
-    assert s.asked == 5
+    assert s.asked == 6
 }
 
 test "teams are there with their leads and projects" {
@@ -384,7 +394,7 @@ test "a pinned subagent that nobody knew is found at once" {
     let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
-    assert s.asked == 6
+    assert s.asked == 7
 }
 
 test "an idle thread with a working child counts as working" {
@@ -469,16 +479,16 @@ test "the last child stops: the parent works for the delay, then rests, asking n
     let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
-    assert s.asked == 6
+    assert s.asked == 7
     s.subagents = []
     for _ in 0..15 {
         who = play(mut s, mut next)?
         assert who == "t0 / "
-        assert s.asked == 5
+        assert s.asked == 6
     }
     who = play(mut s, mut next)?
     assert who == " / t0"
-    assert s.asked == 5
+    assert s.asked == 6
 }
 
 test "a gap between children keeps the parent working in every round" {
@@ -634,7 +644,7 @@ test "a parent without facts ends" {
     for m in present { who.push("${m.thread} ${m.lead}${if m.working { "" } else { " rests" }}") }
     who.sort()
     assert std.text.join(who, ", ") == "t1 t1, t2 t1"
-    assert s.asked == 7
+    assert s.asked == 8
 }
 
 test "a thread with subagents leads its own island, and the others lead none" {
@@ -1039,13 +1049,13 @@ test "after a reload recent idle executors are found and reading stops at the fi
     assert operation_count(first.operations, "threads.list") == 1
 }
 
-test "a quiet round with a resting executor asks five questions" {
+test "a quiet round with a resting executor asks six questions" {
     let (s, next) = resting_executor()?
     for _ in 0..3 {
         let who = play(mut s, mut next)?
         assert who == "t0 / t1"
-        assert s.asked == 5
-        assert std.text.join(s.operations, ",") == "runs.list,threads.counts,threads.facts,threads.many,agents.read"
+        assert s.asked == 6
+        assert std.text.join(s.operations, ",") == "runs.list,threads.counts,threads.facts,threads.many,meat-factory.board,agents.read"
     }
 }
 
@@ -1308,4 +1318,59 @@ test "a pinned lead waiting on a timer and its parent stay working" {
     s.idle = []
     let next = first_question()
     assert play(mut s, mut next)? == "t0 t1 / "
+}
+
+test "the Board stage asks between Projects and Mail and reads its answer in state order" {
+    let (s, next) = resting_executor()?
+    s.board_reply = "{\"columns\":[{\"category\":\"todo\",\"cards\":3},{\"category\":\"doing\",\"cards\":2},{\"category\":\"backlog\",\"cards\":1},{\"category\":\"someday\",\"cards\":9},{\"category\":\"done\",\"cards\":50}],\"visits\":[{\"thread\":\"x\",\"change\":7,\"at\":1798300000000}]}"
+    let (present, board) = round_end(mut s, mut next)?
+    assert present.len() == 2
+    assert operation_count(s.operations, "meat-factory.board") == 1
+    assert std.text.join(s.operations, ",") == "runs.list,threads.counts,threads.facts,threads.many,meat-factory.board,agents.read"
+    assert board.is_some()
+    let b = board ?? no_board()
+    assert b.shown == 4
+    assert b.columns[0].state == .Backlog && b.columns[0].cards == 1
+    assert b.columns[1].state == .Todo && b.columns[1].cards == 3
+    assert b.columns[2].state == .Doing && b.columns[2].cards == 2
+    assert b.columns[3].state == .Done && b.columns[3].cards == 13
+}
+
+test "a failed or unreadable Board answer goes on to Mail and keeps the people" {
+    for bad in ["", "not json", "{}"] {
+        let s = server()
+        s.runs = ["t0"]
+        s.board_reply = bad.clone()
+        let next = first_question()
+        let (present, board) = round_end(mut s, mut next)?
+        assert present.len() == 1 && present[0].thread == "t0"
+        assert board.is_none()
+        assert operation_count(s.operations, "meat-factory.board") == 1
+        assert operation_count(s.operations, "agents.read") == 1
+        assert next.wait == ROUND_WAIT
+    }
+}
+
+test "a Board answer with no columns is known and empty, not unknown" {
+    let s = server()
+    let next = first_question()
+    let (present, board) = round_end(mut s, mut next)?
+    assert present.len() == 1
+    assert board.is_some()
+    let b = board ?? no_board()
+    assert b.shown == 0
+}
+
+test "a Board reply cuts cards at COLUMN_ROOM + 1 and keeps 12 whole" {
+    let reply = "{\"columns\":[{\"category\":\"backlog\",\"cards\":12},{\"category\":\"todo\",\"cards\":13},{\"category\":\"done\",\"cards\":250}],\"visits\":[]}"
+    let board = read_board_reply(reply) ?? no_board()
+    assert board.shown == 3
+    assert board.columns[0].state == .Backlog && board.columns[0].cards == 12
+    assert board.columns[1].state == .Todo && board.columns[1].cards == 13
+    assert board.columns[2].state == .Done && board.columns[2].cards == 13
+    let note = note_of(board)
+    let again = board_of(note)
+    assert again.shown == 3
+    assert again.columns[0].state == .Backlog && again.columns[0].cards == 12
+    assert again.columns[2].state == .Done && again.columns[2].cards == 13
 }

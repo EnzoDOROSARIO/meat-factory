@@ -1,0 +1,88 @@
+/// Reads the reply of `meat-factory.board` into what the whiteboard draws, and keeps it across the questions of a round.
+namespace meat_factory
+
+@derive(std.Json)
+pub struct BoardNote {
+    cards: Vec<u32>
+    present: Vec<bool>
+}
+
+/// The whiteboard answer in `reply`, or none when it is not readable.
+pub fn read_board_reply(reply: [u8]) -> Option<Board> {
+    parse_board_reply(reply) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn parse_board_reply(reply: [u8]) -> Option<Board> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(reply)
+    let columns = root.field("columns")?
+    let cards = [0u64; 5]
+    let present = [false; 5]
+    loop {
+        let .Some(column) = columns.next_elem()? else { break }
+        let category = column.str_or("category", "")?
+        let count = column.u64_or("cards", 0)?
+        let .Some(slot) = state_slot(category) else { continue }
+        let cap = (COLUMN_ROOM + 1).to_u64()
+        let capped = std.num.min(count, cap)
+        cards[slot] = std.num.min(cards[slot] + capped, cap)
+        present[slot] = true
+    }
+    let out: [BoardColumn; 5] = [BoardColumn { state: .Backlog, cards: 0 }; 5]
+    let shown: u32 = 0
+    for slot in 0..5 {
+        if present[slot] {
+            out[shown.to_u64()] = BoardColumn { state: state_of_slot(slot), cards: cards[slot].to_u32() }
+            shown += 1
+        }
+    }
+    .Some(Board { columns: out, shown: shown })
+}
+
+pub fn note_of(board: Board) -> BoardNote {
+    let cards = Vec.filled<u32>(5, 0)
+    let present = Vec.filled<bool>(5, false)
+    for i in 0..board.shown.to_u64() {
+        let column = board.columns[i]
+        let slot = slot_of_state(column.state)
+        cards[slot] = column.cards
+        present[slot] = true
+    }
+    BoardNote { cards: cards, present: present }
+}
+
+pub fn board_of(note: BoardNote) -> Board {
+    let out: [BoardColumn; 5] = [BoardColumn { state: .Backlog, cards: 0 }; 5]
+    let shown: u32 = 0
+    for slot in 0..5 {
+        if slot < note.present.len() && note.present[slot] && slot < note.cards.len() {
+            out[shown.to_u64()] = BoardColumn { state: state_of_slot(slot), cards: note.cards[slot] }
+            shown += 1
+        }
+    }
+    Board { columns: out, shown: shown }
+}
+
+priv fn state_slot(name: str) -> Option<u64> {
+    if name == "backlog" { return .Some(0) }
+    if name == "todo" { return .Some(1) }
+    if name == "doing" { return .Some(2) }
+    if name == "review" { return .Some(3) }
+    if name == "done" { return .Some(4) }
+    .None
+}
+
+priv fn state_of_slot(slot: u64) -> CardState {
+    if slot == 0 { return .Backlog }
+    if slot == 1 { return .Todo }
+    if slot == 2 { return .Doing }
+    if slot == 3 { return .Review }
+    .Done
+}
+
+priv fn slot_of_state(state: CardState) -> u64 {
+    if state == .Backlog { return 0 }
+    if state == .Todo { return 1 }
+    if state == .Doing { return 2 }
+    if state == .Review { return 3 }
+    4
+}

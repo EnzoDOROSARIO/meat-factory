@@ -1,0 +1,28 @@
+/// NOTREcode's Board as the whiteboard shows it: how many cards are in each state, and nothing else about them.
+namespace meat_factory
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum CardState {
+    Backlog
+    Todo
+    Doing
+    Review
+    Done
+}
+
+@repr(C) @derive(Copy, Eq)
+pub struct BoardColumn { state: CardState, cards: u32 }
+
+/// The first `shown` of `columns`, in the order of `CardState`; none means that there is no whiteboard.
+@repr(C)
+@derive(Copy, Eq)
+pub struct Board { columns: [BoardColumn; 5], shown: u32 }
+
+/// All that a column of the whiteboard has room for. One card more than that stands for any larger number.
+pub const COLUMN_ROOM: u32 = 12
+
+pub fn no_board() -> Board {
+    Board { columns: [BoardColumn { state: .Backlog, cards: 0 }; 5], shown: 0 }
+}
+
+test "no board has no columns" { assert no_board().shown == 0 }
