@@ -1,7 +1,7 @@
 /**
  * Builds `plugin/ui/office.js`, the one file NOTREcode loads into its page: `src/` compiled to WebAssembly,
  * the characters' textures and the furniture, carried in base64 because the page may only load a plugin's `.js`,
- * followed by `web/loader.js`.
+ * followed by `web/loader.js`, and copies the settings page module `web/settings.js` to `plugin/ui/settings.js`.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -40,3 +40,4 @@ writeFileSync(
     readFileSync(join(root, 'web/loader.js'), 'utf8'),
   ].join('\n'),
 )
+writeFileSync(join(root, 'plugin/ui/settings.js'), readFileSync(join(root, 'web/settings.js'), 'utf8'))

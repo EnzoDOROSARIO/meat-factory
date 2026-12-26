@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -38,8 +38,10 @@ test('every UI entry the plugin declares passes NOTREcode schema', { skip }, asy
   symlinkSync(join(notrecode, 'packages/kernel'), join(temp, 'node_modules/@notrecode/kernel'))
   symlinkSync(join(notrecode, 'packages/runtime-contracts'), join(temp, 'node_modules/@notrecode/runtime-contracts'))
   symlinkSync(join(notrecode, 'node_modules/effect'), join(temp, 'node_modules/effect'))
+  for (const file of readdirSync(join(root, 'plugin'))) {
+    if (file.endsWith('.ts')) cpSync(join(root, 'plugin', file), join(temp, file))
+  }
   const pluginFile = join(temp, 'meat-factory.plugin.ts')
-  cpSync(join(root, 'plugin/meat-factory.plugin.ts'), pluginFile)
   const plugin = (await import(pathToFileURL(pluginFile).href)).default
   const effect = await import(pathToFileURL(join(notrecode, 'node_modules/effect/dist/index.js')).href)
   const { UiContribution } = await import(
@@ -54,6 +56,15 @@ test('every UI entry the plugin declares passes NOTREcode schema', { skip }, asy
     entries.push(...sent)
   }
   assert.ok(entries.length > 0)
+  assert.deepStrictEqual(
+    entries.map(entry => entry._tag).sort(),
+    ['PanelKind', 'SettingsSection'],
+  )
+  const settings = entries.find(entry => entry._tag === 'SettingsSection')
+  assert.deepStrictEqual(
+    [settings.title, settings.group, settings.source],
+    ['Meat factory', 'plugins', { _tag: 'Module', path: 'ui/settings.js' }],
+  )
   for (const entry of entries) {
     effect.Schema.decodeUnknownSync(UiContribution)(entry)
   }

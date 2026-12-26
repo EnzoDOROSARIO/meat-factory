@@ -5,7 +5,14 @@
   "version": "0.1.0",
   "entry": "plugin/meat-factory.plugin.ts",
   "capabilities": {
-    "operations": ["ui.contributions", "ui.module"],
+    "operations": [
+      "meat-factory.board",
+      "meat-factory.options",
+      "meat-factory.setOptions",
+      "tools.exposed",
+      "ui.contributions",
+      "ui.module"
+    ],
     "permissions": []
   }
 }
