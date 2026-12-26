@@ -1,8 +1,8 @@
 /// The office's side of the page: the WebGL calls that draw it, and the functions the page calls.
 ///
 /// `web/loader.js` provides the two services below and calls the exports: `office_open` once, `office_frame` for every
-/// frame, and `office_answer` for every reply to a question. It owns the memory of the `[Person]`: `office_places` people,
-/// `office_bytes` of zeros at first.
+/// frame, and `office_answer` for every reply to a question. It owns the memory of the `Office`, `office_bytes` of zeros at
+/// first.
 namespace meat_factory
 
 /// WebGL 1's own functions, with a number for each WebGL object.
@@ -15,7 +15,9 @@ extern service WebGl {
     /// Links the program and throws in the page when that fails.
     fn link_program(program: u32) = "gl_link_program";
     fn use_program(program: u32) = "gl_use_program";
-    fn attribute(program: u32, name: [u8]) -> u32 = "gl_get_attrib_location";
+    fn name_attribute(program: u32, location: u32, name: [u8]) = "gl_bind_attrib_location";
+    fn uniform(program: u32, name: [u8]) -> u32 = "gl_get_uniform_location";
+    fn uniform_matrix(uniform: u32, columns: [f32]) = "gl_uniform_matrix4fv";
     fn enable_attribute(location: u32) = "gl_enable_vertex_attrib_array";
     fn attribute_floats(location: u32, count: u32, stride: u32, offset: u32) = "gl_vertex_attrib_floats";
     fn create_buffer() -> u32 = "gl_create_buffer";
@@ -37,6 +39,9 @@ extern service WebGl {
 }
 
 extern service Page {
+    /// The size of `assets/furniture-kit/<name>.glb`, and its bytes.
+    fn model_size(name: [u8]) -> u32 = "page_model_size";
+    fn read_model(name: [u8], mut into: [u8]) = "page_read_model";
     /// Runs `operation` on the server after `wait` milliseconds, then calls `office_answer` with `notes` and the reply.
     fn ask(operation: [u8], input: [u8], wait: u32, notes: [u8]) = "page_ask";
 }
@@ -45,6 +50,7 @@ priv const FRAGMENT_SHADER: u32 = 0x8B30
 priv const VERTEX_SHADER: u32 = 0x8B31
 priv const ARRAY_BUFFER: u32 = 0x8892
 priv const STREAM_DRAW: u32 = 0x88E0
+priv const STATIC_DRAW: u32 = 0x88E4
 priv const TEXTURE_2D: u32 = 0x0DE1
 priv const TEXTURE_MIN_FILTER: u32 = 0x2801
 priv const LINEAR_MIPMAP_LINEAR: u32 = 0x2703
@@ -56,18 +62,17 @@ priv const TRIANGLES: u32 = 4
 /// 4096 pixels, a size every GPU takes. `web/loader.js` shrinks the characters to it.
 priv const CELL_PIXELS: u32 = 512
 
-/// The most people the office holds; whoever comes after them waits outside.
-priv const MOST_PEOPLE: u64 = 256
 /// A tab that was hidden resumes where it was instead of jumping ahead.
 priv const LONGEST_STEP: f32 = 0.1
 
 priv const VERTEX_SOURCE: str = """
-attribute vec4 position;
+uniform mat4 camera;
+attribute vec3 position;
 attribute vec3 color;
 attribute vec2 place;
 varying vec3 shade;
 varying vec2 texel;
-void main() { gl_Position = position; shade = color; texel = place; }
+void main() { gl_Position = camera * vec4(position, 1.0); shade = color; texel = place; }
 """
 
 priv const FRAGMENT_SOURCE: str = """
@@ -101,63 +106,136 @@ priv fn upload_characters() needs { WebGl } {
     WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR_MIPMAP_LINEAR)
 }
 
-priv fn bind_floats(program: u32, name: str, count: u32, offset: u32) needs { WebGl } {
-    let location = WebGl.attribute(program, name)
-    WebGl.enable_attribute(location)
-    WebGl.attribute_floats(location, count, std.mem.size_of<Vertex>().to_u32(), offset)
+/// The attributes of a `Vertex`, in order: their name and how many floats they have.
+priv const ATTRIBUTES: [(str, u32); 3] = [("position", 3), ("color", 3), ("place", 2)]
+
+/// Makes WebGL read its vertices from `buffer`.
+priv fn bind_vertices(buffer: u32) needs { WebGl } {
+    WebGl.bind_buffer(ARRAY_BUFFER, buffer)
+    let offset: u32 = 0
+    for i in 0..3 {
+        let (_, count) = ATTRIBUTES[i]
+        WebGl.attribute_floats(i.to_u32(), count, std.mem.size_of<Vertex>().to_u32(), offset)
+        offset += count * 4
+    }
+}
+
+priv fn upload(vertices: [Vertex], usage: u32) needs { WebGl } {
+    WebGl.buffer_data(ARRAY_BUFFER, vertices, std.mem.size_of<Vertex>().to_u32(), usage)
+}
+
+priv fn load(name: str) -> Model needs { Page } {
+    let bytes = Vec.filled<u8>(Page.model_size(name).to_u64(), 0)
+    Page.read_model(name, mut bytes)
+    read_model(bytes) catch { std.json.Bad { .. } => Model { corners: [] } }
+}
+
+priv fn load_kit() -> Kit needs { Page } {
+    Kit {
+        desk: load("desk"),
+        chair: load("chairDesk"),
+        screen: load("computerScreen"),
+        keyboard: load("computerKeyboard"),
+        mouse: load("computerMouse"),
+        wall: load("wall"),
+        window: load("wallWindow"),
+        doorway: load("wallDoorway"),
+        open_bookcase: load("bookcaseOpen"),
+        closed_bookcase: load("bookcaseClosedDoors"),
+        books: load("books"),
+        plant: load("pottedPlant"),
+        cabinet: load("kitchenCabinet"),
+        coffee_machine: load("kitchenCoffeeMachine"),
+        coat_rack: load("coatRackStanding"),
+    }
+}
+
+/// Furnishes the office for `floor`; it stays in the GPU's memory until the office grows or shrinks.
+priv fn move_to(mut office: Office, floor: Floor) needs { WebGl, Page } {
+    let vertices = furnish(load_kit(), floor)
+    bind_vertices(office.furniture)
+    upload(vertices, STATIC_DRAW)
+    office.furniture_vertices = vertices.len().to_u32()
+    office.across = floor.across
+    office.deep = floor.deep
 }
 
 priv fn send(question: Question) needs { Page } {
     Page.ask(question.operation, question.input, question.wait, std.json.encode(question.notes))
 }
 
-/// How many people the page sets memory aside for.
-@export("office_places")
-pub fn office_places() -> u32 { MOST_PEOPLE.to_u32() }
+/// What stays between two calls, in the page's memory.
+@repr(C)
+pub struct Office {
+    /// As many as there are desks at most; whoever comes after them waits outside.
+    people: [Person; 256]
+    /// The `Floor` it is furnished for.
+    across: u64
+    deep: u64
+    /// WebGL's numbers for the camera and for the two buffers of vertices.
+    camera: u32
+    furniture: u32
+    crowd: u32
+    furniture_vertices: u32
+}
 
-/// How much memory that is.
+/// The size of the `Office`.
 @export("office_bytes")
-pub fn office_bytes() -> u32 { (MOST_PEOPLE * std.mem.size_of<Person>()).to_u32() }
+pub fn office_bytes() -> u32 { std.mem.size_of<Office>().to_u32() }
 
-/// Prepares WebGL and asks the first question.
+/// Prepares WebGL, furnishes the office and asks the first question.
 @export("office_open")
-pub fn office_open() needs { WebGl, Page } {
+pub fn office_open(mut office: Office) needs { WebGl, Page } {
     let program = WebGl.create_program()
     add_shader(program, VERTEX_SHADER, VERTEX_SOURCE)
     add_shader(program, FRAGMENT_SHADER, FRAGMENT_SOURCE)
+    for i in 0..3 {
+        let (name, _) = ATTRIBUTES[i]
+        WebGl.name_attribute(program, i.to_u32(), name)
+        WebGl.enable_attribute(i.to_u32())
+    }
     WebGl.link_program(program)
     WebGl.use_program(program)
     WebGl.enable(DEPTH_TEST)
     upload_characters()
-    WebGl.bind_buffer(ARRAY_BUFFER, WebGl.create_buffer())
-    bind_floats(program, "position", 4, 0)
-    bind_floats(program, "color", 3, 16)
-    bind_floats(program, "place", 2, 28)
+    office.camera = WebGl.uniform(program, "camera")
+    office.furniture = WebGl.create_buffer()
+    office.crowd = WebGl.create_buffer()
+    move_to(mut office, SMALLEST_FLOOR)
     send(first_question())
 }
 
-/// Moves everyone on by `seconds` and draws them on a canvas of `width` by `height` pixels.
+/// Lets everyone work for `seconds` and draws the office on a canvas of `width` by `height` pixels.
 @export("office_frame")
-pub fn office_frame(mut people: [Person], seconds: f32, width: u32, height: u32) needs { WebGl } {
-    step(mut people, std.f32.clamp(seconds, 0.0, LONGEST_STEP))
+pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) needs { WebGl } {
+    step(mut office.people, std.f32.clamp(seconds, 0.0, LONGEST_STEP))
     if width == 0 || height == 0 { return }
-    let vertices = draw(people, width.to_f32() / height.to_f32())
+    let floor = Floor { across: office.across, deep: office.deep }
     WebGl.viewport(0, 0, width, height)
     WebGl.clear(COLOR_AND_DEPTH)
-    WebGl.buffer_data(ARRAY_BUFFER, vertices, std.mem.size_of<Vertex>().to_u32(), STREAM_DRAW)
+    WebGl.uniform_matrix(office.camera, camera(room(floor), width.to_f32() / height.to_f32()))
+    bind_vertices(office.furniture)
+    WebGl.draw_arrays(TRIANGLES, 0, office.furniture_vertices)
+    let vertices = draw(office.people, floor)
+    bind_vertices(office.crowd)
+    upload(vertices, STREAM_DRAW)
     WebGl.draw_arrays(TRIANGLES, 0, vertices.len().to_u32())
 }
 
 /// Takes the server's `reply` to the question that came with `notes`, empty when there was none, and asks the next one.
 /// `seed` makes the people who come in look different every time.
 @export("office_answer")
-pub fn office_answer(mut people: [Person], notes: [u8], reply: [u8], seed: u32) needs { Page } {
+pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32) needs { WebGl, Page } {
     // Not JSON means that nothing is remembered yet, or that the server did not answer.
     let remembered = std.json.decode_bytes<Notes>(notes) catch { std.json.Bad { .. } => first_question().notes }
     let answered = try answer(remembered.clone(), reply)
     match answered {
         .Ok(a) => {
-            if a.present is .Some(present) { admit(mut people, present, seed) }
+            if a.present is .Some(present) {
+                admit(mut office.people, present, seed)
+                let floor = floor_of(office.people)
+                if floor.across != office.across || floor.deep != office.deep { move_to(mut office, floor) }
+            }
             send(a.next)
         }
         .Err(_) => send(unanswered(move remembered)),

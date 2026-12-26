@@ -1,10 +1,13 @@
 // What only JavaScript can do for the office, which is written in Blood (`src/`): start its WebAssembly, pass its WebGL
 // calls and questions on, and give NOTREcode the view. `scripts/build.ts` puts this after `officeWasm`, the compiled
-// `src/`, and `characterTextures`, the PNGs in `assets/blocky-characters`, all in base64.
+// `src/`, `characterTextures`, the PNGs in `assets/blocky-characters`, and `furnitureModels`, the `.glb` files in
+// `assets/furniture-kit` by name, all in base64.
 
 const bytesOf = base64 => Uint8Array.from(atob(base64), char => char.charCodeAt(0))
 
 const office = await WebAssembly.compile(bytesOf(officeWasm))
+
+const furniture = new Map(Object.entries(furnitureModels).map(([name, glb]) => [name, bytesOf(glb)]))
 
 /** `CELL_PIXELS` in `src/page.blood`. */
 const cellPixels = 512
@@ -23,6 +26,11 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
   const text = (pointer, length) => new TextDecoder().decode(bytes(pointer, length))
   const objects = []
   const keep = object => objects.push(object) - 1
+  const model = name => {
+    const glb = furniture.get(name)
+    if (glb === undefined) throw new Error(`meat-factory: no ${name}.glb in assets/furniture-kit`)
+    return glb
+  }
 
   return {
     gl_create_program: () => keep(gl.createProgram()),
@@ -37,7 +45,12 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
       }
     },
     gl_use_program: program => gl.useProgram(objects[program]),
-    gl_get_attrib_location: (program, pointer, length) => gl.getAttribLocation(objects[program], text(pointer, length)),
+    gl_bind_attrib_location: (program, location, pointer, length) =>
+      gl.bindAttribLocation(objects[program], location, text(pointer, length)),
+    gl_get_uniform_location: (program, pointer, length) =>
+      keep(gl.getUniformLocation(objects[program], text(pointer, length))),
+    gl_uniform_matrix4fv: (uniform, pointer, count) =>
+      gl.uniformMatrix4fv(objects[uniform], false, new Float32Array(bytes(pointer, count * 4).slice().buffer)),
     gl_enable_vertex_attrib_array: location => gl.enableVertexAttribArray(location),
     gl_vertex_attrib_floats: (location, count, stride, offset) =>
       gl.vertexAttribPointer(location, count, gl.FLOAT, false, stride, offset),
@@ -59,6 +72,8 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
     gl_viewport: (x, y, width, height) => gl.viewport(x, y, width, height),
     gl_clear: buffers => gl.clear(buffers),
     gl_draw_arrays: (mode, first, count) => gl.drawArrays(mode, first, count),
+    page_model_size: (pointer, length) => model(text(pointer, length)).length,
+    page_read_model: (pointer, length, into, size) => bytes(into, size).set(model(text(pointer, length))),
     page_ask: (operation, operationLength, input, inputLength, wait, notes, notesLength) =>
       onQuestion({
         operation: text(operation, operationLength),
@@ -82,10 +97,9 @@ const openOffice = async gl => {
     if (pointer === 0) throw new Error(`meat-factory: could not allocate ${length} bytes`)
     return pointer
   }
-  const places = exports.office_places()
-  const people = alloc(exports.office_bytes())
-  bytes(people, exports.office_bytes()).fill(0)
-  exports.office_open()
+  const state = alloc(exports.office_bytes())
+  bytes(state, exports.office_bytes()).fill(0)
+  exports.office_open(state)
 
   let before = performance.now()
   let frame = 0
@@ -94,7 +108,7 @@ const openOffice = async gl => {
     const width = Math.round(canvas.clientWidth * devicePixelRatio)
     const height = Math.round(canvas.clientHeight * devicePixelRatio)
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
-    exports.office_frame(people, places, (now - before) / 1000, width, height)
+    exports.office_frame(state, (now - before) / 1000, width, height)
     before = now
   }
   frame = requestAnimationFrame(draw)
@@ -109,7 +123,7 @@ const openOffice = async gl => {
         return { pointer, length: content.length }
       })
       const seed = Math.floor(Math.random() * 2 ** 32)
-      exports.office_answer(people, places, ...given.flatMap(({ pointer, length }) => [pointer, length]), seed)
+      exports.office_answer(state, ...given.flatMap(({ pointer, length }) => [pointer, length]), seed)
       for (const { pointer, length } of given) exports.blood_free(pointer, length + 1)
     },
     close: () => cancelAnimationFrame(frame),
@@ -152,7 +166,7 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
       webGl
         ? h.canvas
             .attr('role', 'img')
-            .attr('aria-label', 'An office where every working or pinned agent is a person walking around')
+            .attr('aria-label', 'An office where every working or pinned agent is a person at work at their own desk')
             .style({ display: 'block', width: '100%', height: '100%' })
             .onMount(Office({}))
         : h.p

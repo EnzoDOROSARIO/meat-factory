@@ -1,69 +1,30 @@
-/// The office: the people in it, where they walk, and the triangles that draw it. `src/presence.blood` says who comes in
-/// and `src/page.blood` shows it all.
+/// The people in the office: who they are, and how they look at work. `src/presence.blood` says who comes in,
+/// `src/furniture.blood` where they sit, and `src/page.blood` shows it all.
 namespace meat_factory
 
-/// A place for one agent in the office.
+/// Someone at a desk: the first of the office's places is the first desk, and so on.
 @repr(C) @derive(Copy)
 pub struct Person {
     /// `thread_key` of the agent's thread, or `NOBODY`.
     thread: u64
-    x: f32
-    z: f32
-    /// Where they are walking to.
-    goal_x: f32
-    goal_z: f32
-    /// Which way they face, in radians: 0 looks along +z.
-    heading: f32
-    /// Position in the walk cycle, in radians.
-    stride: f32
     /// Which of the `CHARACTERS` they look like.
     character: u32
-    /// State of their random number generator.
-    seed: u32
+    /// Where they are in their work, in radians: a full turn, then it starts over.
+    beat: f32
 }
-
-/// One corner of a triangle, ready for the GPU: clip-space position, colour, and the place in the texture whose colour
-/// multiplies it. `office_open` tells WebGL where each of them is.
-@repr(C) @derive(Copy)
-pub struct Vertex {
-    x: f32
-    y: f32
-    z: f32
-    w: f32
-    r: f32
-    g: f32
-    b: f32
-    u: f32
-    v: f32
-}
-
-@derive(Copy)
-pub struct Vec3 { x: f32, y: f32, z: f32 }
 
 /// A box standing in someone's own space: `at` is its centre, `size` its full extent. It swings about the height
 /// `hinge`. `net` says where its faces are in the texture's cell.
 @derive(Copy)
 priv struct Box { at: Vec3, size: Vec3, hinge: f32, color: Vec3, net: Net }
 
-/// A place in a character's texture, in texels from its top left corner.
-@derive(Copy)
-priv struct Texel { x: f32, y: f32 }
-
 /// A box unfolded in a character's texture. `sides` is the corner of the strip left, front, right, back; `top` and
 /// `bottom` are the corners of those two faces. The sizes are the box's, in texels.
 @derive(Copy)
 priv struct Net { sides: Texel, top: Texel, bottom: Texel, width: f32, height: f32, depth: f32 }
 
-/// Half the room's width and depth, and the height of its walls, in metres.
-priv const HALF_WIDTH: f32 = 6.0
-priv const HALF_DEPTH: f32 = 4.5
-priv const WALL_HEIGHT: f32 = 2.6
-/// People keep this far from the walls.
-priv const MARGIN: f32 = 0.6
-/// Metres per second.
-priv const SPEED: f32 = 1.1
-/// Radians per second.
-priv const TURN_SPEED: f32 = 6.0
+/// Radians of `beat` per second.
+priv const PACE: f32 = 0.4
 
 /// How many characters there are to look like. The texture is a grid of cells, `CELLS_ACROSS` by `CELLS_DOWN`,
 /// with character `n` in cell `n` and plain white in the last one.
@@ -76,8 +37,6 @@ priv const CELL_SIZE: f32 = 1024.0
 
 priv const VERTICES_PER_BOX: u64 = 36
 priv const BOXES_PER_PERSON: u64 = 6
-/// The floor and the two far walls.
-priv const BOXES_PER_ROOM: u64 = 3
 
 /// The `thread` of a free place.
 priv const NOBODY: u64 = 0
@@ -95,107 +54,16 @@ priv fn next_random(seed: u32) -> u32 {
     seed * 1664525 + 1013904223
 }
 
-/// A number in `-1..1` from the generator's high bits, the good ones.
-priv fn spread(seed: u32) -> f32 {
-    (seed >> 8).to_f32() / 8388608.0 - 1.0
-}
-
-priv fn pick_goal(mut p: Person) {
-    p.seed = next_random(p.seed)
-    p.goal_x = spread(p.seed) * (HALF_WIDTH - MARGIN)
-    p.seed = next_random(p.seed)
-    p.goal_z = spread(p.seed) * (HALF_DEPTH - MARGIN)
-}
-
-/// The agent of thread `thread`, somewhere in the room.
+/// The agent of thread `thread`.
 pub fn enter(thread: u64, seed: u32) -> Person {
-    let p = Person { thread: thread, x: 0.0, z: 0.0, goal_x: 0.0, goal_z: 0.0, heading: 0.0, stride: 0.0, character: 0, seed: seed }
-    pick_goal(mut p)
-    p.x = p.goal_x
-    p.z = p.goal_z
-    pick_goal(mut p)
-    p.heading = std.f32.atan2(p.goal_x - p.x, p.goal_z - p.z)
-    p.seed = next_random(p.seed)
-    p.character = (p.seed >> 8) % CHARACTERS
-    p
-}
-
-/// Walks one person for `dt` seconds: turn towards the goal, step forward, pick a new goal on arrival.
-pub fn walk(mut p: Person, dt: f32) {
-    let dx = p.goal_x - p.x
-    let dz = p.goal_z - p.z
-    let left = std.f32.hypot(dx, dz)
-    let reach = SPEED * dt
-    if left <= reach {
-        p.x = p.goal_x
-        p.z = p.goal_z
-        pick_goal(mut p)
-    } else {
-        p.x += dx / left * reach
-        p.z += dz / left * reach
-        let turn = std.f32.rem_euclid(std.f32.atan2(dx, dz) - p.heading + std.f32.PI, std.f32.TAU) - std.f32.PI
-        let most = TURN_SPEED * dt
-        p.heading += std.f32.clamp(turn, -most, most)
+    // The generator's high bits are the good ones.
+    let look = next_random(seed)
+    let beat = next_random(look)
+    Person {
+        thread: thread,
+        character: (look >> 8) % CHARACTERS,
+        beat: (beat >> 8).to_f32() / 16777216.0 * std.f32.TAU,
     }
-    p.stride = std.f32.rem_euclid(p.stride + dt * 7.0, std.f32.TAU)
-}
-
-priv fn add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
-
-priv fn sub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
-
-priv fn dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
-
-priv fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
-}
-
-priv fn unit(a: Vec3) -> Vec3 {
-    let n = std.f32.sqrt(dot(a, a))
-    Vec3 { x: a.x / n, y: a.y / n, z: a.z / n }
-}
-
-/// A fixed camera in the near corner, looking down at the middle of the room.
-@derive(Copy)
-priv struct Camera { eye: Vec3, right: Vec3, up: Vec3, ahead: Vec3, zoom_x: f32, zoom_y: f32 }
-
-priv const NEAR: f32 = 1.0
-priv const FAR: f32 = 60.0
-/// The width over height at which the room exactly fills the view; narrower views zoom out to keep it whole.
-priv const ROOM_ASPECT: f32 = 1.6
-
-priv fn camera(aspect: f32) -> Camera {
-    let eye = Vec3 { x: 11.0, y: 11.0, z: 14.0 }
-    let ahead = unit(sub(Vec3 { x: 0.0, y: 0.4, z: 0.0 }, eye))
-    let right = unit(cross(ahead, Vec3 { x: 0.0, y: 1.0, z: 0.0 }))
-    let zoom = 2.9 * std.f32.min(1.0, aspect / ROOM_ASPECT)
-    Camera { eye: eye, right: right, up: cross(right, ahead), ahead: ahead, zoom_x: zoom / aspect, zoom_y: zoom }
-}
-
-priv fn project(c: Camera, p: Vec3, color: Vec3, texture: Texel) -> Vertex {
-    let v = sub(p, c.eye)
-    let depth = dot(v, c.ahead)
-    Vertex {
-        x: dot(v, c.right) * c.zoom_x,
-        y: dot(v, c.up) * c.zoom_y,
-        z: (depth * (FAR + NEAR) - 2.0 * FAR * NEAR) / (FAR - NEAR),
-        w: depth,
-        r: color.x,
-        g: color.y,
-        b: color.z,
-        u: texture.x,
-        v: texture.y,
-    }
-}
-
-/// Where a person's boxes go: their place on the floor and the sine and cosine of their heading.
-@derive(Copy)
-priv struct Stance { x: f32, z: f32, sin: f32, cos: f32 }
-
-priv const STILL: Stance = Stance { x: 0.0, z: 0.0, sin: 0.0, cos: 1.0 }
-
-priv fn turn(s: Stance, v: Vec3) -> Vec3 {
-    Vec3 { x: v.x * s.cos + v.z * s.sin, y: v.y, z: v.z * s.cos - v.x * s.sin }
 }
 
 /// The two triangles of a face, as signs along its two edges.
@@ -240,33 +108,24 @@ priv fn texture_at(net: Net, cell: u32, axis: u64, sign: f32, corner: Vec3) -> T
     }
 }
 
-/// Writes one box at `out[n..]` and returns the next free index. `cell` is the texture cell its net is in; `swing`
-/// tilts it about its hinge, in radians.
-priv fn put_box(mut out: [Vertex], n: u64, c: Camera, s: Stance, b: Box, cell: u32, swing: f32) -> u64 {
-    let light = unit(Vec3 { x: 0.5, y: 1.0, z: 0.8 })
-    let half = Vec3 { x: b.size.x * 0.5, y: b.size.y * 0.5, z: b.size.z * 0.5 }
-    let hinge = Vec3 { x: b.at.x, y: b.hinge, z: b.at.z }
+/// Adds one box. `cell` is the texture cell its net is in; `swing` tilts it about its hinge, in radians.
+priv fn put_box(mut out: Vec<Vertex>, s: Stance, b: Box, cell: u32, swing: f32) {
+    let half = scale(b.size, 0.5)
+    let hinge = vec3(b.at.x, b.hinge, b.at.z)
     let (sin, cos) = std.f32.sin_cos(swing)
-    let i = n
     for axis in 0..3 {
         let u = (axis + 1) % 3
         let v = (axis + 2) % 3
         for side in 0..2 {
             let sign: f32 = if side == 0 { -1.0 } else { 1.0 }
-            let normal = turn(s, swing_by(along(axis, sign), sin, cos))
-            let shade = 0.55 + 0.45 * std.f32.max(0.0, dot(normal, light))
-            let color = Vec3 { x: b.color.x * shade, y: b.color.y * shade, z: b.color.z * shade }
+            let color = shade(b.color, turn(s, swing_by(along(axis, sign), sin, cos)))
             for k in 0..6 {
                 let corner = add(along(axis, sign), add(along(u, CORNER_U[k]), along(v, CORNER_V[k])))
-                let local = Vec3 { x: corner.x * half.x, y: corner.y * half.y + b.at.y - b.hinge, z: corner.z * half.z }
-                let at = turn(s, add(hinge, swing_by(local, sin, cos)))
-                let texture = texture_at(b.net, cell, axis, sign, corner)
-                out[i] = project(c, Vec3 { x: at.x + s.x, y: at.y, z: at.z + s.z }, color, texture)
-                i += 1
+                let local = vec3(corner.x * half.x, corner.y * half.y + b.at.y - b.hinge, corner.z * half.z)
+                out.push(vertex(s, add(hinge, swing_by(local, sin, cos)), color, texture_at(b.net, cell, axis, sign, corner)))
             }
         }
     }
-    i
 }
 
 /// The middle of a cell, for boxes of one colour.
@@ -279,25 +138,12 @@ priv const PLAIN: Net = Net {
     depth: 0.0,
 }
 
-priv fn put_slab(mut out: [Vertex], n: u64, c: Camera, at: Vec3, size: Vec3, color: Vec3) -> u64 {
-    put_box(mut out, n, c, STILL, Box { at: at, size: size, hinge: at.y, color: color, net: PLAIN }, WHITE_CELL, 0.0)
-}
+/// The white place in the texture, for what has no texture of its own.
+priv fn white() -> Texel { texture_at(PLAIN, WHITE_CELL, 0, 1.0, vec3(0.0, 0.0, 0.0)) }
 
-priv fn put_room(mut out: [Vertex], c: Camera) -> u64 {
-    let floor = Vec3 { x: 0.72, y: 0.70, z: 0.66 }
-    let wall = Vec3 { x: 0.88, y: 0.87, z: 0.84 }
-    let width = HALF_WIDTH * 2.0
-    let depth = HALF_DEPTH * 2.0
-    let middle = WALL_HEIGHT * 0.5
-    let n = put_slab(mut out, 0, c, Vec3 { x: 0.0, y: -0.1, z: 0.0 }, Vec3 { x: width, y: 0.2, z: depth }, floor)
-    n = put_slab(
-        mut out, n, c,
-        Vec3 { x: 0.0, y: middle, z: -HALF_DEPTH - 0.1 }, Vec3 { x: width, y: WALL_HEIGHT, z: 0.2 }, wall,
-    )
-    put_slab(
-        mut out, n, c,
-        Vec3 { x: -HALF_WIDTH - 0.1, y: middle, z: 0.0 }, Vec3 { x: 0.2, y: WALL_HEIGHT, z: depth }, wall,
-    )
+priv fn put_slab(mut out: Vec<Vertex>, at: Vec3, size: Vec3, color: Vec3) {
+    let still = Stance { x: 0.0, z: 0.0, sin: 0.0, cos: 1.0 }
+    put_box(mut out, still, Box { at: at, size: size, hinge: at.y, color: color, net: PLAIN }, WHITE_CELL, 0.0)
 }
 
 /// Metres per unit of Kenney's models, which are 2.7 units tall.
@@ -305,13 +151,13 @@ priv const MODEL_SCALE: f32 = 0.65
 
 /// One part of a character, with its box in the model's units.
 priv fn put_part(
-    mut out: [Vertex], n: u64, c: Camera, s: Stance, character: u32, at: Vec3, size: Vec3, hinge: f32, net: Net, swing: f32,
-) -> u64 {
-    put_box(mut out, n, c, s, Box {
-        at: Vec3 { x: at.x * MODEL_SCALE, y: at.y * MODEL_SCALE, z: at.z * MODEL_SCALE },
-        size: Vec3 { x: size.x * MODEL_SCALE, y: size.y * MODEL_SCALE, z: size.z * MODEL_SCALE },
+    mut out: Vec<Vertex>, s: Stance, character: u32, at: Vec3, size: Vec3, hinge: f32, net: Net, swing: f32,
+) {
+    put_box(mut out, s, Box {
+        at: scale(at, MODEL_SCALE),
+        size: scale(size, MODEL_SCALE),
         hinge: hinge * MODEL_SCALE,
-        color: Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+        color: vec3(1.0, 1.0, 1.0),
         net: net,
     }, character, swing)
 }
@@ -328,8 +174,9 @@ priv fn limb(x: f32, y: f32, height: f32) -> Net {
     }
 }
 
-/// Kenney's Blocky Characters all share these six boxes and nets; only their texture differs.
-priv fn put_person(mut out: [Vertex], n: u64, c: Camera, p: Person) -> u64 {
+/// Someone who sits and types, now and then stopping to think. Kenney's Blocky Characters all share these six boxes and
+/// nets; only their texture differs.
+priv fn put_person(mut out: Vec<Vertex>, s: Stance, p: Person) {
     let head = Net {
         sides: Texel { x: 0.0, y: 128.0 },
         top: Texel { x: 128.0, y: 0.0 },
@@ -346,25 +193,24 @@ priv fn put_person(mut out: [Vertex], n: u64, c: Camera, p: Person) -> u64 {
         height: 144.0,
         depth: 96.0,
     }
-    let (sin, cos) = std.f32.sin_cos(p.heading)
-    let s = Stance { x: p.x, z: p.z, sin: sin, cos: cos }
-    let step = std.f32.sin(p.stride) * 0.45
     let who = p.character
-    let leg = Vec3 { x: 0.4, y: 1.0, z: 0.4 }
-    let arm = Vec3 { x: 0.4, y: 1.1, z: 0.4 }
-    let i = put_part(mut out, n, c, s, who, Vec3 { x: 0.2, y: 0.5, z: 0.0 }, leg, 1.0, limb(768.0, 800.0, 160.0), step)
-    i = put_part(mut out, i, c, s, who, Vec3 { x: -0.2, y: 0.5, z: 0.0 }, leg, 1.0, limb(480.0, 800.0, 160.0), -step)
-    i = put_part(mut out, i, c, s, who, Vec3 { x: 0.6, y: 1.35, z: -0.1 }, arm, 1.8, limb(768.0, 534.0, 170.0), -step)
-    i = put_part(mut out, i, c, s, who, Vec3 { x: -0.6, y: 1.35, z: -0.1 }, arm, 1.8, limb(480.0, 534.0, 170.0), step)
-    i = put_part(
-        mut out, i, c, s, who, Vec3 { x: 0.0, y: 1.45, z: 0.0 }, Vec3 { x: 0.8, y: 0.9, z: 0.6 }, 1.45, torso, 0.0,
-    )
-    put_part(
-        mut out, i, c, s, who, Vec3 { x: 0.0, y: 2.3, z: 0.0 }, Vec3 { x: 0.8, y: 0.8, z: 0.8 }, 2.3, head, 0.0,
-    )
+    let typing = std.f32.clamp(std.f32.sin(p.beat * 3.0) * 3.0 + 2.0, 0.0, 1.0)
+    let tap = std.f32.sin(p.beat * 45.0) * 0.07 * typing
+    let nod = std.f32.sin(p.beat * 4.0) * 0.05 + 0.08 * typing
+    // Legs straight out over the seat, hands on the keyboard.
+    let sitting = -std.f32.HALF_PI
+    let reach: f32 = -1.12
+    let leg = vec3(0.4, 1.0, 0.4)
+    let arm = vec3(0.4, 1.1, 0.4)
+    put_part(mut out, s, who, vec3(0.2, 0.5, 0.0), leg, 1.0, limb(768.0, 800.0, 160.0), sitting)
+    put_part(mut out, s, who, vec3(-0.2, 0.5, 0.0), leg, 1.0, limb(480.0, 800.0, 160.0), sitting)
+    put_part(mut out, s, who, vec3(0.6, 1.35, -0.1), arm, 1.8, limb(768.0, 534.0, 170.0), reach + tap)
+    put_part(mut out, s, who, vec3(-0.6, 1.35, -0.1), arm, 1.8, limb(480.0, 534.0, 170.0), reach - tap)
+    put_part(mut out, s, who, vec3(0.0, 1.45, 0.0), vec3(0.8, 0.9, 0.6), 1.45, torso, 0.0)
+    put_part(mut out, s, who, vec3(0.0, 2.3, 0.0), vec3(0.8, 0.8, 0.8), 1.9, head, nod)
 }
 
-/// Everyone still in `present` stays where they are, the others leave, and new ones come in while there is room.
+/// Everyone still in `present` stays at their desk, the others leave, and new ones take the first free desks.
 pub fn admit(mut people: [Person], present: [str], seed: u32) {
     let wanted: Vec<u64> = []
     for id in present { wanted.push(thread_key(id)) }
@@ -387,65 +233,55 @@ pub fn admit(mut people: [Person], present: [str], seed: u32) {
 }
 
 pub fn step(mut people: [Person], dt: f32) {
-    for p in mut people {
-        if p.thread != NOBODY { walk(mut p, dt) }
-    }
+    for p in mut people { p.beat = std.f32.rem_euclid(p.beat + dt * PACE, std.f32.TAU) }
 }
 
-/// The triangles of the room and everyone in it, for a view `aspect` times as wide as it is high.
-pub fn draw(people: [Person], aspect: f32) -> Vec<Vertex> {
-    let boxes = BOXES_PER_ROOM
-    for p in people {
-        if p.thread != NOBODY { boxes += BOXES_PER_PERSON }
+/// The smallest office in which everyone has their desk.
+pub fn floor_of(people: [Person]) -> Floor {
+    let places: u64 = 0
+    for i in 0..people.len() {
+        if people[i].thread != NOBODY { places = i + 1 }
     }
-    let blank = Vertex { x: 0.0, y: 0.0, z: 0.0, w: 0.0, r: 0.0, g: 0.0, b: 0.0, u: 0.0, v: 0.0 }
-    let out = Vec.filled<Vertex>(boxes * VERTICES_PER_BOX, blank)
-    let c = camera(aspect)
-    let n = put_room(mut out, c)
-    for p in people {
-        if p.thread != NOBODY { n = put_person(mut out, n, c, p) }
+    floor_for(places)
+}
+
+/// The triangles of everyone at their desk.
+pub fn draw(people: [Person], f: Floor) -> Vec<Vertex> {
+    let out: Vec<Vertex> = []
+    for i in 0..people.len() {
+        if people[i].thread != NOBODY { put_person(mut out, seat(i, f), people[i]) }
     }
     out
 }
 
-test "people keep walking and never leave the room" {
-    for seed in 0..20 {
-        let p = enter(1, seed.to_u32() * 7919)
-        let travelled: f32 = 0.0
-        for _ in 0..3000 {
-            let x = p.x
-            let z = p.z
-            walk(mut p, 0.033)
-            travelled += std.f32.hypot(p.x - x, p.z - z)
-            assert std.f32.max(p.x, -p.x) <= HALF_WIDTH - MARGIN
-            assert std.f32.max(p.z, -p.z) <= HALF_DEPTH - MARGIN
+test "everyone has a desk of their own, and keeps it when the office grows" {
+    let largest = floor_for(0)
+    for places in 1..257 {
+        let f = floor_for(places)
+        assert desks(f) >= places
+        let taken: Vec<(u64, u64)> = []
+        for i in 0..desks(f) {
+            let (column, row) = desk_cell(i)
+            assert column < f.across && row < f.deep
+            assert !taken.contains((column, row))
+            taken.push((column, row))
         }
-        assert travelled > 80.0
+        largest = f
     }
+    assert largest == Floor { across: 16, deep: 17 }
 }
 
-test "someone walking faces where they go" {
-    let p = enter(1, 42)
-    p.x = 0.0
-    p.z = 0.0
-    p.goal_x = 5.0
-    p.goal_z = 0.0
-    p.heading = 0.0
-    for _ in 0..60 { walk(mut p, 0.033) }
-    assert p.x > 1.5
-    assert std.f32.max(p.heading - std.f32.HALF_PI, std.f32.HALF_PI - p.heading) < 0.01
-}
-
-test "a frame draws everyone, the room inside the view" {
-    let people: Vec<Person> = [enter(1, 1), enter(NOBODY, 0), enter(2, 2)]
-    for aspect in [0.5f32, 1.0, 1.6, 3.0] {
-        let vertices = draw(people, aspect)
-        assert vertices.len() == (BOXES_PER_ROOM + 2 * BOXES_PER_PERSON) * VERTICES_PER_BOX
+test "everyone sits in the room" {
+    let people: Vec<Person> = [enter(1, 1), enter(NOBODY, 0), enter(2, 2), enter(3, 3)]
+    let f = floor_of(people)
+    let size = room(f)
+    for _ in 0..100 {
+        step(mut people, 0.1)
+        let vertices = draw(people, f)
+        assert vertices.len() == 3 * BOXES_PER_PERSON * VERTICES_PER_BOX
         for v in vertices {
-            assert v.w > NEAR
-            assert v.x >= -v.w && v.x <= v.w
-            assert v.y >= -v.w && v.y <= v.w
-            assert v.z >= -v.w && v.z <= v.w
+            assert std.f32.abs(v.x) < size.x * 0.5 && std.f32.abs(v.z) < size.z * 0.5
+            assert v.y > 0.3 && v.y < size.y
         }
     }
 }
@@ -460,7 +296,7 @@ test "people stay, leave and come in" {
     // "a" leaves, "b" stays where they are, and there is no room left for "e".
     admit(mut people, ["b", "c", "d", "e"], 8)
     assert people[0].thread == thread_key("c") && people[2].thread == thread_key("d")
-    assert people[1].thread == b.thread && people[1].x == b.x && people[1].character == b.character
+    assert people[1].thread == b.thread && people[1].beat == b.beat && people[1].character == b.character
 
     admit(mut people, [], 9)
     for p in people { assert p.thread == NOBODY }

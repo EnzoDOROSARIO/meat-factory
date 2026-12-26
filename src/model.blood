@@ -1,0 +1,164 @@
+/// Reads Kenney's furniture: binary glTF files (`.glb`) whose materials are plain colours.
+namespace meat_factory
+
+/// A corner of a model's triangle. Kenney's units are its own.
+@derive(Copy)
+priv struct Corner { at: Vec3, normal: Vec3, color: Vec3 }
+
+/// Every three corners are a triangle.
+pub struct Model { corners: Vec<Corner> }
+
+@derive(std.Json)
+priv struct Node {
+    mesh: Option<u64>
+    children: Option<Vec<u64>>
+    translation: Vec<f32>
+    /// A quaternion.
+    rotation: Vec<f32>
+    scale: Vec<f32>
+}
+
+@derive(Copy, std.Json)
+priv struct Attributes { POSITION: u64, NORMAL: u64 }
+
+@derive(Copy, std.Json)
+priv struct Primitive { attributes: Attributes, indices: u64, material: u64 }
+
+@derive(std.Json)
+priv struct Mesh { primitives: Vec<Primitive> }
+
+@derive(Copy, std.Json)
+priv struct Accessor { bufferView: u64, byteOffset: u64, componentType: u64, count: u64 }
+
+@derive(Copy, std.Json)
+priv struct BufferView { byteOffset: u64 }
+
+@derive(std.Json)
+priv struct Surface { baseColorFactor: Vec<f32> }
+
+@derive(std.Json)
+priv struct Material { pbrMetallicRoughness: Surface }
+
+@derive(std.Json)
+priv struct Scene { nodes: Vec<u64> }
+
+@derive(std.Json)
+priv struct Gltf {
+    scenes: Vec<Scene>
+    nodes: Vec<Node>
+    meshes: Vec<Mesh>
+    accessors: Vec<Accessor>
+    bufferViews: Vec<BufferView>
+    materials: Vec<Material>
+}
+
+/// glTF's `componentType` for 32-bit indices, the only ones in the kit.
+priv const UNSIGNED_INT: u64 = 5125
+
+priv fn u32_at(bytes: [u8], i: u64) -> u32 {
+    bytes[i].to_u32() | (bytes[i + 1].to_u32() << 8) | (bytes[i + 2].to_u32() << 16) | (bytes[i + 3].to_u32() << 24)
+}
+
+priv fn vec3_at(bytes: [u8], i: u64) -> Vec3 {
+    vec3(
+        std.f32.from_bits(u32_at(bytes, i)), std.f32.from_bits(u32_at(bytes, i + 4)),
+        std.f32.from_bits(u32_at(bytes, i + 8)),
+    )
+}
+
+/// Where an accessor's numbers start in `bytes`, the file's second chunk.
+priv fn start(gltf: Gltf, accessor: u64) -> u64 {
+    let a = gltf.accessors[accessor]
+    a.byteOffset + gltf.bufferViews[a.bufferView].byteOffset
+}
+
+priv fn rotate(q: Vec<f32>, v: Vec3) -> Vec3 {
+    let axis = vec3(q[0], q[1], q[2])
+    let t = scale(cross(axis, v), 2.0)
+    add(add(v, scale(t, q[3])), cross(axis, t))
+}
+
+/// The triangles of a node and its children, in the space the node is in.
+priv fn node_corners(gltf: Gltf, bytes: [u8], node: u64) -> Vec<Corner> {
+    let corners: Vec<Corner> = []
+    if gltf.nodes[node].mesh is .Some(mesh) {
+        for part in gltf.meshes[mesh].primitives {
+            let rgb = gltf.materials[part.material].pbrMetallicRoughness.baseColorFactor.clone()
+            let color = vec3(rgb[0], rgb[1], rgb[2])
+            let points = start(gltf, part.attributes.POSITION)
+            let normals = start(gltf, part.attributes.NORMAL)
+            let indices = start(gltf, part.indices)
+            assert gltf.accessors[part.indices].componentType == UNSIGNED_INT
+            for i in 0..gltf.accessors[part.indices].count {
+                let k = u32_at(bytes, indices + i * 4).to_u64()
+                corners.push(Corner {
+                    at: vec3_at(bytes, points + k * 12),
+                    normal: vec3_at(bytes, normals + k * 12),
+                    color: color,
+                })
+            }
+        }
+    }
+    if gltf.nodes[node].children is .Some(children) {
+        for child in children {
+            for corner in node_corners(gltf, bytes, child) { corners.push(corner) }
+        }
+    }
+    let move_by = gltf.nodes[node].translation.clone()
+    let size = gltf.nodes[node].scale.clone()
+    let rotation = gltf.nodes[node].rotation.clone()
+    for c in mut corners {
+        let sized = vec3(c.at.x * size[0], c.at.y * size[1], c.at.z * size[2])
+        c.at = add(rotate(rotation, sized), vec3(move_by[0], move_by[1], move_by[2]))
+        c.normal = rotate(rotation, c.normal)
+    }
+    corners
+}
+
+/// Reads a `.glb`: a header of 12 bytes, then two chunks, JSON and numbers, each after its length and its type.
+pub fn read_model(glb: [u8]) -> Model fails { std.json.Bad } {
+    let json_end = 20 + u32_at(glb, 12).to_u64()
+    let gltf = std.json.decode_bytes<Gltf>(glb[20..json_end])?
+    let corners: Vec<Corner> = []
+    for node in gltf.scenes[0].nodes {
+        for corner in node_corners(gltf, glb[json_end + 8..glb.len()], node) { corners.push(corner) }
+    }
+    Model { corners: corners }
+}
+
+priv fn push_u32(mut bytes: Vec<u8>, n: u32) {
+    for i in 0..4 { bytes.push(((n >> (i.to_u32() * 8)) & 0xFF).to_u8()) }
+}
+
+test "a model's triangles stand where its nodes put them" {
+    let json = """
+    {"scenes":[{"nodes":[1]}],
+    "nodes":[{"mesh":0,"translation":[0,1,0],"rotation":[0,0.70710678,0,0.70710678],"scale":[2,2,2]},
+    {"children":[0],"translation":[5,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}],
+    "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2,"material":0}]}],
+    "accessors":[{"bufferView":0,"byteOffset":0,"componentType":5126,"count":2},
+    {"bufferView":0,"byteOffset":24,"componentType":5126,"count":2},
+    {"bufferView":1,"byteOffset":0,"componentType":5125,"count":3}],
+    "bufferViews":[{"byteOffset":0},{"byteOffset":48}],
+    "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.25,0.5,0.75,1]}}]}
+    """
+    let glb: Vec<u8> = []
+    for _ in 0..3 { push_u32(mut glb, 0) }
+    push_u32(mut glb, json.len().to_u32())
+    push_u32(mut glb, 0)
+    for i in 0..json.len() { glb.push(json.byte(i)) }
+    for _ in 0..2 { push_u32(mut glb, 0) }
+    for x in [1.0f32, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0] { push_u32(mut glb, x.to_bits()) }
+    for i in [1u32, 0, 1] { push_u32(mut glb, i) }
+
+    let corners = read_model(glb)?.corners
+    assert corners.len() == 3
+    // A quarter turn about y brings +x to -z, and +z to +x.
+    let expected = [vec3(11.0, 1.0, 0.0), vec3(5.0, 1.0, -2.0), vec3(11.0, 1.0, 0.0)]
+    for i in 0..3 {
+        let away = sub(corners[i].at, expected[i])
+        assert dot(away, away) < 0.0001
+        assert corners[i].color.y == 0.5
+    }
+    assert std.f32.abs(corners[1].normal.x - 1.0) < 0.001
+}

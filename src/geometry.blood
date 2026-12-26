@@ -1,0 +1,122 @@
+/// Points, boxes and the triangles they become.
+namespace meat_factory
+
+/// One corner of a triangle, ready for the GPU: where it is in the office, its colour, and the place in the texture
+/// whose colour multiplies it. `bind_vertices` tells WebGL where each of them is.
+@repr(C) @derive(Copy)
+pub struct Vertex {
+    x: f32
+    y: f32
+    z: f32
+    r: f32
+    g: f32
+    b: f32
+    u: f32
+    v: f32
+}
+
+@derive(Copy)
+pub struct Vec3 { x: f32, y: f32, z: f32 }
+
+priv fn vec3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x: x, y: y, z: z } }
+
+priv fn add(a: Vec3, b: Vec3) -> Vec3 { vec3(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+priv fn sub(a: Vec3, b: Vec3) -> Vec3 { vec3(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+priv fn scale(a: Vec3, by: f32) -> Vec3 { vec3(a.x * by, a.y * by, a.z * by) }
+
+priv fn dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+priv fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+priv fn unit(a: Vec3) -> Vec3 { scale(a, 1.0 / std.f32.sqrt(dot(a, a))) }
+
+/// `color` on a face that looks along `normal`.
+priv fn shade(color: Vec3, normal: Vec3) -> Vec3 {
+    let light = unit(vec3(0.5, 1.0, 0.8))
+    scale(color, 0.55 + 0.45 * std.f32.max(0.0, dot(normal, light)))
+}
+
+/// Where something stands on the floor, in metres, and the sine and cosine of the way it faces: 0 looks along +z.
+@derive(Copy)
+priv struct Stance { x: f32, z: f32, sin: f32, cos: f32 }
+
+priv fn turn(s: Stance, v: Vec3) -> Vec3 { vec3(v.x * s.cos + v.z * s.sin, v.y, v.z * s.cos - v.x * s.sin) }
+
+/// The same place, facing the other way.
+priv fn opposite(s: Stance) -> Stance { Stance { x: s.x, z: s.z, sin: -s.sin, cos: -s.cos } }
+
+/// A place in a character's texture, in texels from its top left corner.
+@derive(Copy)
+priv struct Texel { x: f32, y: f32 }
+
+priv fn vertex(s: Stance, at: Vec3, color: Vec3, texture: Texel) -> Vertex {
+    let p = turn(s, at)
+    Vertex { x: p.x + s.x, y: p.y, z: p.z + s.z, r: color.x, g: color.y, b: color.z, u: texture.x, v: texture.y }
+}
+
+/// The view of a box of size `room` that stands on the floor around the origin, from above its near right corner:
+/// WebGL's matrix, column by column. All of the box is in a view `aspect` times as wide as it is high.
+pub fn camera(room: Vec3, aspect: f32) -> Vec<f32> {
+    let ahead = unit(vec3(-11.0, -10.6, -14.0))
+    let right = unit(cross(ahead, vec3(0.0, 1.0, 0.0)))
+    let up = cross(right, ahead)
+    let zoom_y: f32 = 2.9
+    let zoom_x = zoom_y / aspect
+    // A corner is in the view when it is further ahead of the eye than `zoom` times its way to each of the four sides.
+    let to_right = -std.f32.INFINITY
+    let to_left = -std.f32.INFINITY
+    let to_top = -std.f32.INFINITY
+    let to_bottom = -std.f32.INFINITY
+    for x in [-0.5f32, 0.5] {
+        for y in [0.0f32, 1.0] {
+            for z in [-0.5f32, 0.5] {
+                let corner = vec3(room.x * x, room.y * y, room.z * z)
+                let sideways = dot(corner, right) * zoom_x
+                let upwards = dot(corner, up) * zoom_y
+                let depth = dot(corner, ahead)
+                to_right = std.f32.max(to_right, sideways - depth)
+                to_left = std.f32.max(to_left, -sideways - depth)
+                to_top = std.f32.max(to_top, upwards - depth)
+                to_bottom = std.f32.max(to_bottom, -upwards - depth)
+            }
+        }
+    }
+    let distance = std.f32.max(to_right + to_left, to_top + to_bottom) * 0.5 * 1.04
+    let beside = scale(right, (to_right - to_left) * 0.5 / zoom_x)
+    let above = scale(up, (to_top - to_bottom) * 0.5 / zoom_y)
+    let eye = sub(add(beside, above), scale(ahead, distance))
+    let near = distance * 0.1
+    let far = distance * 3.0
+    let slope = (far + near) / (far - near)
+    let depth = dot(eye, ahead)
+    [
+        right.x * zoom_x, up.x * zoom_y, ahead.x * slope, ahead.x,
+        right.y * zoom_x, up.y * zoom_y, ahead.y * slope, ahead.y,
+        right.z * zoom_x, up.z * zoom_y, ahead.z * slope, ahead.z,
+        -dot(eye, right) * zoom_x, -dot(eye, up) * zoom_y, -depth * slope - 2.0 * far * near / (far - near), -depth,
+    ]
+}
+
+test "the whole room is in the view" {
+    for room in [vec3(6.6, 2.8, 8.8), vec3(37.0, 2.8, 40.0)] {
+        for aspect in [0.4f32, 1.0, 1.6, 3.0] {
+            let m = camera(room, aspect)
+            assert m.len() == 16
+            for x in [-0.5f32, 0.5] {
+                for y in [0.0f32, 1.0] {
+                    for z in [-0.5f32, 0.5] {
+                        let p = vec3(room.x * x, room.y * y, room.z * z)
+                        let clip: Vec<f32> = []
+                        for i in 0..4 { clip.push(m[i] * p.x + m[i + 4] * p.y + m[i + 8] * p.z + m[i + 12]) }
+                        assert clip[3] > 0.0
+                        for i in 0..3 { assert std.f32.abs(clip[i]) < clip[3] }
+                    }
+                }
+            }
+        }
+    }
+}

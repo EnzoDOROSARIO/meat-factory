@@ -1,0 +1,148 @@
+/// The office itself: how many desks it has, where they are, and everything that never moves, from Kenney's Furniture
+/// Kit. Its lengths are in the kit's units, `UNIT` metres each: a piece of wall is 1 wide.
+namespace meat_factory
+
+/// Makes the desks fit Kenney's characters, who are wide.
+priv const UNIT: f32 = 2.2
+priv const WALL_HEIGHT: f32 = 1.29
+/// From the two walls to the first desks, where the cupboards are; as much less than 1 is left on the open sides.
+priv const WALL_MARGIN: f32 = 0.62
+
+/// How many desks there are along x and along z.
+@derive(Copy, Eq)
+pub struct Floor { across: u64, deep: u64 }
+
+pub const SMALLEST_FLOOR: Floor = Floor { across: 2, deep: 3 }
+
+/// The office grows two columns of desks, then two rows, and so on.
+priv fn larger(f: Floor) -> Floor {
+    if f.across < f.deep { Floor { across: f.across + 2, deep: f.deep } } else { Floor { across: f.across, deep: f.deep + 2 } }
+}
+
+priv fn desks(f: Floor) -> u64 { f.across * f.deep }
+
+/// The smallest office with at least `places` desks.
+pub fn floor_for(places: u64) -> Floor {
+    let f = SMALLEST_FLOOR
+    while desks(f) < places { f = larger(f) }
+    f
+}
+
+/// The column and the row of desk `place`. They stay the same when the office grows: new desks come after the others.
+priv fn desk_cell(place: u64) -> (u64, u64) {
+    let before = Floor { across: 0, deep: 0 }
+    let f = SMALLEST_FLOOR
+    while desks(f) <= place {
+        before = f
+        f = larger(f)
+    }
+    let n = place - desks(before)
+    let across = f.across - before.across
+    if across > 0 { (before.across + n % across, n / across) } else { (n % f.across, before.deep + n / f.across) }
+}
+
+/// The room, in metres.
+pub fn room(f: Floor) -> Vec3 {
+    vec3((f.across + 1).to_f32() * UNIT, WALL_HEIGHT * UNIT, (f.deep + 1).to_f32() * UNIT)
+}
+
+/// Where the person at desk `place` sits. Two by two they face each other across their desks.
+pub fn seat(place: u64, f: Floor) -> Stance {
+    let (column, row) = desk_cell(place)
+    let faces: f32 = if column % 2 == 0 { 1.0 } else { -1.0 }
+    let size = room(f)
+    Stance {
+        x: (WALL_MARGIN + column.to_f32() + 0.5 - faces * 0.1) * UNIT - size.x * 0.5,
+        z: (WALL_MARGIN + row.to_f32() + 0.5) * UNIT - size.z * 0.5,
+        sin: faces,
+        cos: 0.0,
+    }
+}
+
+/// The models the office is made of.
+pub struct Kit {
+    desk: Model
+    chair: Model
+    screen: Model
+    keyboard: Model
+    mouse: Model
+    wall: Model
+    window: Model
+    doorway: Model
+    open_bookcase: Model
+    closed_bookcase: Model
+    books: Model
+    plant: Model
+    cabinet: Model
+    coffee_machine: Model
+    coat_rack: Model
+}
+
+/// Puts `model` at `at` in the space of `s`.
+priv fn put(mut out: Vec<Vertex>, model: Model, s: Stance, at: Vec3) {
+    for c in model.corners {
+        out.push(vertex(s, scale(add(c.at, at), UNIT), shade(c.color, turn(s, c.normal)), white()))
+    }
+}
+
+priv fn put_desk(mut out: Vec<Vertex>, kit: Kit, sitter: Stance) {
+    put(mut out, kit.chair, sitter, vec3(-0.167, 0.0, 0.157))
+    // The kit's desk and what is on it face the one who sits there.
+    let s = opposite(sitter)
+    let top: f32 = 0.384
+    put(mut out, kit.desk, s, vec3(-0.357, 0.0, -0.21))
+    put(mut out, kit.screen, s, vec3(-0.196, top, -0.47))
+    put(mut out, kit.keyboard, s, vec3(-0.141, top, -0.25))
+    put(mut out, kit.mouse, s, vec3(0.2, top, -0.27))
+}
+
+/// The far wall, along x: windows between bookcases and a coffee corner.
+priv fn put_far_wall(mut out: Vec<Vertex>, kit: Kit, f: Floor, s: Stance) {
+    for i in 0..f.across + 1 {
+        let x = i.to_f32()
+        match i % 3 {
+            0 => {
+                put(mut out, kit.wall, s, vec3(x, 0.0, 0.0))
+                put(mut out, kit.open_bookcase, s, vec3(x + 0.12, 0.0, 0.26))
+                put(mut out, kit.closed_bookcase, s, vec3(x + 0.54, 0.0, 0.26))
+            }
+            1 => {
+                put(mut out, kit.window, s, vec3(x, 0.0, 0.0))
+                put(mut out, kit.plant, s, vec3(x + 0.5, 0.0, 0.16))
+            }
+            _ => {
+                put(mut out, kit.wall, s, vec3(x, 0.0, 0.0))
+                put(mut out, kit.cabinet, s, vec3(x + 0.05, 0.0, 0.46))
+                put(mut out, kit.cabinet, s, vec3(x + 0.48, 0.0, 0.46))
+                put(mut out, kit.coffee_machine, s, vec3(x + 0.15, 0.45, 0.36))
+                put(mut out, kit.books, s, vec3(x + 0.62, 0.45, 0.3))
+            }
+        }
+    }
+}
+
+/// The left wall, along z from the near corner: the door, then windows.
+priv fn put_left_wall(mut out: Vec<Vertex>, kit: Kit, f: Floor, s: Stance) {
+    put(mut out, kit.doorway, s, vec3(0.0, 0.0, 0.0))
+    put(mut out, kit.coat_rack, s, vec3(1.0, 0.0, 0.18))
+    for i in 1..f.deep + 1 {
+        let model = if i % 2 == 1 { kit.wall } else { kit.window }
+        put(mut out, model, s, vec3(i.to_f32(), 0.0, 0.0))
+    }
+}
+
+/// The triangles of the empty office.
+pub fn furnish(kit: Kit, f: Floor) -> Vec<Vertex> {
+    let out: Vec<Vertex> = []
+    let size = room(f)
+    let left = size.x * -0.5
+    let far = size.z * -0.5
+    let wall = 0.07 * UNIT
+    put_slab(
+        mut out, vec3(-wall * 0.5, -0.1, -wall * 0.5), vec3(size.x + wall, 0.2, size.z + wall), vec3(0.62, 0.66, 0.70),
+    )
+    put_far_wall(mut out, kit, f, Stance { x: left, z: far, sin: 0.0, cos: 1.0 })
+    put_left_wall(mut out, kit, f, Stance { x: left, z: -far, sin: 1.0, cos: 0.0 })
+    for place in 0..desks(f) { put_desk(mut out, kit, seat(place, f)) }
+    out
+}
