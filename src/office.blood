@@ -1044,6 +1044,20 @@ pub fn step_network_with_errands(
 ) {
     let targeted = visit_targets(errands)
     for i in 0..people.len() {
+        if people[i].goal_kind != GOAL_BESIDE { continue }
+        let goal = people[i].goal
+        if network_find(net, key_of(goal.x, goal.z)) != NO_NODE || !on_whiteboard_way(goal) { continue }
+        let target: u64 = match person_errand(errands, i, people[i]) {
+            .Beside { person: who } => who.to_u64(),
+            _ => { continue },
+        }
+        if target >= people.len() { continue }
+        let t = people[target]
+        if t.thread == NOBODY || t.gone || t.leaving || t.delay > 0.0 || !t.entered { continue }
+        people[i].goal = Spot { x: t.spot.x, z: t.spot.z, heading: t.spot.heading }
+        people[i].has_corner = false
+    }
+    for i in 0..people.len() {
         if people[i].thread == NOBODY || people[i].gone { continue }
         if people[i].delay > 0.0 {
             people[i].delay -= dt

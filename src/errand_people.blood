@@ -1,11 +1,14 @@
 namespace meat_factory
 
-priv fn errand_slot(people: [Person], thread: str) -> Option<u32> {
-    let key = thread_key(thread)
+priv fn errand_slot_key(people: [Person], key: u64) -> Option<u32> {
     for i in 0..people.len() {
         if people[i].thread == key && !people[i].leaving && !people[i].gone { return .Some(i.to_u32()) }
     }
     .None
+}
+
+priv fn errand_slot(people: [Person], thread: str) -> Option<u32> {
+    errand_slot_key(people, thread_key(thread))
 }
 
 priv fn errand_recipients(people: [Person], sender: u32, threads: [str]) -> Vec<u32> {
@@ -46,6 +49,26 @@ pub fn round_errands(framed_since_round: bool, round: [Errand], people: [Person]
     }
 }
 
+priv fn remove_whiteboard_pending(mut errands: Errands, at: u64) {
+    let count = errands.whiteboard_pending_count.to_u64()
+    for i in at..count - 1 {
+        errands.whiteboard_pending[i] = errands.whiteboard_pending[i + 1]
+    }
+    errands.whiteboard_pending[count - 1] = PendingWhiteboard {}
+    errands.whiteboard_pending_count -= 1
+}
+
+priv fn keep_whiteboard_thread(mut errands: Errands, thread: u64) {
+    if thread == 0 { return }
+    for i in 0..errands.whiteboard_pending_count.to_u64() {
+        if errands.whiteboard_pending[i].thread == thread { return }
+    }
+    let count = errands.whiteboard_pending_count.to_u64()
+    if count >= MAX_PEOPLE { return }
+    errands.whiteboard_pending[count] = PendingWhiteboard { thread: thread, rounds: 0 }
+    errands.whiteboard_pending_count += 1
+}
+
 priv fn round_whiteboard_visits(
     framed_since_round: bool, whiteboard: bool, threads: [str], people: [Person], mut errands: Errands,
 ) {
@@ -53,10 +76,30 @@ priv fn round_whiteboard_visits(
         clear_whiteboard_visits(mut errands)
         return
     }
-    if !framed_since_round { return }
+    if !framed_since_round {
+        clear_whiteboard_pending(mut errands)
+        return
+    }
+    let i = 0u64
+    while i < errands.whiteboard_pending_count.to_u64() {
+        let pending = errands.whiteboard_pending[i]
+        if errand_slot_key(people, pending.thread) is .Some(slot) {
+            remove_whiteboard_pending(mut errands, i)
+            begin_whiteboard_visit_with_people(mut errands, people, slot)
+        } else if pending.rounds + 1 >= WHITEBOARD_PENDING_ROUNDS {
+            remove_whiteboard_pending(mut errands, i)
+        } else {
+            errands.whiteboard_pending[i].rounds += 1
+            i += 1
+        }
+    }
     for thread in threads {
-        let .Some(slot) = errand_slot(people, thread) else { continue }
-        begin_whiteboard_visit(mut errands, slot)
+        let key = thread_key(thread)
+        let .Some(slot) = errand_slot_key(people, key) else {
+            keep_whiteboard_thread(mut errands, key)
+            continue
+        }
+        begin_whiteboard_visit_with_people(mut errands, people, slot)
     }
 }
 
@@ -96,7 +139,7 @@ priv fn end_errands_of_changed_slots(before: [u64; 256], people: [Person], mut e
     for i in 0..std.num.min(people.len(), 256) {
         if before[i] != 0 && (people[i].thread != before[i] || people[i].leaving) &&
             person_in_errands(errands, i.to_u32()) {
-            leave(mut errands, i.to_u32())
+            leave_with_people(mut errands, people, i.to_u32())
         }
     }
 }
@@ -216,7 +259,8 @@ pub fn visitor_beside(people: [Person], b: Building, errands: Errands, target: u
         let p = people[v]
         if p.thread == NOBODY || p.gone || p.leaving || p.delay > 0.0 || !p.entered { continue }
         if !visit_staying_to(errands, v.to_u32(), target.to_u32()) { continue }
-        if apart(body_spot(p), body_spot(t)) > BESIDE_REACH { continue }
+        if apart(body_spot(p), body_spot(t)) > BESIDE_REACH &&
+            !(p.goal_kind == GOAL_BESIDE && spot_same(p.spot, p.goal)) { continue }
         if beside_connected(people, b, v, target) { return .Some(v.to_u32()) }
     }
     .None
@@ -424,9 +468,9 @@ pub fn errand_arrivals(people: [Person], b: Building, errands: Errands) -> [bool
                 let t = people[other]
                 if t.thread == NOBODY || t.gone || t.delay > 0.0 || !t.entered || t.leaving ||
                     p.seated > 0.001 { continue }
+                if errands.whiteboard[other].state == WHITEBOARD_WALKING { continue }
                 if target_moving(t) {
-                    if errands.whiteboard[other].state != WHITEBOARD_WALKING &&
-                        apart(body_spot(p), body_spot(t)) <= BESIDE_REACH && beside_connected(people, b, i, other) {
+                    if apart(body_spot(p), body_spot(t)) <= BESIDE_REACH && beside_connected(people, b, i, other) {
                         arrived[i] = true
                     }
                 } else if p.goal_kind == GOAL_BESIDE && spot_same(p.spot, p.goal) {
@@ -451,7 +495,7 @@ pub fn step_network_people_and_errands(
     set_desks(mut errands, desks, home_islands(people))
     let arrived = errand_arrivals(people, b, errands)
     let longest_walk = (b.width + b.depth).to_f32() / SPEED
-    step_errands_waiting(mut errands, seconds, arrived, waiting, longest_walk)
+    step_errands_waiting_with_people(mut errands, seconds, arrived, waiting, longest_walk, people)
     step_talk(mut people, b, errands, seconds)
 }
 

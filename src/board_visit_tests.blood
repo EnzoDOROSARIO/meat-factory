@@ -860,3 +860,367 @@ test "a follower close behind a walker only arrives at the whiteboard" {
     }
     assert both_talk
 }
+
+test "a board change for a thread not in the office yet waits for its own slot and makes one visit" {
+    let people = bw_people(12)
+    admit(mut people, [
+        member("parent", "p", "parent", true),
+        member("other", "q", "other", true),
+    ], 7)
+    let parent = slot_of(people, "parent").to_u32()
+    let other = slot_of(people, "other").to_u32()
+    let errands = Errands {}
+    round_whiteboard_visits(true, true, ["child"], people, mut errands)
+    round_whiteboard_visits(true, true, ["child"], people, mut errands)
+    for i in 0..MAX_PEOPLE {
+        assert errands.whiteboard[i].state == WHITEBOARD_NONE
+    }
+    admit(mut people, [
+        member("parent", "p", "parent", true),
+        member("other", "q", "other", true),
+        member("child", "p", "parent", true),
+    ], 8)
+    let child = slot_of(people, "child").to_u32()
+    round_whiteboard_visits(true, true, [], people, mut errands)
+    assert errands.whiteboard[child.to_u64()].state == WHITEBOARD_WALKING
+    assert errands.whiteboard[parent.to_u64()].state == WHITEBOARD_NONE
+    assert errands.whiteboard[other.to_u64()].state == WHITEBOARD_NONE
+    let runner = whiteboard_test_step()
+    let b = building_of(people)
+    let walks = 0u64
+    let was_walking = false
+    let stayed = false
+    let done = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        let state = errands.whiteboard[child.to_u64()].state
+        if state == WHITEBOARD_WALKING && !was_walking { walks += 1 }
+        was_walking = state == WHITEBOARD_WALKING
+        if state == WHITEBOARD_STAYING { stayed = true }
+        if stayed && state == WHITEBOARD_NONE &&
+            bw_close(people[child.to_u64()].spot, desk_in_building(b, people[child.to_u64()].place)) &&
+            people[child.to_u64()].seated == 1.0 {
+            done = true
+            break
+        }
+    }
+    assert stayed && done && walks == 1
+}
+
+test "kept whiteboard threads expire, clear, and never start after old changes or no frames" {
+    let duplicate_people = bw_people(8)
+    let duplicate = Errands {}
+    round_whiteboard_visits(true, true, ["dup"], duplicate_people, mut duplicate)
+    round_whiteboard_visits(true, true, ["dup"], duplicate_people, mut duplicate)
+    admit(mut duplicate_people, [member("dup", "p", "dup", true)], 7)
+    let dup = slot_of(duplicate_people, "dup").to_u32()
+    round_whiteboard_visits(true, true, [], duplicate_people, mut duplicate)
+    assert duplicate.whiteboard[dup.to_u64()].state == WHITEBOARD_WALKING
+
+    let late_people = bw_people(8)
+    let late = Errands {}
+    round_whiteboard_visits(true, true, ["late"], late_people, mut late)
+    for _ in 0..5 { round_whiteboard_visits(true, true, [], late_people, mut late) }
+    admit(mut late_people, [member("late", "p", "late", true)], 7)
+    let late_at = slot_of(late_people, "late").to_u32()
+    round_whiteboard_visits(true, true, [], late_people, mut late)
+    assert late.whiteboard[late_at.to_u64()].state == WHITEBOARD_NONE
+
+    let off_people = bw_people(8)
+    let off = Errands {}
+    round_whiteboard_visits(true, true, ["gone"], off_people, mut off)
+    round_whiteboard_visits(true, false, [], off_people, mut off)
+    admit(mut off_people, [member("gone", "p", "gone", true)], 7)
+    let gone = slot_of(off_people, "gone").to_u32()
+    round_whiteboard_visits(true, true, [], off_people, mut off)
+    assert off.whiteboard[gone.to_u64()].state == WHITEBOARD_NONE
+
+    let hidden_people = bw_people(8)
+    let hidden = Errands {}
+    round_whiteboard_visits(false, true, ["hidden"], hidden_people, mut hidden)
+    admit(mut hidden_people, [member("hidden", "p", "hidden", true)], 7)
+    let hidden_at = slot_of(hidden_people, "hidden").to_u32()
+    round_whiteboard_visits(true, true, [], hidden_people, mut hidden)
+    assert hidden.whiteboard[hidden_at.to_u64()].state == WHITEBOARD_NONE
+
+    let paused_people = bw_people(8)
+    let paused = Errands {}
+    round_whiteboard_visits(true, true, ["paused"], paused_people, mut paused)
+    round_whiteboard_visits(false, true, [], paused_people, mut paused)
+    admit(mut paused_people, [member("paused", "p", "paused", true)], 7)
+    let paused_at = slot_of(paused_people, "paused").to_u32()
+    round_whiteboard_visits(true, true, [], paused_people, mut paused)
+    assert paused.whiteboard[paused_at.to_u64()].state == WHITEBOARD_NONE
+}
+
+test "a whiteboard place held by a visitor is not given to a new or waiting visit" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(20)
+    admit(mut people, [
+        member("host", "h", "host", true), member("guest", "g", "guest", true),
+        member("n0", "p0", "n0", true), member("n1", "p1", "n1", true),
+        member("n2", "p2", "n2", true), member("n3", "p3", "n3", true),
+        member("n4", "p4", "n4", true),
+    ], 7)
+    let b = building_of(people)
+    let host = slot_of(people, "host").to_u32()
+    let guest = slot_of(people, "guest").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, host)
+    let host_staying = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING { host_staying = true; break }
+    }
+    assert host_staying
+    let host_place = errands.whiteboard[host.to_u64()].place
+    let place = whiteboard_place(host_place.to_u32())
+    begin(mut errands, guest, [host])
+    let guest_staying = false
+    for _ in 0..4000 {
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, host) }
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[guest.to_u64()].state == VISIT_STAYING &&
+            visitor_beside(people, b, errands, host.to_u64()) is .Some(_) {
+            guest_staying = true
+            break
+        }
+    }
+    assert guest_staying
+    let away = std.f32.hypot(
+        body_spot(people[guest.to_u64()]).x - body_spot(people[host.to_u64()]).x,
+        body_spot(people[guest.to_u64()]).z - body_spot(people[host.to_u64()]).z,
+    )
+    assert away <= BESIDE_REACH
+    for names in [["n0"], ["n1"], ["n2"]] {
+        round_whiteboard_visits(true, true, names, people, mut errands)
+    }
+    for name in ["n0", "n1", "n2"] {
+        let at = slot_of(people, name).to_u32()
+        assert errands.whiteboard[at.to_u64()].state == WHITEBOARD_WALKING
+        assert errands.whiteboard[at.to_u64()].place != host_place
+    }
+    round_whiteboard_visits(true, true, ["n3"], people, mut errands)
+    let n3 = slot_of(people, "n3").to_u32()
+    assert errands.whiteboard[n3.to_u64()].state == WHITEBOARD_WAITING
+
+    errands.whiteboard[host.to_u64()].time = 1.0
+    let expired = false
+    for _ in 0..100 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_NONE {
+            expired = true
+            break
+        }
+    }
+    assert expired && bw_close(people[host.to_u64()].spot, place)
+    assert visitor_beside(people, b, errands, host.to_u64()) is .Some(_)
+    assert errands.visits[guest.to_u64()].state == VISIT_STAYING
+    assert errands.whiteboard[n3.to_u64()].state == WHITEBOARD_WAITING
+    round_whiteboard_visits(true, true, ["n4"], people, mut errands)
+    let n4 = slot_of(people, "n4").to_u32()
+    assert errands.whiteboard[n4.to_u64()].state == WHITEBOARD_WAITING
+    for name in ["n0", "n1", "n2"] {
+        let at = slot_of(people, name).to_u32()
+        assert errands.whiteboard[at.to_u64()].place != host_place
+    }
+    let left = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if !bw_close(people[host.to_u64()].spot, place) {
+            left = true
+            break
+        }
+    }
+    assert left
+}
+
+test "a whiteboard host stays with a visitor placed clear beyond reach when neighbouring places are held" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(16)
+    admit(mut people, [
+        member("host", "h", "host", true), member("left", "l", "left", true),
+        member("right", "r", "right", true), member("guest", "g", "guest", true),
+    ], 7)
+    let b = building_of(people)
+    let host = slot_of(people, "host").to_u32()
+    let left = slot_of(people, "left").to_u32()
+    let right = slot_of(people, "right").to_u32()
+    let guest = slot_of(people, "guest").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, host)
+    begin_whiteboard_visit(mut errands, left)
+    begin_whiteboard_visit(mut errands, right)
+    let all_staying = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING &&
+            errands.whiteboard[left.to_u64()].state == WHITEBOARD_STAYING &&
+            errands.whiteboard[right.to_u64()].state == WHITEBOARD_STAYING {
+            all_staying = true
+            break
+        }
+    }
+    assert all_staying
+    let host_place = errands.whiteboard[host.to_u64()].place
+    let place = whiteboard_place(host_place.to_u32())
+    begin(mut errands, guest, [host])
+    let guest_staying = false
+    for _ in 0..4000 {
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, host) }
+        if errands.whiteboard[left.to_u64()].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, left) }
+        if errands.whiteboard[right.to_u64()].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, right) }
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[guest.to_u64()].state == VISIT_STAYING {
+            guest_staying = true
+            break
+        }
+    }
+    assert guest_staying
+    let away = std.f32.hypot(
+        body_spot(people[guest.to_u64()]).x - body_spot(people[host.to_u64()]).x,
+        body_spot(people[guest.to_u64()]).z - body_spot(people[host.to_u64()]).z,
+    )
+    assert away > BESIDE_REACH && away < 1.5
+    for i in 0..people.len() {
+        if i == guest.to_u64() || people[i].thread == NOBODY { continue }
+        let gap = std.f32.hypot(
+            body_spot(people[i]).x - body_spot(people[guest.to_u64()]).x,
+            body_spot(people[i]).z - body_spot(people[guest.to_u64()]).z,
+        )
+        assert gap >= BESIDE_MIN - 0.001
+    }
+    assert visitor_beside(people, b, errands, host.to_u64()) is .Some(_)
+
+    errands.whiteboard[host.to_u64()].time = 1.0
+    let expired = false
+    for _ in 0..100 {
+        if errands.whiteboard[left.to_u64()].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, left) }
+        if errands.whiteboard[right.to_u64()].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, right) }
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_NONE {
+            expired = true
+            break
+        }
+    }
+    assert expired
+    let held_steps = 0u64
+    for _ in 0..20 {
+        if errands.whiteboard[left.to_u64()].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, left) }
+        if errands.whiteboard[right.to_u64()].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, right) }
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[guest.to_u64()].state == VISIT_STAYING {
+            assert bw_close(people[host.to_u64()].spot, place)
+            let both = talking(people, b, errands)
+            assert both[host.to_u64()] && both[guest.to_u64()]
+            held_steps += 1
+        }
+    }
+    assert held_steps >= 10
+    let home = desk_in_building(b, people[host.to_u64()].place)
+    let returned = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if bw_close(people[host.to_u64()].spot, home) && people[host.to_u64()].seated == 1.0 {
+            returned = true
+            break
+        }
+    }
+    assert returned
+}
+
+test "a visitor does not arrive while the host is walking to the whiteboard and they talk there" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [
+        member("host", "p", "host", true), member("visitor", "q", "visitor", true),
+    ], 7)
+    let b = building_of(people)
+    let host = slot_of(people, "host").to_u32()
+    let visitor = slot_of(people, "visitor").to_u32()
+    let net = whiteboard_test_network(b)
+    let near = free_point(net, b, people[host.to_u64()], [], people)
+    people[visitor.to_u64()].spot = near
+    people[visitor.to_u64()].goal = near
+    people[visitor.to_u64()].corner = near
+    people[visitor.to_u64()].has_corner = true
+    people[visitor.to_u64()].goal_kind = GOAL_BESIDE
+    people[visitor.to_u64()].seated = 0.0
+    people[visitor.to_u64()].gait = 0.0
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, host)
+    begin(mut errands, visitor, [host])
+    let turned = false
+    let talked = false
+    for _ in 0..6000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_WALKING {
+            assert errands.visits[visitor.to_u64()].state != VISIT_STAYING
+        }
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING {
+            begin_whiteboard_visit(mut errands, host)
+            if people[visitor.to_u64()].goal_kind == GOAL_BESIDE &&
+                errand_arrivals(people, b, errands)[visitor.to_u64()] {
+                turned = true
+            }
+            let both = talking(people, b, errands)
+            if both[host.to_u64()] && both[visitor.to_u64()] { talked = true; break }
+        }
+    }
+    assert turned && talked
+}
+
+test "a visitor whose whiteboard way point goes away chooses a new point and talks without a jump" {
+    let people = bw_people(12)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "a", true),
+        member("host", "p", "a", true), member("guest", "q", "guest", true),
+    ], 7)
+    let b = building_of(people)
+    let host = slot_of(people, "host").to_u32()
+    let guest = slot_of(people, "guest").to_u32()
+    assert at_spot(people[host.to_u64()].spot, Spot { x: 0.62, z: 5.5, heading: 0.0 })
+    let net = whiteboard_test_network(b)
+    let errands = Errands {}
+    begin(mut errands, guest, [host])
+    let away = false
+    let old_goal = Spot { x: 0.0, z: 0.0, heading: 0.0 }
+    for _ in 0..4000 {
+        step_network_people_and_errands(mut people, b, mut net, mut errands, 0.05)
+        let goal = people[guest.to_u64()].goal
+        if errands.visits[guest.to_u64()].state == VISIT_WALKING &&
+            people[guest.to_u64()].goal_kind == GOAL_BESIDE && on_whiteboard_way(goal) &&
+            network_find(net, key_of(goal.x, goal.z)) != NO_NODE {
+            old_goal.x = goal.x
+            old_goal.z = goal.z
+            old_goal.heading = goal.heading
+            away = true
+            break
+        }
+    }
+    assert away
+    build_network(mut net, b, false)
+    round_whiteboard_visits(true, false, [], people, mut errands)
+    let first_step = people[guest.to_u64()].spot
+    step_network_people_and_errands(mut people, b, mut net, mut errands, 0.05)
+    let after_first = people[guest.to_u64()].spot
+    assert std.f32.hypot(after_first.x - first_step.x, after_first.z - first_step.z) <= SPEED * 0.05 + 0.002
+    let now_goal = people[guest.to_u64()].goal
+    assert !spot_same(now_goal, old_goal)
+    assert network_find(net, key_of(now_goal.x, now_goal.z)) != NO_NODE
+    let talked = false
+    for _ in 0..400 {
+        let before = people[guest.to_u64()].spot
+        step_network_people_and_errands(mut people, b, mut net, mut errands, 0.05)
+        let after = people[guest.to_u64()].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.05 + 0.002
+        let both = talking(people, b, errands)
+        if errands.visits[guest.to_u64()].state == VISIT_STAYING &&
+            both[host.to_u64()] && both[guest.to_u64()] {
+            talked = true
+            break
+        }
+    }
+    assert talked
+}
+
