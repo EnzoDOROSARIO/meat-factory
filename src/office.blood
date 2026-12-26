@@ -526,13 +526,13 @@ priv fn admit_shifted_open_ways(before: Building, after: Building, after_ways: W
     let eps: f32 = 0.005
     let old_open = before.rooms[room_index(before, OPEN_SPACE_ROOM_NUMBER)]
     let new_open = after.rooms[room_index(after, OPEN_SPACE_ROOM_NUMBER)]
-    let old_passage_x = (old_open.left + old_open.width).to_f32() + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
+    let old_passage_left = (old_open.left + old_open.width).to_f32()
+    let old_passage_x = old_passage_left + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
     let new_passage_x = (new_open.left + new_open.width).to_f32() + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
     let old_row0 = old_open.far.to_f32() + walkway_z(old_open, 0)
     let new_row0 = new_open.far.to_f32() + walkway_z(new_open, 0)
     let old_last = old_open.far.to_f32() + walkway_z(old_open, old_open.lines.len())
     let new_last = new_open.far.to_f32() + walkway_z(new_open, new_open.lines.len())
-    if spot_on_ways(after_ways, spot) && closed_room_at(after, spot) is .None { return spot }
     for m in 0..MEETING_ROOMS {
         let old_r = before.rooms[room_index(before, meeting_room_number(m))]
         let new_r = after.rooms[room_index(after, meeting_room_number(m))]
@@ -547,26 +547,31 @@ priv fn admit_shifted_open_ways(before: Building, after: Building, after_ways: W
             if closed_room_at(after, moved) is .None { return moved }
         }
     }
+    if spot.x >= old_passage_left - eps &&
+        spot.x <= old_passage_left + MEETING_PASSAGE_WIDTH.to_f32() + eps &&
+        spot.z >= old_row0 - eps && spot.z <= old_last + eps {
+        let z = std.f32.clamp(spot.z + new_open.far.to_f32() - old_open.far.to_f32(), new_row0, new_last)
+        let moved = admit_moved(spot, new_passage_x, z)
+        if closed_room_at(after, moved) is .None { return moved }
+    }
     for n in 0..old_open.lines.len() + 1 {
         let old_z = old_open.far.to_f32() + walkway_z(old_open, n)
         if std.f32.abs(spot.z - old_z) < eps {
-            let new_n = std.num.min(n, new_open.lines.len())
+            let shifted_z = spot.z + new_open.far.to_f32() - old_open.far.to_f32()
+            let new_n = 0u64
+            let least = std.f32.abs(shifted_z - new_row0)
+            for k in 1..new_open.lines.len() + 1 {
+                let distance = std.f32.abs(shifted_z - (new_open.far.to_f32() + walkway_z(new_open, k)))
+                if distance < least {
+                    least = distance
+                    new_n = k
+                }
+            }
             let new_z = new_open.far.to_f32() + walkway_z(new_open, new_n)
             let x = std.f32.clamp(spot.x, 0.5, new_passage_x)
             let moved = Spot { x: x, z: new_z, heading: spot.heading }
             if closed_room_at(after, moved) is .None { return moved }
         }
-    }
-    if std.f32.abs(spot.x - old_passage_x) < eps && spot.z >= old_row0 - eps && spot.z <= old_last + eps {
-        let old_block_top = before.depth.to_f32() - (MEETING_ROOMS * MEETING_DEPTH).to_f32()
-        let z_shift = if spot.z >= old_block_top - eps {
-            after.depth.to_f32() - before.depth.to_f32()
-        } else {
-            new_open.far.to_f32() - old_open.far.to_f32()
-        }
-        let z = std.f32.clamp(spot.z + z_shift, new_row0, new_last)
-        let moved = admit_moved(spot, new_passage_x, z)
-        if closed_room_at(after, moved) is .None { return moved }
     }
     spot
 }

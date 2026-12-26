@@ -619,6 +619,51 @@ test "an old passage point does not land in a meeting room when the plan changes
     assert spot_on_ways(ways(after), shifted)
 }
 
+test "a walker in the passage keeps its z when the lines shrink" {
+    let before_places: Vec<Place> = []
+    for island in 0..5u32 {
+        before_places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
+    }
+    let before = building_for(before_places, 0)
+    assert before.width == 14 && before.depth == 10
+    assert before.rooms[0].far == 3 && before.rooms[0].lines.len() == 2
+    let after_places: Vec<Place> = []
+    for island in 0..2u32 {
+        after_places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
+    }
+    let after = building_for(after_places, 0)
+    assert after.width == 11 && after.depth == 10
+    assert after.rooms[0].far == 3 && after.rooms[0].lines.len() == 1
+    let old = Spot { x: 9.25, z: 5.5, heading: 0.0 }
+    assert room_at(before, old) is .None
+    assert spot_on_ways(ways(before), old)
+    let moved = admit_shifted_open_ways(before, after, ways(after), old)
+    assert test_closed_room_at(after, moved) is .None
+    assert at_spot(moved, Spot { x: 6.5, z: 5.5, heading: 0.0 })
+    assert spot_on_ways(ways(after), moved)
+}
+
+test "a person on a middle row outside the passage moves to the nearest new row" {
+    let before_places: Vec<Place> = []
+    for island in 0..5u32 {
+        before_places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
+    }
+    let before = building_for(before_places, 0)
+    let after_places: Vec<Place> = []
+    for island in 0..2u32 {
+        after_places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
+    }
+    let after = building_for(after_places, 0)
+    assert before.rooms[0].lines.len() == 2 && after.rooms[0].lines.len() == 1
+    let old = Spot { x: 4.0, z: 5.5, heading: 0.0 }
+    assert room_at(before, old) is .Some(OPEN_SPACE_ROOM_NUMBER)
+    assert spot_on_ways(ways(before), old)
+    let moved = admit_shifted_open_ways(before, after, ways(after), old)
+    assert test_closed_room_at(after, moved) is .None
+    assert at_spot(moved, Spot { x: 4.0, z: 3.78, heading: 0.0 })
+    assert spot_on_ways(ways(after), moved)
+}
+
 test "an old later open row moves to the new row instead of a meeting room" {
     let people = admit_people(20)
     let members = five_one_person_teams()
@@ -783,12 +828,48 @@ test "after a plan change nobody lands in a closed room they were not in before"
                     }
                     .None => {
                         let shifted = admit_shifted_open_ways(before, after, after_ways, spot)
-                        if spot_on_ways(after_ways, shifted) && closed_room_at(after, shifted) is .None {
+                        let out = if spot_on_ways(after_ways, shifted) && closed_room_at(after, shifted) is .None {
                             shifted
                         } else {
                             let hit = nearest_way_point(after, after_ways, shifted, .None)
                             admit_moved(spot, hit.x, hit.z)
                         }
+                        if spot.z >= row0 - 0.005 && spot.z <= last + 0.005 {
+                            let after_open = after.rooms[0]
+                            let after_passage_x = (after_open.left + after_open.width).to_f32() +
+                                MEETING_PASSAGE_WIDTH.to_f32() * 0.5
+                            let after_row0 = after_open.far.to_f32() + walkway_z(after_open, 0)
+                            let after_last = after_open.far.to_f32() +
+                                walkway_z(after_open, after_open.lines.len())
+                            let shifted_z = spot.z + after_open.far.to_f32() - open.far.to_f32()
+                            let passage_left = (open.left + open.width).to_f32()
+                            let in_passage = spot.x >= passage_left - 0.005 &&
+                                spot.x <= passage_left + MEETING_PASSAGE_WIDTH.to_f32() + 0.005
+                            let nearest = std.f32.INFINITY
+                            if in_passage {
+                                let passage = Spot {
+                                    x: after_passage_x,
+                                    z: std.f32.clamp(shifted_z, after_row0, after_last),
+                                    heading: 0.0,
+                                }
+                                if closed_room_at(after, passage) is .None && spot_on_ways(after_ways, passage) {
+                                    nearest = std.f32.min(nearest, std.f32.abs(passage.z - shifted_z))
+                                }
+                            }
+                            for n in 0..after_open.lines.len() + 1 {
+                                let row_z = after_open.far.to_f32() + walkway_z(after_open, n)
+                                let row = Spot {
+                                    x: std.f32.clamp(spot.x, 0.5, after_passage_x),
+                                    z: row_z,
+                                    heading: 0.0,
+                                }
+                                if closed_room_at(after, row) is .None && spot_on_ways(after_ways, row) {
+                                    nearest = std.f32.min(nearest, std.f32.abs(row_z - shifted_z))
+                                }
+                            }
+                            assert std.f32.abs(out.z - shifted_z) <= nearest + 0.005
+                        }
+                        out
                     }
                 }
                 assert spot_on_ways(after_ways, moved)
