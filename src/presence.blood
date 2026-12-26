@@ -1,12 +1,14 @@
-/// Who is in the office: the threads whose agent works, the ones the viewer pinned, and the idle ones, which NOTREcode's
-/// thread list shows under "Earlier" above the folded "Done".
+/// Who is in the office: the threads whose agent works, the ones the viewer pinned, the idle ones, which NOTREcode's
+/// thread list shows under "Earlier" above the folded "Done", and the threads above any of them that work, including
+/// for a while after the work below stops.
 ///
 /// Only the page can ask the server, so a round is a conversation: `first_question`, then `answer` for every reply, each
 /// giving the next question. What Blood has to remember travels along as `Notes`.
 ///
 /// - A subagent that a CLI (Claude Code) started by itself has a thread but no run, so `runs.list` misses it:
-///   `threads.counts` names the subagents that work or wait, and their facts say which of the two.
-/// - A thread with a subagent at work below it is there too, also when its own agent does nothing: they are one team.
+///   `threads.counts` names the subagents that work or wait, and their ancestors are at work too.
+/// - A thread with something working below it is at work too, also when its own agent does nothing: they are one team.
+///   When nothing below it or in it works any more, it stays at work for `DELAY_ROUNDS` rounds.
 /// - No operation lists the pinned or the idle threads, and asking every thread for its facts is too much for every
 ///   round, so that happens only when the server counts more of them than are known.
 namespace meat_factory
@@ -29,6 +31,10 @@ pub enum Stage {
 @derive(std.Json)
 pub struct Kin { thread: str, parent: Option<str>, pinned: bool }
 
+/// A thread that stays at work after the work below it stopped, and the rounds left before it stops.
+@derive(std.Json)
+priv struct Hold { thread: str, rounds: u64 }
+
 @derive(std.Json)
 pub struct Thread { id: str, project: Option<str> }
 
@@ -48,6 +54,8 @@ pub struct Notes {
     stage: Stage
     /// The threads that are in the office without working: pinned or idle.
     resting: Vec<str>
+    /// Threads that stay at work for a while after the work below them stopped, and the rounds left.
+    held: Vec<Hold>
     /// How many of them the server counted when `resting` was read, and in this round.
     resting_count: u64
     counted: u64
@@ -81,6 +89,8 @@ pub struct Answer {
 
 /// Between two rounds.
 priv const ROUND_WAIT: u32 = 2000
+/// Rounds a thread stays at work after nothing below it works any more.
+priv const DELAY_ROUNDS: u64 = 15
 /// The most threads `threads.facts`, `threads.many` and `threads.list` take or give at once.
 priv const THREADS_LIMIT: u64 = 100
 
@@ -127,7 +137,7 @@ priv struct ThreadsInput { threads: Vec<str> }
 @derive(std.Json)
 priv struct PageInput { limit: u64, @std.Json(omit_empty) cursor: Option<str> }
 
-priv fn round(move resting: Vec<str>, resting_count: u64, wait: u32) -> Question {
+priv fn round(move resting: Vec<str>, resting_count: u64, move held: Vec<Hold>, wait: u32) -> Question {
     Question {
         operation: "runs.list",
         input: "{\"states\":[\"running\"],\"limit\":1000}",
@@ -135,6 +145,7 @@ priv fn round(move resting: Vec<str>, resting_count: u64, wait: u32) -> Question
         notes: Notes {
             stage: .Runs,
             resting: resting,
+            held: held,
             resting_count: resting_count,
             counted: 0,
             working: [],
@@ -148,10 +159,10 @@ priv fn round(move resting: Vec<str>, resting_count: u64, wait: u32) -> Question
     }
 }
 
-pub fn first_question() -> Question { round([], 0, 0) }
+pub fn first_question() -> Question { round([], 0, [], 0) }
 
 /// Starts over after a question the server did not answer (it restarts): until a round completes, everyone stays.
-pub fn unanswered(move notes: Notes) -> Question { round(notes.resting, notes.resting_count, ROUND_WAIT) }
+pub fn unanswered(move notes: Notes) -> Question { round(notes.resting, notes.resting_count, notes.held, ROUND_WAIT) }
 
 priv fn add_new(mut threads: Vec<str>, thread: str) {
     if !threads.contains(thread) { threads.push(thread.clone()) }
@@ -182,22 +193,81 @@ priv fn kin_of(family: [Kin], thread: str) -> Option<Kin> {
     .None
 }
 
-/// Everyone who is there: who works, who rests, and the threads above the ones who work.
-priv fn everyone(notes: Notes) -> Vec<str> {
-    let all = notes.working.clone()
-    for thread in notes.resting { add_new(mut all, thread) }
-    for thread in notes.working {
-        let below = thread.clone()
-        loop {
-            let .Some(kin) = kin_of(notes.family, below) else { break }
-            let .Some(parent) = kin.parent else { break }
-            // Who is there already is there with the ones above them, or is climbed from on their own.
-            if all.contains(parent) { break }
-            all.push(parent.clone())
-            below = parent
-        }
+/// Whether `below` is strictly below `thread` in `family`, ending when parents form a circle.
+priv fn below_in(family: [Kin], thread: str, below: str) -> bool {
+    let at = below.clone()
+    let steps: u64 = 0
+    loop {
+        if steps > family.len() { return false }
+        let .Some(kin) = kin_of(family, at) else { return false }
+        let .Some(parent) = kin.parent else { return false }
+        if parent == thread { return true }
+        at = parent
+        steps += 1
+    }
+}
+
+/// These threads and every one above them in `family`, each once.
+priv fn climbed(working: [str], family: [Kin]) -> Vec<str> {
+    let all: Vec<str> = []
+    for thread in working { add_new(mut all, thread) }
+    let i: u64 = 0
+    while i < all.len() {
+        let at = all[i].clone()
+        i += 1
+        let .Some(kin) = kin_of(family, at) else { continue }
+        let .Some(parent) = kin.parent else { continue }
+        add_new(mut all, parent)
     }
     all
+}
+
+/// Whether one of `working` is below `thread` in `family`.
+priv fn has_below(family: [Kin], working: [str], thread: str) -> bool {
+    for other in working {
+        if other != thread && below_in(family, thread, other) { return true }
+    }
+    false
+}
+
+/// Who works this round: the ones at work, the ones still held, and every thread above them.
+priv fn working_now(notes: Notes) -> Vec<str> {
+    let all = notes.working.clone()
+    for hold in notes.held { add_new(mut all, hold.thread) }
+    climbed(all, notes.family)
+}
+
+/// Everyone who is there: who works, who rests, and the threads above the ones who work.
+priv fn everyone(notes: Notes) -> Vec<str> {
+    let all = working_now(notes)
+    for thread in notes.resting { add_new(mut all, thread) }
+    all
+}
+
+priv fn held_by(holds: [Hold], thread: str) -> bool {
+    for hold in holds { if hold.thread == thread { return true } }
+    false
+}
+
+/// The holds for the next round: fifteen more for a thread that works or has something working below it,
+/// one fewer for the others, and new ones for every thread with something working below it.
+priv fn next_holds(notes: Notes) -> Vec<Hold> {
+    let next: Vec<Hold> = []
+    for hold in notes.held {
+        let active = notes.working.contains(hold.thread)
+            || has_below(notes.family, notes.working, hold.thread)
+        if active {
+            next.push(Hold { thread: hold.thread.clone(), rounds: DELAY_ROUNDS })
+        } else if hold.rounds > 1 {
+            next.push(Hold { thread: hold.thread.clone(), rounds: hold.rounds - 1 })
+        }
+    }
+    for thread in notes.working {
+        if has_below(notes.family, notes.working, thread) && !held_by(notes.held, thread) {
+            next.push(Hold { thread: thread.clone(), rounds: DELAY_ROUNDS })
+        }
+    }
+    next
 }
 
 /// The top of `thread`'s team: the last one above it who is there, or the first who is pinned.
@@ -214,7 +284,9 @@ priv fn lead_of(thread: str, family: [Kin], present: Vec<str>) -> str {
 }
 
 priv fn complete(move notes: Notes) -> Answer {
-    let present = everyone(notes)
+    let working = working_now(notes)
+    let present = working.clone()
+    for thread in notes.resting { add_new(mut present, thread) }
     let members: Vec<Member> = []
     for thread in present {
         let project = ""
@@ -224,10 +296,11 @@ priv fn complete(move notes: Notes) -> Answer {
             project: project,
             lead: lead_of(thread, notes.family, present),
             pinned: if kin_of(notes.family, thread) is .Some(kin) { kin.pinned } else { false },
-            working: notes.working.contains(thread),
+            working: working.contains(thread),
         })
     }
-    Answer { next: round(notes.resting, notes.resting_count, ROUND_WAIT), present: .Some(members) }
+    let held = next_holds(notes)
+    Answer { next: round(notes.resting, notes.resting_count, held, ROUND_WAIT), present: .Some(members) }
 }
 
 /// Asks about the next threads, or goes on when there are none left.
@@ -261,6 +334,7 @@ priv fn after_facts(move notes: Notes) -> Answer {
     }
     notes.resting = notes.still_resting.clone()
     notes.resting_count = notes.counted
+    notes.working = climbed(notes.working, notes.family)
     notes.stage = .Projects
     notes.unasked = everyone(notes)
     ask_threads(move notes)
@@ -288,9 +362,14 @@ pub fn answer(move notes: Notes, reply: [u8]) -> Answer fails { std.json.Bad } {
             }
             notes.unasked = notes.resting.clone()
             for thread in notes.working { add_new(mut notes.unasked, thread) }
+            for hold in notes.held { add_new(mut notes.unasked, hold.thread) }
             for subagent in counts.activeSubagents {
+                add_new(mut notes.working, subagent.thread)
                 add_new(mut notes.unasked, subagent.thread)
-                for thread in subagent.ancestors { add_new(mut notes.unasked, thread) }
+                for thread in subagent.ancestors {
+                    add_new(mut notes.working, thread)
+                    add_new(mut notes.unasked, thread)
+                }
             }
             notes.stage = .Known
             ask_threads(move notes)
