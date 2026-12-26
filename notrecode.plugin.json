@@ -1,0 +1,11 @@
+{
+  "id": "meat-factory",
+  "name": "Meat factory",
+  "description": "Every working agent, as a person walking around an office.",
+  "version": "0.1.0",
+  "entry": "plugin/meat-factory.plugin.ts",
+  "capabilities": {
+    "operations": ["ui.contributions", "ui.module"],
+    "permissions": []
+  }
+}

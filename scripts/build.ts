@@ -1,0 +1,42 @@
+/**
+ * Builds `plugin/ui/office.js`, the one file NOTREcode loads into its page: `src/office.blood` compiled to WebAssembly,
+ * and the characters' textures, carried in base64 because the page may only load a plugin's `.js`, followed by
+ * `web/office.js`.
+ */
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+const root = join(import.meta.dirname, '..')
+const wasm = join(root, 'build/office.wasm')
+
+const has = (command: string) => spawnSync('which', [command]).status === 0
+
+mkdirSync(join(root, 'build'), { recursive: true })
+mkdirSync(join(root, 'plugin/ui'), { recursive: true })
+
+execFileSync(
+  has('blood') ? 'blood' : join(homedir(), '.blood/bin/blood'),
+  ['build', 'meat_factory', '--emit', 'cdylib', '--target', 'wasm32-unknown-unknown', '-o', wasm],
+  {
+    cwd: root,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      ...(has('wasm-ld') || process.env.BLOOD_WASM_LD !== undefined ? {} : { BLOOD_WASM_LD: join(root, 'scripts/wasm-ld') }),
+    },
+  },
+)
+const base64 = (path: string) => readFileSync(path).toString('base64')
+const textures = join(root, 'assets/blocky-characters')
+const characters = readdirSync(textures).filter(file => file.endsWith('.png')).sort()
+
+writeFileSync(
+  join(root, 'plugin/ui/office.js'),
+  [
+    `const officeWasm = '${base64(wasm)}'`,
+    `const characterTextures = ${JSON.stringify(characters.map(file => base64(join(textures, file))))}`,
+    readFileSync(join(root, 'web/office.js'), 'utf8'),
+  ].join('\n'),
+)

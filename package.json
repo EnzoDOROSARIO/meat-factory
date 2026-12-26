@@ -1,0 +1,13 @@
+{
+  "name": "meat-factory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A NOTREcode plugin: every working agent is a little person walking around an office, drawn with WebGL from Blood.",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

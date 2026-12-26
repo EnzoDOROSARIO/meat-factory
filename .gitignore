@@ -1,0 +1,12 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+node_modules/
+build/
+plugin/ui/
+plugin/node_modules/

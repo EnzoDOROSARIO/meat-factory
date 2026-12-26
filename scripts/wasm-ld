@@ -1,0 +1,7 @@
+#!/bin/sh
+# Rust ships LLVM's linker but not under the name Blood looks for, so this runs it as `wasm-ld`.
+# scripts/build.ts uses it only when no real `wasm-ld` is on the PATH (`brew install lld` gives you one).
+sysroot=$(rustc --print sysroot) || exit 1
+host=$(rustc --print host-tuple) || exit 1
+export DYLD_LIBRARY_PATH="$sysroot/lib"
+exec "$sysroot/lib/rustlib/$host/bin/rust-lld" -flavor wasm "$@"
