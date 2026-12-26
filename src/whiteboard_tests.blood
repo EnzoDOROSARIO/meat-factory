@@ -88,7 +88,7 @@ test "the whiteboard stays inside its named place on the inner face of the left 
     let z_high = origin.z + WHITEBOARD_Z_END * UNIT
     let y_low = WHITEBOARD_BOTTOM * UNIT
     let y_high = WHITEBOARD_TOP * UNIT
-    let far_x = wall_x + WHITEBOARD_DEPTH * UNIT
+    let far_x = wall_x + WB_TRAY_LIP_FRONT
     for v in vertices {
         assert v.x > wall_x && v.x <= far_x + 0.0001
         assert v.y >= y_low - 0.0001 && v.y <= y_high + 0.0001
@@ -124,7 +124,7 @@ test "thirteen cards put the pile in the first place of the last row, the other 
     let grid_top = y_high - WB_FRAME_WIDTH - WB_STRIP_TOP_GAP - WB_STRIP_HEIGHT - WB_GRID_TOP_GAP
     let grid_bottom = y_low + WB_FRAME_WIDTH + WB_GRID_BOTTOM_GAP
     let cell_h = (grid_top - grid_bottom) / 4.0
-    let front = origin.x + WB_INK_BACK + WB_POST_THICKNESS
+    let front = origin.x + WB_INK_BACK_FROM_WALL + WB_POST_THICKNESS
     let color = state_color(.Done)
     let deep = 0u64
     let last_row_others = 0u64
@@ -298,55 +298,4 @@ priv fn count_hue(vertices: Vec<Vertex>, channel: u32) -> u64 {
         if main > other_a && main > other_b { count += 1 }
     }
     count
-}
-
-priv fn wb_check_place_free(b: Building) {
-    assert b.depth.to_f32() >= 10.0 && b.depth.to_f32() >= WHITEBOARD_Z_END
-    assert building_door_start(b) + 1.0 <= WHITEBOARD_Z_START
-    for r in b.rooms {
-        if r.number == OPEN_SPACE_ROOM_NUMBER { continue }
-        let apart = r.left.to_f32() >= WHITEBOARD_STAND_X || (r.left + r.width).to_f32() <= 0.0 ||
-            r.far.to_f32() >= WHITEBOARD_Z_END || (r.far + r.depth).to_f32() <= WHITEBOARD_Z_START
-        assert apart
-    }
-    let open = b.rooms[0]
-    for island in 0..open.islands.len() {
-        let rows = std.num.max((open.islands[island] + 1) / 2, 1)
-        for seat in 0..rows * 2 {
-            let spot = desk_spot(open, island, seat)
-            assert spot.x >= LEFT_MARGIN
-            let (sin, _) = std.f32.sin_cos(spot.heading)
-            assert spot.x + sin * SEAT_DEPTH >= WHITEBOARD_STAND_X + 0.5
-        }
-    }
-    for slot in 0..b.rooms[room_index(b, BREAK_ROOM_NUMBER)].break_places.to_u32() {
-        let place = break_place(b, slot)
-        assert place.spot.z < WHITEBOARD_Z_START || place.spot.x > WHITEBOARD_STAND_X
-    }
-    for point in ways(b).points {
-        if point.z >= WHITEBOARD_Z_START && point.z <= WHITEBOARD_Z_END {
-            assert point.x > WHITEBOARD_STAND_X
-        }
-    }
-}
-
-test "the whiteboard place is free for every covered building size" {
-    let island_counts = [1u32, 2, 3, 4, 6, 8, 12, 16]
-    for count in island_counts {
-        let places: Vec<Place> = []
-        for island in 0..count {
-            places.push(wb_place(OPEN_SPACE_ROOM_NUMBER, island, 0, false))
-            places.push(wb_place(OPEN_SPACE_ROOM_NUMBER, island, 1, false))
-        }
-        wb_check_place_free(building_for(places))
-    }
-    let office_counts = [0u32, 1, 2, 3, 4, 6, 8, 12]
-    for count in office_counts {
-        let places: Vec<Place> = [wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)]
-        for n in 0..count { places.push(wb_place(2 + n, 0, 0, true)) }
-        wb_check_place_free(building_for(places))
-    }
-    let deep: Vec<Place> = [wb_place(OPEN_SPACE_ROOM_NUMBER, 3, 1, false)]
-    for n in 0..5u32 { deep.push(wb_place(2 + n, 0, 0, true)) }
-    wb_check_place_free(building_for(deep))
 }

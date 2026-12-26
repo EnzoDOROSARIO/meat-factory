@@ -26,7 +26,6 @@ priv struct FakeServer {
     /// How many operations it ran.
     asked: u64
     operations: Vec<str>
-    /// The reply of `meat-factory.board`; empty stands for a failed or missing operation.
     board_reply: str
 }
 
@@ -194,15 +193,17 @@ priv fn reply(s: FakeServer, operation: str, input: str) -> str fails { std.json
     std.json.encode(Threads { threads: page, next: if end < live.len() { .Some("$end") } else { .None } })
 }
 
-/// Runs a round from the question in `next`, leaves the next round's there, and gives who is there and the board.
-priv fn round_end(mut s: FakeServer, mut next: Question) -> (Vec<Member>, Option<Board>) fails { std.json.Bad, std.Malformed, std.Overflow } {
+priv fn notes_through_json(notes: Notes) -> Notes fails { std.json.Bad } {
+    std.json.decode<Notes>(std.json.encode(notes))?
+}
+
+priv fn whole_round(mut s: FakeServer, mut next: Question) -> (Vec<Member>, Option<Board>) fails { std.json.Bad, std.Malformed, std.Overflow } {
     s.asked = 0
     s.operations = []
     loop {
         s.asked += 1
         s.operations.push(next.operation.clone())
-        // The page carries the notes as JSON.
-        let notes = std.json.decode<Notes>(std.json.encode(next.notes))?
+        let notes = notes_through_json(next.notes)?
         let answered = answer(move notes, reply(s, next.operation, next.input)?, s.now)?
         next = answered.next
         if answered.present is .Some(present) { return (present.clone(), answered.board) }
@@ -212,7 +213,7 @@ priv fn round_end(mut s: FakeServer, mut next: Question) -> (Vec<Member>, Option
 
 /// Runs a round from the question in `next`, leaves the next round's there, and gives who is there.
 priv fn members(mut s: FakeServer, mut next: Question) -> Vec<Member> fails { std.json.Bad, std.Malformed, std.Overflow } {
-    let (present, _) = round_end(mut s, mut next)?
+    let (present, _) = whole_round(mut s, mut next)?
     present
 }
 
@@ -1323,7 +1324,7 @@ test "a pinned lead waiting on a timer and its parent stay working" {
 test "the Board stage asks between Projects and Mail and reads its answer in state order" {
     let (s, next) = resting_executor()?
     s.board_reply = "{\"columns\":[{\"category\":\"todo\",\"cards\":3},{\"category\":\"doing\",\"cards\":2},{\"category\":\"backlog\",\"cards\":1},{\"category\":\"someday\",\"cards\":9},{\"category\":\"done\",\"cards\":50}],\"visits\":[{\"thread\":\"x\",\"change\":7,\"at\":1798300000000}]}"
-    let (present, board) = round_end(mut s, mut next)?
+    let (present, board) = whole_round(mut s, mut next)?
     assert present.len() == 2
     assert operation_count(s.operations, "meat-factory.board") == 1
     assert std.text.join(s.operations, ",") == "runs.list,threads.counts,threads.facts,threads.many,meat-factory.board,agents.read"
@@ -1342,7 +1343,7 @@ test "a failed or unreadable Board answer goes on to Mail and keeps the people" 
         s.runs = ["t0"]
         s.board_reply = bad.clone()
         let next = first_question()
-        let (present, board) = round_end(mut s, mut next)?
+        let (present, board) = whole_round(mut s, mut next)?
         assert present.len() == 1 && present[0].thread == "t0"
         assert board.is_none()
         assert operation_count(s.operations, "meat-factory.board") == 1
@@ -1354,7 +1355,7 @@ test "a failed or unreadable Board answer goes on to Mail and keeps the people" 
 test "a Board answer with no columns is known and empty, not unknown" {
     let s = server()
     let next = first_question()
-    let (present, board) = round_end(mut s, mut next)?
+    let (present, board) = whole_round(mut s, mut next)?
     assert present.len() == 1
     assert board.is_some()
     let b = board ?? no_board()

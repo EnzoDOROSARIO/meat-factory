@@ -165,17 +165,11 @@ pub fn break_place(b: Building, slot: u32) -> BreakPlace {
 
 pub fn building_door_start(b: Building) -> f32 { b.rooms[0].far.to_f32() + 1.0 }
 
-/// The whiteboard on the left wall, in plan units: just past the entrance door, toward the near wall.
 pub const WHITEBOARD_Z_START: f32 = 5.5
 pub const WHITEBOARD_Z_END: f32 = 8.5
-/// Its bottom and top above the floor, in plan units, under the wall's 1.29.
 pub const WHITEBOARD_BOTTOM: f32 = 0.45
-pub const WHITEBOARD_TOP: f32 = 1.15
-/// How far the board, its tray and its markers come out from the left wall.
-pub const WHITEBOARD_DEPTH: f32 = 0.05
-/// Where someone stands before it, between the wall and the first aisle, facing it.
-pub const WHITEBOARD_STAND_X: f32 = 0.35
-pub const WHITEBOARD_HEADING: f32 = -std.f32.HALF_PI
+priv const WHITEBOARD_TOP_GAP: f32 = 0.14
+pub const WHITEBOARD_TOP: f32 = WALL_HEIGHT - WHITEBOARD_TOP_GAP
 
 pub fn building_door(b: Building) -> Spot {
     Spot { x: 0.0, z: building_door_start(b) + 0.5, heading: std.f32.HALF_PI }

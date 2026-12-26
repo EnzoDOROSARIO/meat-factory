@@ -1,4 +1,3 @@
-/// Reads the reply of `meat-factory.board` into what the whiteboard draws, and keeps it across the questions of a round.
 namespace meat_factory
 
 @derive(std.Json)
@@ -7,7 +6,6 @@ pub struct BoardNote {
     present: Vec<bool>
 }
 
-/// The whiteboard answer in `reply`, or none when it is not readable.
 pub fn read_board_reply(reply: [u8]) -> Option<Board> {
     parse_board_reply(reply) catch { std.json.Bad { .. } => .None }
 }
@@ -22,7 +20,7 @@ priv fn parse_board_reply(reply: [u8]) -> Option<Board> fails { std.json.Bad } {
         let category = column.str_or("category", "")?
         let count = column.u64_or("cards", 0)?
         let .Some(slot) = slot_of_name(category) else { continue }
-        let cap = (COLUMN_ROOM + 1).to_u64()
+        let cap = COLUMN_OVERFLOW.to_u64()
         let capped = std.num.min(count, cap)
         cards[slot] = std.num.min(cards[slot] + capped, cap)
         present[slot] = true

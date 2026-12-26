@@ -119,7 +119,7 @@ Then the clone can be deleted. Meat factory disappears from ⌘K while NOTREcode
 
 ## What it reads
 
-While the office is open, it asks your NOTREcode server which agents work, which are idle or pinned, which project they belong to, and who wrote to whom and when. The server's answer about messages also contains their text; the plugin does not use it, show it or keep it. The names of your projects are the only thing of yours that is written in the office. With the whiteboard on, the server also counts the cards of your Board by state, and only these numbers go to the office; the server keeps in memory which thread changed the Board, and the office page does not use it yet. The choice of the whiteboard option is stored in NOTREcode's data folder on your machine. Nothing is sent anywhere else.
+While the office is open, it asks your NOTREcode server which agents work, which are idle or pinned, which project they belong to, and who wrote to whom and when. The server's answer about messages also contains their text; the plugin does not use it, show it or keep it. The names of your projects are the only thing of yours that is written in the office. With the whiteboard on, the server also counts the cards of your Board by state, and only these numbers go to the office. While the whiteboard is on, the server also keeps in memory, for one minute, which thread changed the Board. The choice of the whiteboard option is stored in NOTREcode's data folder on your machine. Nothing is sent anywhere else.
 
 ## Limits
 

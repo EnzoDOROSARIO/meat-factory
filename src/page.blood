@@ -432,7 +432,7 @@ priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, P
     let written = upload_signs_and_measure_texts(signs)
     office.signs = signs_key(signs)
     office.talk_signs = talk_signs(b, signs, written.clone())
-    let furniture = furnish(load_kit(), b, signs, written, office.board.shown != 0)
+    let furniture = furnish(load_kit(), b, signs, written, has_columns(office.board))
     office.solid_vertices = furniture.solid.len().to_u32()
     office.glass_vertices = furniture.glass.len().to_u32()
     let cast = furniture.cast.to_u32()
@@ -454,7 +454,6 @@ priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, P
     fill_whiteboard(mut office, b, board)
 }
 
-/// Fills the whiteboard's own buffer from `board` at the place `b` has for it.
 priv fn fill_whiteboard(mut office: Office, b: Building, board: Board) needs { WebGl } {
     let vertices = whiteboard_vertices(b, board)
     let count = vertices.len().to_u32()
@@ -464,14 +463,15 @@ priv fn fill_whiteboard(mut office: Office, b: Building, board: Board) needs { W
     office.whiteboard_vertices = count
 }
 
-/// Shows `board` on the whiteboard; gives whether it came or went, so the wall behind it is furnished again.
-pub fn show_board(mut office: Office, board: Board) -> bool needs { WebGl } {
-    if office.board == board { return false }
-    let before = office.board.shown != 0
-    let after = board.shown != 0
+pub type BoardCameOrWent = bool where true
+
+pub fn show_board(mut office: Office, board: Board) -> BoardCameOrWent needs { WebGl } {
+    if office.board == board { return BoardCameOrWent(false) }
+    let before = has_columns(office.board)
+    let after = has_columns(board)
     office.board = board
     fill_whiteboard(mut office, building_of(office.people), board)
-    before != after
+    BoardCameOrWent(before != after)
 }
 
 priv fn send(question: Question) needs { Page } {
@@ -519,7 +519,6 @@ pub struct Office {
     network: Network
     errands: Errands
     talk_signs: TalkSigns
-    /// The Board shown on the whiteboard; all zeros is one with no columns.
     board: Board
     reduced: bool
 }
@@ -712,8 +711,8 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32, se
                 round_errands(animated, a.errands, office.people, mut office.errands)
                 let after = building_of(office.people)
                 let signs = signs_of(after, office.people, members)
-                let hung = if a.board is .Some(board) { show_board(mut office, board) } else { false }
-                if after != before || hung {
+                let board_came_or_went = if a.board is .Some(board) { show_board(mut office, board) } else { BoardCameOrWent(false) }
+                if after != before || board_came_or_went {
                     move_to(mut office, after, signs)
                     build_network(mut office.network, after)
                 } else if signs_key(signs) != office.signs {
