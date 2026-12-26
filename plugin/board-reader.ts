@@ -1,13 +1,7 @@
 import { Effect, Option, Schema, Semaphore } from 'effect'
 import type { KernelShape } from '@notrecode/kernel/kernel-service'
-
-export const CATEGORY_ORDER = ['backlog', 'todo', 'doing', 'review', 'done'] as const
-export type BoardCategory = (typeof CATEGORY_ORDER)[number]
-
-export interface BoardColumnCount {
-  readonly category: BoardCategory
-  readonly cards: number
-}
+import { BOARD_CATEGORY_ORDER } from './contracts.ts'
+import type { BoardCategory, BoardColumnCount } from './contracts.ts'
 
 const MAX_AGE_MS = 10_000
 const LIST_LIMIT = 1000
@@ -20,7 +14,7 @@ type BacklogListReply = typeof BacklogListReply.Type
 
 const decodeList = Schema.decodeUnknownEffect(BacklogListReply)
 
-const isCategory = (value: string): value is BoardCategory => (CATEGORY_ORDER as ReadonlyArray<string>).includes(value)
+const isCategory = (value: string): value is BoardCategory => (BOARD_CATEGORY_ORDER as ReadonlyArray<string>).includes(value)
 
 export const makeBoardReader = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1)
@@ -61,7 +55,7 @@ export const makeBoardReader = Effect.gen(function* () {
           cardsByCategory.set(category, cards)
         }
       }
-      return CATEGORY_ORDER.filter(category => idsByCategory.has(category)).map(category => ({
+      return BOARD_CATEGORY_ORDER.filter(category => idsByCategory.has(category)).map(category => ({
         category,
         cards: cardsByCategory.get(category) ?? 0,
       }))
@@ -75,11 +69,13 @@ export const makeBoardReader = Effect.gen(function* () {
         Effect.gen(function* () {
           const again = Date.now()
           if (!dirty && cached !== undefined && again - readAt < MAX_AGE_MS) return cached
+          dirty = false
           const result = yield* readCounts(kernel).pipe(Effect.option)
           if (Option.isSome(result)) {
             cached = result.value
             readAt = Date.now()
-            dirty = false
+          } else {
+            dirty = true
           }
           return cached ?? []
         }),

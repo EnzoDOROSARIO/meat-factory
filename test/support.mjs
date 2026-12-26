@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-export const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
-export const findNotrecode = () => {
+const findNotrecode = () => {
   const candidates = [process.env.NOTRECODE_SOURCE]
   for (let dir = root; ; dir = dirname(dir)) {
     candidates.push(join(dir, 'NOTREcode'), join(dir, '..', 'NOTREcode'))
@@ -25,22 +25,29 @@ export const findNotrecode = () => {
 }
 
 export const notrecode = findNotrecode()
-if (notrecode === undefined) throw new Error('NOTREcode sources are not here')
+export const skip = notrecode === undefined
+  ? 'NOTREcode packages are not here: @notrecode/runtime-contracts/ui-contribution cannot be loaded'
+  : false
 
-const kernelRequire = createRequire(join(notrecode, 'packages/kernel/package.json'))
-const fromFile = (path) => import(pathToFileURL(path).href)
+const modules = notrecode === undefined ? undefined : await (async () => {
+  const kernelRequire = createRequire(join(notrecode, 'packages/kernel/package.json'))
+  const fromFile = path => import(pathToFileURL(path).href)
+  const effect = await fromFile(kernelRequire.resolve('effect'))
+  const NodeServices = await fromFile(kernelRequire.resolve('@effect/platform-node/NodeServices'))
+  const { makeKernel } = await fromFile(join(notrecode, 'packages/kernel/src/kernel.ts'))
+  const { defineOperation } = await fromFile(join(notrecode, 'packages/kernel/src/operation.ts'))
+  const { definePlugin } = await fromFile(join(notrecode, 'packages/kernel/src/plugin.ts'))
+  const { contribute } = await fromFile(join(notrecode, 'packages/kernel/src/contribution.ts'))
+  const { withInvocation } = await fromFile(join(notrecode, 'packages/kernel/src/invocation.ts'))
+  const { RuntimeConfig } = await fromFile(join(notrecode, 'packages/runtime-contracts/src/services.ts'))
+  return { fromFile, effect, Effect: effect.Effect, Layer: effect.Layer, Schema: effect.Schema, NodeServices, makeKernel, defineOperation, definePlugin, contribute, withInvocation, RuntimeConfig }
+})()
 
-export const effect = await fromFile(kernelRequire.resolve('effect'))
-export const { Effect, Layer, Option, Schema } = effect
-export const NodeServices = await fromFile(kernelRequire.resolve('@effect/platform-node/NodeServices'))
-export const { makeKernel } = await fromFile(join(notrecode, 'packages/kernel/src/kernel.ts'))
-export const { defineOperation } = await fromFile(join(notrecode, 'packages/kernel/src/operation.ts'))
-export const { definePlugin } = await fromFile(join(notrecode, 'packages/kernel/src/plugin.ts'))
-export const { contribute, contributeEach } = await fromFile(join(notrecode, 'packages/kernel/src/contribution.ts'))
-export const { withInvocation, CurrentInvocation } = await fromFile(join(notrecode, 'packages/kernel/src/invocation.ts'))
-export const { RuntimeConfig } = await fromFile(join(notrecode, 'packages/runtime-contracts/src/services.ts'))
+const { fromFile, effect, Effect, Layer, Schema, NodeServices, makeKernel, defineOperation, definePlugin, contribute, withInvocation, RuntimeConfig } = modules ?? {}
+export { effect, Effect, makeKernel }
+export const withInvocationOf = withInvocation
 
-export const setupLinks = (temp) => {
+const setupLinks = temp => {
   mkdirSync(join(temp, 'node_modules/@notrecode'), { recursive: true })
   symlinkSync(join(notrecode, 'packages/kernel'), join(temp, 'node_modules/@notrecode/kernel'))
   symlinkSync(join(notrecode, 'packages/runtime-contracts'), join(temp, 'node_modules/@notrecode/runtime-contracts'))
@@ -48,6 +55,7 @@ export const setupLinks = (temp) => {
 }
 
 export const loadPlugin = async (label = 'plugin') => {
+  if (notrecode === undefined) throw new Error(skip)
   const temp = mkdtempSync(join(tmpdir(), `meat-factory-${label}-`))
   setupLinks(temp)
   for (const file of readdirSync(join(root, 'plugin'))) {
@@ -59,7 +67,7 @@ export const loadPlugin = async (label = 'plugin') => {
 
 export const makeBoard = (options = {}) => {
   const calls = []
-  let columns = options.columns ?? [
+  const columns = options.columns ?? [
     { id: 'backlog', category: 'backlog' },
     { id: 'todo', category: 'todo' },
     { id: 'doing', category: 'doing' },
@@ -145,12 +153,6 @@ export const makeBoard = (options = {}) => {
   return {
     plugin: board,
     calls,
-    setItems: next => {
-      items = next.map(item => ({ ...item }))
-    },
-    setColumns: next => {
-      columns = next.map(column => ({ ...column }))
-    },
     setListFails: value => {
       failList = value
     },
@@ -159,14 +161,6 @@ export const makeBoard = (options = {}) => {
     },
   }
 }
-
-export const invocation = (participant, scope = {}) => ({
-  participant: typeof participant === 'string' ? { id: participant, kind: 'agent' } : participant,
-  scope,
-  correlationId: 'test',
-})
-
-export const withInvocationOf = withInvocation
 
 export const provideFor = (temp, dataDir) =>
   Layer.mergeAll(
@@ -181,7 +175,4 @@ export const provideFor = (temp, dataDir) =>
     }),
   )
 
-export const tempDir = (prefix = 'meat-factory-') => {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  return dir
-}
+export const tempDir = (prefix = 'meat-factory-') => mkdtempSync(join(tmpdir(), prefix))

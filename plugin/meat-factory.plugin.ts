@@ -10,14 +10,7 @@ import { serveUiFolder } from '@notrecode/runtime-contracts/ui-host'
 import { Effect } from 'effect'
 import { makeBoardReader } from './board-reader.ts'
 import { makeVisitLog, VISIT_OPERATIONS } from './board-visits.ts'
-import {
-  BoardOff,
-  meatFactoryBoard,
-  meatFactoryOptions,
-  meatFactorySetOptions,
-  operations,
-  OptionsSaveFailed,
-} from './contracts.ts'
+import { BoardOff, meatFactoryBoard, meatFactoryOptions, meatFactorySetOptions, operations } from './contracts.ts'
 import { entries as exposures } from './exposures.ts'
 import { makeOptionsStore } from './options-store.ts'
 
@@ -60,15 +53,7 @@ export default definePlugin({
                 }),
               )
             }
-            yield* store.save(input.whiteboard).pipe(
-              Effect.mapError(
-                () =>
-                  new OptionsSaveFailed({
-                    message: 'The whiteboard option could not be saved.',
-                    hint: 'Check that the NOTREcode data directory is writable, then try again.',
-                  }),
-              ),
-            )
+            yield* store.save(input.whiteboard)
             whiteboardOn = input.whiteboard
             visits.clear()
             reader.clear()
@@ -135,7 +120,7 @@ export default definePlugin({
             title: 'Meat factory',
             group: 'plugins',
             icon: 'panel',
-            description: 'The whiteboard over the office.',
+            description: 'Options of the office.',
             source: { _tag: 'Module', path: 'ui/settings.js' },
           },
         ],

@@ -1,7 +1,8 @@
 import { defineOperation } from '@notrecode/kernel/operation'
 import { Schema } from 'effect'
 
-export const BoardCategory = Schema.Literals(['backlog', 'todo', 'doing', 'review', 'done'])
+export const BOARD_CATEGORY_ORDER = ['backlog', 'todo', 'doing', 'review', 'done'] as const
+export const BoardCategory = Schema.Literals(BOARD_CATEGORY_ORDER)
 export type BoardCategory = typeof BoardCategory.Type
 
 export const BoardColumnCount = Schema.Struct({ category: BoardCategory, cards: Schema.Number })

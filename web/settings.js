@@ -1,7 +1,7 @@
 export default api => {
   const Message = api.ui.UiSchema.TaggedEnum({
     Read: { whiteboard: api.Schema.Boolean, boardOn: api.Schema.Boolean },
-    Failed: { message: api.Schema.String },
+    Failed: { source: api.Schema.Literals(['read', 'save']), message: api.Schema.String },
     Refresh: {},
     Toggled: {},
     Saved: { whiteboard: api.Schema.Boolean, boardOn: api.Schema.Boolean },
@@ -12,7 +12,8 @@ export default api => {
     whiteboard: api.Schema.Boolean,
     boardOn: api.Schema.Boolean,
     busy: api.Schema.Boolean,
-    failed: api.Schema.String,
+    readError: api.Schema.String,
+    saveError: api.Schema.String,
   })
 
   const wordsOf = (error, fallback) => {
@@ -42,7 +43,7 @@ export default api => {
               whiteboard: value?.whiteboard === true,
               boardOn: value?.boardOn === true,
             }),
-          onFailure: error => Message.Failed({ message: wordsOf(error, 'Could not read the whiteboard option.') }),
+          onFailure: error => Message.Failed({ source: 'read', message: wordsOf(error, 'Could not read the whiteboard option.') }),
         }),
       ),
     ),
@@ -59,7 +60,7 @@ export default api => {
               whiteboard: value?.whiteboard === true,
               boardOn: value?.boardOn === true,
             }),
-          onFailure: error => Message.Failed({ message: wordsOf(error, 'Could not change the whiteboard option.') }),
+          onFailure: error => Message.Failed({ source: 'save', message: wordsOf(error, 'Could not change the whiteboard option.') }),
         }),
       ),
     ),
@@ -107,6 +108,12 @@ export default api => {
     transitionTimingFunction: 'var(--notre-ease-out, ease)',
   })
 
+  const errorStyle = {
+    margin: '0',
+    color: 'var(--notre-color-danger-ink)',
+    fontSize: 'var(--notre-text-sm, 13px)',
+  }
+
   const Definition = api.html.Html.component({
     name: 'MeatFactorySettings',
     model: Model,
@@ -114,22 +121,27 @@ export default api => {
     events: Events,
   }).make({
     init: $ =>
-      $.set({ loaded: false, whiteboard: false, boardOn: false, busy: false, failed: '' }).run(Load.make()),
+      $.set({ loaded: false, whiteboard: false, boardOn: false, busy: false, readError: '', saveError: '' }).run(Load.make()),
     update: {
       Read: ($, { whiteboard, boardOn }) =>
         $.evolve({
           loaded: true,
           whiteboard: $.model.busy ? $.model.whiteboard : whiteboard,
           boardOn: $.model.busy ? $.model.boardOn : boardOn,
+          readError: '',
         }).run(Poll.make()),
-      Failed: ($, { message }) => $.evolve({ busy: false, failed: message }).run(Poll.make()),
+      Failed: ($, { source, message }) =>
+        (source === 'read'
+          ? $.evolve({ readError: message })
+          : $.evolve({ busy: false, saveError: message })
+        ).run(Poll.make()),
       Refresh: $ => $.run(Load.make()),
       Toggled: $ => {
         if ($.model.busy || !$.model.loaded || (!$.model.boardOn && !$.model.whiteboard)) return $
-        return $.evolve({ busy: true, failed: '' }).run(Save.make({ whiteboard: !$.model.whiteboard }))
+        return $.evolve({ busy: true, saveError: '' }).run(Save.make({ whiteboard: !$.model.whiteboard }))
       },
       Saved: ($, { whiteboard, boardOn }) =>
-        $.evolve({ loaded: true, whiteboard, boardOn, busy: false, failed: '' }).run(Poll.make()),
+        $.evolve({ loaded: true, whiteboard, boardOn, busy: false, saveError: '' }).run(Poll.make()),
     },
     view: (h, model) => {
       const disabled = !model.loaded || model.busy || (!model.boardOn && !model.whiteboard)
@@ -176,7 +188,7 @@ export default api => {
                       fontSize: 'var(--notre-text-sm, 13px)',
                       lineHeight: 'normal',
                     })
-                    .children('Shows the Board as a whiteboard with post-its. Agents walk to it when they change a card.'),
+                    .children('Shows the Board as a whiteboard with post-its.'),
                 ),
               h.div
                 .style({ display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-end', minWidth: '0' })
@@ -214,18 +226,23 @@ export default api => {
                   })
                   .children(note),
               ]),
-          ...(model.failed === ''
+          ...(model.readError === ''
             ? []
             : [
                 h.p
                   .attr('role', 'alert')
-                  .attr('data-meat-factory-error', '')
-                  .style({
-                    margin: '0',
-                    color: 'var(--notre-color-danger-ink)',
-                    fontSize: 'var(--notre-text-sm, 13px)',
-                  })
-                  .children(model.failed),
+                  .attr('data-meat-factory-error', 'read')
+                  .style(errorStyle)
+                  .children(model.readError),
+              ]),
+          ...(model.saveError === ''
+            ? []
+            : [
+                h.p
+                  .attr('role', 'alert')
+                  .attr('data-meat-factory-error', 'save')
+                  .style(errorStyle)
+                  .children(model.saveError),
               ]),
         )
     },

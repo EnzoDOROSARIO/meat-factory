@@ -8,6 +8,7 @@ import {
   makeKernel,
   loadPlugin,
   provideFor,
+  skip,
   tempDir,
   withInvocationOf,
 } from './support.mjs'
@@ -65,7 +66,7 @@ const items = [
   { id: 'c11', status: 'dust' },
 ]
 
-test('option off reads nothing from the Board and answers empty', async (t) => {
+test('option off reads nothing from the Board and answers empty', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
     const answer = yield* boardOf(kernel)
     assert.deepStrictEqual(answer, { columns: [], visits: [] })
@@ -75,7 +76,7 @@ test('option off reads nothing from the Board and answers empty', async (t) => {
   })
 })
 
-test('Board plugin absent answers empty without an error, and refuses turning the option on', async (t) => {
+test('Board plugin absent answers empty without an error, and refuses turning the option on', { skip }, async (t) => {
   await withKernel(t, { noBoard: true }, function* ({ kernel, loaded }) {
     const options = yield* optionsOf(kernel)
     assert.deepStrictEqual(options, { whiteboard: false, boardOn: false })
@@ -87,7 +88,7 @@ test('Board plugin absent answers empty without an error, and refuses turning th
   })
 })
 
-test('counting adds columns of one category, keeps the order and leaves dropped out', async (t) => {
+test('counting adds columns of one category, keeps the order and leaves dropped out', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
     yield* setOption(kernel, true)
     const answer = yield* boardOf(kernel)
@@ -102,7 +103,7 @@ test('counting adds columns of one category, keeps the order and leaves dropped 
   })
 })
 
-test('many questions within 10 s cause one read, also when asked at the same time', async (t) => {
+test('many questions within 10 s cause one read, also when asked at the same time', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
     yield* setOption(kernel, true)
     board.setListDelay(80)
@@ -122,7 +123,7 @@ test('many questions within 10 s cause one read, also when asked at the same tim
   })
 })
 
-test('a change is seen by the next question', async (t) => {
+test('a change is seen by the next question', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
     yield* setOption(kernel, true)
     assert.strictEqual((yield* boardOf(kernel)).columns.find(column => column.category === 'todo').cards, 3)
@@ -134,7 +135,27 @@ test('a change is seen by the next question', async (t) => {
   })
 })
 
-test('an agent or mcp change records one visit with its thread, and other calls record none', async (t) => {
+test('a change during a read causes a second read', { skip }, async (t) => {
+  await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
+    yield* setOption(kernel, true)
+    board.setListDelay(150)
+    const [first] = yield* Effect.all(
+      [
+        boardOf(kernel),
+        Effect.sleep('40 millis').pipe(Effect.andThen(call(kernel, 'backlog.create', { id: 'c12', status: 'todo-b' }, person()))),
+      ],
+      { concurrency: 'unbounded' },
+    )
+    assert.strictEqual(first.columns.find(column => column.category === 'todo').cards, 3)
+    yield* settle()
+    board.setListDelay(0)
+    const after = yield* boardOf(kernel)
+    assert.strictEqual(after.columns.find(column => column.category === 'todo').cards, 4)
+    assert.strictEqual(board.calls.length, 2)
+  })
+})
+
+test('an agent or mcp change records one visit with its thread, and other calls record none', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel }) {
     yield* setOption(kernel, true)
     yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-a' }, agent('thread-a'))
@@ -173,7 +194,7 @@ test('an agent or mcp change records one visit with its thread, and other calls 
   })
 })
 
-test('option off records no visit and turning it on starts empty', async (t) => {
+test('option off records no visit and turning it on starts empty', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel }) {
     yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-a' }, agent('thread-a'))
     yield* settle()
@@ -184,7 +205,7 @@ test('option off records no visit and turning it on starts empty', async (t) => 
   })
 })
 
-test('a failed Board read answers the last known numbers, and empty when none are known', async (t) => {
+test('a failed Board read answers the last known numbers, and empty when none are known', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
     yield* setOption(kernel, true)
     board.setListFails(true)
@@ -200,7 +221,7 @@ test('a failed Board read answers the last known numbers, and empty when none ar
   })
 })
 
-test('more than 1000 cards does not lose the open ones', async (t) => {
+test('more than 1000 cards does not lose the open ones', { skip }, async (t) => {
   const many = [
     ...Array.from({ length: 1000 }, (_, index) => ({ id: `done-${index}`, status: 'done-a' })),
     { id: 'open-1', status: 'todo-a' },
@@ -223,7 +244,24 @@ test('more than 1000 cards does not lose the open ones', async (t) => {
   })
 })
 
-test('a missing or broken option file means off', async (t) => {
+test('saving without a data directory fails with OptionsSaveFailed', { skip }, async (t) => {
+  const loaded = await loadPlugin()
+  t.after(loaded.cleanup)
+  const board = makeBoard({ columns, items })
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const kernel = yield* makeKernel([board.plugin, loaded.plugin])
+        const set = loaded.module.operations.find(operation => operation.id === 'meat-factory.setOptions')
+        const failed = yield* kernel.invoke(set, { whiteboard: true }).pipe(Effect.flip)
+        assert.strictEqual(failed._tag, 'OptionsSaveFailed')
+        assert.deepStrictEqual(yield* optionsOf(kernel), { whiteboard: false, boardOn: true })
+      }),
+    ),
+  )
+})
+
+test('a missing or broken option file means off', { skip }, async (t) => {
   const temp = tempDir()
   t.after(() => rmSync(temp, { recursive: true, force: true }))
   const dataDir = join(temp, 'data')
@@ -246,7 +284,7 @@ test('a missing or broken option file means off', async (t) => {
   )
 })
 
-test('the value survives a new load', async (t) => {
+test('the value survives a new load', { skip }, async (t) => {
   const temp = tempDir()
   t.after(() => rmSync(temp, { recursive: true, force: true }))
   const dataDir = join(temp, 'data')
@@ -267,7 +305,7 @@ test('the value survives a new load', async (t) => {
   })
 })
 
-test('a new load starts the visit counter above the previous changes', async (t) => {
+test('a new load starts the visit counter above the previous changes', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel, board, loaded }) {
     yield* setOption(kernel, true)
     yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-a' }, agent('thread-a'))
@@ -282,7 +320,7 @@ test('a new load starts the visit counter above the previous changes', async (t)
   })
 })
 
-test('turning the Board plugin off answers empty while the option stays stored, and it comes back on', async (t) => {
+test('turning the Board plugin off answers empty while the option stays stored, and it comes back on', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel, loaded, board, dataDir, temp }) {
     yield* setOption(kernel, true)
     yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-a' }, agent('thread-a'))
