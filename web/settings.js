@@ -1,7 +1,7 @@
 export default api => {
   const Message = api.ui.UiSchema.TaggedEnum({
     Read: { whiteboard: api.Schema.Boolean, boardOn: api.Schema.Boolean, generation: api.Schema.Number },
-    Failed: { source: api.Schema.Literals(['read', 'save']), message: api.Schema.String, generation: api.Schema.Number },
+    Failed: { source: api.Schema.Literals(['read', 'save']), message: api.Schema.String, generation: api.Schema.optionalKey(api.Schema.Number) },
     Refresh: {},
     Toggled: {},
     Saved: { whiteboard: api.Schema.Boolean, boardOn: api.Schema.Boolean },
@@ -34,7 +34,7 @@ export default api => {
   }) {}
   class Poll extends api.ui.Command.Service()('meat-factory-settings/Poll', { args: {}, success: Message, mode: 'switch' }) {}
   class Save extends api.ui.Command.Service()('meat-factory-settings/Save', {
-    args: { whiteboard: api.Schema.Boolean, generation: api.Schema.Number },
+    args: { whiteboard: api.Schema.Boolean },
     success: Message,
     mode: 'switch',
   }) {}
@@ -63,7 +63,7 @@ export default api => {
     api.Effect.succeed(() => api.Effect.as(api.Effect.sleep('2 seconds'), Message.Refresh())),
   )
   Save.layer = Save.toLayer(
-    api.Effect.succeed(({ whiteboard, generation }) =>
+    api.Effect.succeed(({ whiteboard }) =>
       api.invoke('meat-factory.setOptions', { whiteboard }).pipe(
         api.Effect.match({
           onSuccess: value =>
@@ -75,7 +75,6 @@ export default api => {
             Message.Failed({
               source: 'save',
               message: wordsOf(error, 'Could not change the whiteboard option.'),
-              generation,
             }),
         }),
       ),
@@ -167,13 +166,18 @@ export default api => {
       Refresh: $ => $.run(Load.make({ generation: $.model.generation })),
       Toggled: $ => {
         if ($.model.busy || !$.model.loaded || (!$.model.boardOn && !$.model.whiteboard)) return $
-        const generation = $.model.generation + 1
-        return $.evolve({ busy: true, saveError: '', generation }).run(
-          Save.make({ whiteboard: !$.model.whiteboard, generation }),
-        )
+        return $.evolve({ busy: true, saveError: '' }).run(Save.make({ whiteboard: !$.model.whiteboard }))
       },
       Saved: ($, { whiteboard, boardOn }) =>
-        $.evolve({ loaded: true, whiteboard, boardOn, busy: false, readError: '', saveError: '' }).run(Poll.make()),
+        $.evolve({
+          loaded: true,
+          whiteboard,
+          boardOn,
+          busy: false,
+          readError: '',
+          saveError: '',
+          generation: $.model.generation + 1,
+        }).run(Poll.make()),
     },
     view: (h, model) => {
       const disabled = !model.loaded || model.busy || (!model.boardOn && !model.whiteboard)

@@ -342,10 +342,14 @@ export default definePlugin({
                   }),
                 )
               }
-              yield* store.save(input.whiteboard)
-              whiteboardOn = input.whiteboard
-              visits.clear()
-              reader.clear()
+              yield* Effect.uninterruptible(
+                Effect.gen(function* () {
+                  yield* store.save(input.whiteboard)
+                  whiteboardOn = input.whiteboard
+                  visits.clear()
+                  reader.clear()
+                }),
+              )
               return { whiteboard: whiteboardOn, boardOn }
             }),
           ),
