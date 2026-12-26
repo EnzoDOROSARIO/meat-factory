@@ -4,7 +4,7 @@ import { uiContributions } from '@notrecode/runtime-contracts/ui-contribution'
 import { serveUiFolder } from '@notrecode/runtime-contracts/ui-host'
 import { Effect } from 'effect'
 
-/** One full view, "Meat factory": an office where working agents are people at their desks, and idle ones walk around. */
+/** One full view, "Meat factory": an office with a room for every project, where working agents are people at their desks, and idle ones walk around. */
 export const contracts = [uiContributions, uiModule]
 
 export default definePlugin({
@@ -21,7 +21,7 @@ export default definePlugin({
             plugin: 'meat-factory',
             id: 'meat-factory.office',
             title: 'Meat factory',
-            description: 'An office where working agents are people at their desks, and idle ones walk around.',
+            description: 'An office with a room for every project, where working agents are people at their desks, and idle ones walk around.',
             icon: 'panel',
             multiple: false,
             opensIn: 'main',

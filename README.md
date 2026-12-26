@@ -1,17 +1,23 @@
 # meat-factory
 
 A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
-random character. Who works sits at their own desk; who is idle walks around between the desks. An agent that starts a
-turn goes to the first free desk, and gets up when the turn ends.
+random character. Everyone has a desk: who works sits at it, who is idle walks around in their room.
+
+- Every project has a room, an open space with low walls.
+- In it, a thread and the subagents below it share an island of desks. A subagent of another project sits in that
+  project's room.
+- Every pinned thread has an office of its own. Its subagents share an island in their project's room.
 
 Idle are the threads the thread list shows under "Earlier", and the ones you pinned. Threads that are done, snoozed or
 archived are not in the office. NOTREcode counts a thread as done when nothing was written in it for a while (6 hours,
-unless you changed that). The office has 6 desks and grows when more are needed, up to 256 agents.
+unless you changed that). A subagent is there while it works, and so are the threads above it. Rooms come, grow and go
+with their agents, up to 256.
 
 | Path | What it is |
 | --- | --- |
 | `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, who walks where, and how they look doing it |
-| `src/furniture.blood` | The room: how many desks, where they are, and what stands along the walls |
+| `src/plan.blood` | The floor plan: the rooms, the islands in them, and where one can walk |
+| `src/furniture.blood` | The walls, the desks and the other furniture |
 | `src/model.blood` | Reads Kenney's furniture models (`.glb`) |
 | `src/geometry.blood` | Points, light and the camera |
 | `src/presence.blood` | Which agents are in the office: what to ask the server, every 2 seconds, and what its replies mean |

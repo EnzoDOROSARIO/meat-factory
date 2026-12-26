@@ -1,0 +1,353 @@
+/// The floor plan: which rooms there are, where the desks are in them, and where one can walk.
+///
+/// Every project has a room. The desks in it stand in islands: a thread and its subagents sit together, two by two,
+/// facing each other. Every pinned thread has an office of its own, along the far wall as far as there is room. A
+/// corridor runs in front of every row of rooms.
+///
+/// Lengths are in the units of Kenney's Furniture Kit, `UNIT` metres each: a piece of wall is 1 wide.
+namespace meat_factory
+
+/// Makes the desks fit Kenney's characters, who are wide.
+pub const UNIT: f32 = 2.2
+pub const WALL_HEIGHT: f32 = 1.29
+/// From a room's left wall to its first aisle, and from its last aisle to the right wall.
+priv const LEFT_MARGIN: f32 = 0.62
+priv const RIGHT_MARGIN: f32 = 0.38
+/// From a room's far wall, where the cupboards are, to the first desks.
+priv const FAR_MARGIN: f32 = 1.0
+/// Between the cupboards and the desks, people walk along x here.
+priv const FAR_ROW: f32 = 0.78
+/// From the middle of an aisle to where one sits.
+priv const SEAT_DEPTH: f32 = 0.4
+pub const CORRIDOR: u64 = 1
+/// The width and the depth of a pinned thread's office.
+priv const OFFICE_SIZE: u64 = 3
+
+/// Whose desk it is: seat `seat` of island `island` in room `room`. Someone keeps it as long as they are there.
+@repr(C) @derive(Copy, Eq)
+pub struct Place {
+    room: u32
+    island: u32
+    seat: u32
+    /// The room is the office of one pinned thread.
+    office: bool
+}
+
+/// A place on a room's floor, from its far left corner, and the way one faces there, in radians: 0 looks along +z.
+@repr(C) @derive(Copy)
+pub struct Spot { x: f32, z: f32, heading: f32 }
+
+@derive(Eq)
+pub struct Room {
+    number: u32
+    office: bool
+    /// How many desks each island has; 0 where there is none now.
+    islands: Vec<u64>
+    /// How many islands there are side by side, and how many rows of desks each line of islands has.
+    columns: u64
+    lines: Vec<u64>
+    /// Its far left corner in the building, and its size.
+    left: u64
+    far: u64
+    width: u64
+    depth: u64
+}
+
+@derive(Eq)
+pub struct Building { rooms: Vec<Room>, width: u64, depth: u64 }
+
+/// The columns and the lines that `count` islands take. A new island never moves the others: the room gets a column,
+/// then a line, and so on.
+priv fn grid(count: u64) -> (u64, u64) {
+    let (columns, lines) = (1u64, 1u64)
+    while columns * lines < count {
+        if columns <= lines { columns += 1 } else { lines += 1 }
+    }
+    (columns, lines)
+}
+
+/// The column and the line of island `island`.
+priv fn island_cell(island: u64) -> (u64, u64) {
+    if island == 0 { return (0, 0) }
+    let size = grid(island + 1)
+    // The first island for which the room got its last column or line.
+    let first = island
+    while grid(first) == size { first -= 1 }
+    let (columns, lines) = grid(first)
+    if size.0 > columns { (columns, island - first) } else { (island - first, lines) }
+}
+
+priv fn new_room(number: u32, office: bool, islands: Vec<u64>) -> Room {
+    let (columns, count) = grid(islands.len())
+    let lines = Vec.filled<u64>(count, 1)
+    for i in 0..islands.len() {
+        let (_, line) = island_cell(i)
+        lines[line] = std.num.max(lines[line], (islands[i] + 1) / 2)
+    }
+    let depth: u64 = 1
+    for rows in lines { depth += rows + 1 }
+    Room {
+        number: number,
+        office: office,
+        islands: islands.clone(),
+        columns: columns,
+        lines: lines,
+        left: 0,
+        far: 0,
+        width: if office { OFFICE_SIZE } else { columns * 2 + 1 },
+        depth: if office { OFFICE_SIZE } else { depth },
+    }
+}
+
+/// Puts the rooms side by side, starting a new row when one would be wider than `widest`. Rooms stretch until the
+/// building is a rectangle. Gives the building, and how much was added by stretching.
+priv fn arrange(rooms: [Room], widest: u64) -> (Building, u64) {
+    let rows: Vec<(u64, u64, u64)> = []
+    let first: u64 = 0
+    let width: u64 = 0
+    let b = Building { rooms: [], width: 0, depth: 0 }
+    for i in 0..rooms.len() {
+        if i > first && width + rooms[i].width > widest {
+            rows.push((first, i, width))
+            first = i
+            width = 0
+        }
+        width += rooms[i].width
+        b.width = std.num.max(b.width, width)
+    }
+    rows.push((first, rooms.len(), width))
+    let added: u64 = 0
+    for (from, end, taken) in rows {
+        let depth: u64 = 0
+        for i in from..end { depth = std.num.max(depth, rooms[i].depth) }
+        let left: u64 = 0
+        let spare = b.width - taken
+        for i in from..end {
+            let room = rooms[i].clone()
+            // The last rooms of the row get one more when the spare width does not divide.
+            let more = (spare + i - from) / (end - from)
+            added += (room.width + more) * depth - room.width * room.depth
+            room.left = left
+            room.far = b.depth
+            room.width += more
+            room.depth = depth
+            left += room.width
+            b.rooms.push(room)
+        }
+        b.depth += depth + CORRIDOR
+    }
+    (b, added)
+}
+
+/// The building with a room for every place: the offices, then the projects, in the shape that is best to look at.
+pub fn building(places: [Place]) -> Building {
+    let offices: Vec<Room> = []
+    let projects: Vec<Room> = []
+    let rooms: u32 = 0
+    for p in places { rooms = std.num.max(rooms, p.room + 1) }
+    for number in 0..rooms {
+        let islands: Vec<u64> = []
+        let office = false
+        for p in places {
+            if p.room != number { continue }
+            office = p.office
+            while islands.len() <= p.island.to_u64() { islands.push(0) }
+            islands[p.island.to_u64()] = std.num.max(islands[p.island.to_u64()], p.seat.to_u64() + 1)
+        }
+        if islands.is_empty() { continue }
+        if office { offices.push(new_room(number, true, islands)) } else { projects.push(new_room(number, false, islands)) }
+    }
+    for room in projects { offices.push(room.clone()) }
+    // Nobody is there: a room that waits for them.
+    if offices.is_empty() { offices.push(new_room(0, false, [2])) }
+    let widest: u64 = 0
+    let all: u64 = 0
+    for room in offices {
+        widest = std.num.max(widest, room.width)
+        all += room.width
+    }
+    let (best, added) = arrange(offices, widest)
+    // The view is from a corner, so width and depth take the same space in it.
+    let least = (best.width + best.depth) * 4 + added
+    while widest < all {
+        widest += 1
+        let (other, more) = arrange(offices, widest)
+        let cost = (other.width + other.depth) * 4 + more
+        if cost < least {
+            least = cost
+            best = other
+        }
+    }
+    best
+}
+
+/// The index of room `number` in the building's `rooms`; everyone's room is one of them.
+pub fn room_index(b: Building, number: u32) -> u64 {
+    for i in 0..b.rooms.len() { if b.rooms[i].number == number { return i } }
+    0
+}
+
+/// The whole building, in metres.
+pub fn size(b: Building) -> Vec3 { vec3(b.width.to_f32() * UNIT, WALL_HEIGHT * UNIT, b.depth.to_f32() * UNIT) }
+
+/// The aisles go along z, from the first to the last row: aisle 0 is at the left wall, then there is one after every
+/// column of islands.
+pub fn aisle(r: Room, n: u64) -> f32 {
+    if r.office && n > 0 { r.width.to_f32() - RIGHT_MARGIN } else { LEFT_MARGIN + (n * 2).to_f32() }
+}
+
+/// The rows go along x, from the first to the last aisle: row 0 is before the first line of islands, then there is one
+/// after every line. The last one is at the door.
+pub fn row(r: Room, n: u64) -> f32 {
+    if n == 0 { return FAR_ROW }
+    if n == r.lines.len() { return r.depth.to_f32() - 0.5 }
+    line_start(r, n) - 0.5
+}
+
+/// Where the desks of line `line` start.
+priv fn line_start(r: Room, line: u64) -> f32 {
+    let z = FAR_MARGIN
+    for i in 0..line { z += (r.lines[i] + 1).to_f32() }
+    z
+}
+
+/// The far left corner of an island's floor.
+pub fn island_corner(r: Room, island: u64) -> Spot {
+    let (column, line) = island_cell(island)
+    Spot { x: aisle(r, column), z: line_start(r, line), heading: 0.0 }
+}
+
+/// Where someone stands before sitting down at their desk: in the aisle, behind the chair.
+pub fn desk_spot(r: Room, island: u64, seat: u64) -> Spot {
+    // In an office, from behind the desk, one looks at who comes in.
+    if r.office { return Spot { x: r.width.to_f32() * 0.5, z: FAR_ROW, heading: 0.0 } }
+    let corner = island_corner(r, island)
+    let z = corner.z + (seat / 2).to_f32() + 0.5
+    if seat % 2 == 0 {
+        Spot { x: corner.x, z: z, heading: std.f32.HALF_PI }
+    } else {
+        let (column, _) = island_cell(island)
+        Spot { x: aisle(r, column + 1), z: z, heading: -std.f32.HALF_PI }
+    }
+}
+
+/// Just inside the door.
+pub fn door_spot(r: Room) -> Spot { Spot { x: aisle(r, 0), z: row(r, r.lines.len()), heading: std.f32.PI } }
+
+/// The stance of someone at `spot`, who sits on the chair in front of them when `seated` is 1.
+pub fn stance(b: Building, r: Room, spot: Spot, seated: f32) -> Stance {
+    let (sin, cos) = std.f32.sin_cos(spot.heading)
+    let ahead = seated * SEAT_DEPTH
+    Stance {
+        x: (r.left.to_f32() + spot.x + sin * ahead - b.width.to_f32() * 0.5) * UNIT,
+        z: (r.far.to_f32() + spot.z + cos * ahead - b.depth.to_f32() * 0.5) * UNIT,
+        sin: sin,
+        cos: cos,
+    }
+}
+
+priv fn in_aisle(r: Room, x: f32) -> bool {
+    for n in 0..r.columns + 1 { if x == aisle(r, n) { return true } }
+    false
+}
+
+priv fn in_row(r: Room, z: f32) -> bool {
+    for n in 0..r.lines.len() + 1 { if z == row(r, n) { return true } }
+    false
+}
+
+priv fn nearest_aisle(r: Room, x: f32) -> f32 {
+    let best = aisle(r, 0)
+    for n in 1..r.columns + 1 {
+        let other = aisle(r, n)
+        if std.f32.abs(other - x) < std.f32.abs(best - x) { best = other }
+    }
+    best
+}
+
+/// The row with the shortest way from `from` to `to`, both a z.
+priv fn nearest_row(r: Room, from: f32, to: f32) -> f32 {
+    let best = row(r, 0)
+    for n in 1..r.lines.len() + 1 {
+        let other = row(r, n)
+        let way = std.f32.abs(other - from) + std.f32.abs(other - to)
+        if way < std.f32.abs(best - from) + std.f32.abs(best - to) { best = other }
+    }
+    best
+}
+
+/// The next corner on the way from `from` to `to`, along the aisles and the rows; both are in one.
+pub fn corner_to(r: Room, from: Spot, to: Spot) -> Spot {
+    if from.x == to.x && in_aisle(r, to.x) || from.z == to.z && in_row(r, to.z) { return to }
+    if in_row(r, from.z) && in_aisle(r, to.x) { return Spot { x: to.x, z: from.z, heading: 0.0 } }
+    if !in_aisle(r, from.x) { return Spot { x: nearest_aisle(r, from.x), z: from.z, heading: 0.0 } }
+    let z = if in_aisle(r, to.x) { nearest_row(r, from.z, to.z) } else { to.z }
+    Spot { x: from.x, z: z, heading: 0.0 }
+}
+
+/// Moves `spot` to the nearest place where one can walk, for when the room has changed.
+pub fn refit(r: Room, mut spot: Spot) {
+    let x = nearest_aisle(r, spot.x)
+    let z = nearest_row(r, spot.z, spot.z)
+    if std.f32.abs(x - spot.x) <= std.f32.abs(z - spot.z) {
+        spot.x = x
+        spot.z = std.f32.clamp(spot.z, row(r, 0), row(r, r.lines.len()))
+    } else {
+        spot.x = std.f32.clamp(spot.x, aisle(r, 0), aisle(r, r.columns))
+        spot.z = z
+    }
+}
+
+test "islands stay where they are when the room gets more" {
+    let taken: Vec<(u64, u64)> = []
+    for island in 0..60 {
+        let cell = island_cell(island)
+        let (columns, lines) = grid(island + 1)
+        assert cell.0 < columns && cell.1 < lines
+        assert !taken.contains(cell)
+        taken.push(cell)
+    }
+}
+
+priv fn place(room: u32, island: u32, seat: u32, office: bool) -> Place {
+    Place { room: room, island: island, seat: seat, office: office }
+}
+
+test "rooms fill the building and do not overlap" {
+    let places: Vec<Place> = []
+    for room in 0..9u32 {
+        let office = room % 3 == 1
+        for island in 0..(if office { 1u32 } else { room + 1 }) {
+            for seat in 0..(if office { 1u32 } else { island % 4 + 1 }) { places.push(place(room, island, seat, office)) }
+        }
+        let b = building(places)
+        assert b.rooms.len() == room.to_u64() + 1
+        let covered: u64 = 0
+        for r in b.rooms {
+            assert r.left + r.width <= b.width && r.far + r.depth + CORRIDOR <= b.depth
+            covered += r.width * r.depth
+            for other in b.rooms {
+                let apart = r.left >= other.left + other.width || other.left >= r.left + r.width
+                assert r.number == other.number || apart || r.far >= other.far + other.depth || other.far >= r.far + r.depth
+            }
+        }
+        let corridors: Vec<u64> = []
+        for r in b.rooms { if !corridors.contains(r.far) { corridors.push(r.far) } }
+        assert covered + corridors.len() * CORRIDOR * b.width == b.width * b.depth
+    }
+}
+
+test "every desk of a room is somewhere else, beside an aisle" {
+    let r = new_room(0, false, [5, 1, 0, 2, 7, 3])
+    let taken: Vec<(u64, u64)> = []
+    for island in 0..6 {
+        for seat in 0..r.islands[island] {
+            let spot = desk_spot(r, island, seat)
+            assert in_aisle(r, spot.x) && spot.z > row(r, 0) && spot.z < row(r, r.lines.len())
+            let side: f32 = if seat % 2 == 0 { 0.4 } else { -0.4 }
+            let at = (((spot.x + side) * 100.0).to_u64(), (spot.z * 100.0).to_u64())
+            assert !taken.contains(at)
+            taken.push(at)
+        }
+    }
+}

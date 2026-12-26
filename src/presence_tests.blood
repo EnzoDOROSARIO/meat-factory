@@ -8,6 +8,9 @@ priv struct Server {
     pins: Vec<str>
     idle: Vec<str>
     threads: Vec<str>
+    /// Threads with the one they are a subagent of, and threads with their project; the others have none.
+    parents: Vec<(str, str)>
+    projects: Vec<(str, str)>
     /// How many operations it ran.
     asked: u64
 }
@@ -15,7 +18,12 @@ priv struct Server {
 priv fn server() -> Server {
     let threads: Vec<str> = []
     for i in 0..250 { threads.push("t$i") }
-    Server { runs: ["t0"], subagents: [], pins: [], idle: [], threads: threads, asked: 0 }
+    Server { runs: ["t0"], subagents: [], pins: [], idle: [], threads: threads, parents: [], projects: [], asked: 0 }
+}
+
+priv fn second(pairs: [(str, str)], first: str) -> Option<str> {
+    for (a, b) in pairs { if a == first { return .Some(b.clone()) } }
+    .None
 }
 
 priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
@@ -26,7 +34,15 @@ priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad
     }
     if operation == "threads.counts" {
         let subagents: Vec<Subagent> = []
-        for (thread, _) in s.subagents { subagents.push(Subagent { thread: thread.clone() }) }
+        for (thread, _) in s.subagents {
+            let ancestors: Vec<str> = []
+            let below = thread.clone()
+            while second(s.parents, below) is .Some(parent) {
+                ancestors.push(parent.clone())
+                below = parent
+            }
+            subagents.push(Subagent { thread: thread.clone(), ancestors: ancestors })
+        }
         let idle: u64 = 0
         for thread in s.idle { if !s.pins.contains(thread) { idle += 1 } }
         return std.json.encode(Counts {
@@ -38,8 +54,8 @@ priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad
     }
     if operation == "threads.facts" {
         let facts: Vec<Fact> = []
-        let threads = std.json.decode<FactsInput>(input)?.threads
-        assert threads.len() > 0 && threads.len() <= FACTS_LIMIT
+        let threads = std.json.decode<ThreadsInput>(input)?.threads
+        assert threads.len() > 0 && threads.len() <= THREADS_LIMIT
         for thread in threads {
             let state = "idle"
             for (subagent, its) in s.subagents { if subagent == thread { state = its.clone() } }
@@ -50,23 +66,30 @@ priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad
                 done: false,
                 settled: !s.idle.contains(thread),
                 snoozedUntil: .None,
-                parent: .None,
+                parent: second(s.parents, thread),
                 empty: false,
             })
         }
         return std.json.encode(Facts { facts: facts })
     }
+    if operation == "threads.many" {
+        let found: Vec<Thread> = []
+        let threads = std.json.decode<ThreadsInput>(input)?.threads
+        assert threads.len() > 0 && threads.len() <= THREADS_LIMIT
+        for thread in threads { found.push(Thread { id: thread.clone(), project: second(s.projects, thread) }) }
+        return std.json.encode(Known { threads: found })
+    }
     assert operation == "threads.list"
     let from = std.json.Cursor.new(input).str_or("cursor", "0")?
     let start = std.num.parse_u64(from)?
-    let end = std.num.min(start + FACTS_LIMIT, s.threads.len())
+    let end = std.num.min(start + THREADS_LIMIT, s.threads.len())
     let page: Vec<Thread> = []
-    for i in start..end { page.push(Thread { id: s.threads[i].clone() }) }
+    for i in start..end { page.push(Thread { id: s.threads[i].clone(), project: .None }) }
     std.json.encode(Threads { threads: page, next: if end < s.threads.len() { .Some("$end") } else { .None } })
 }
 
-/// Runs a round from the question in `next`, leaves the next round's there, and gives who works / who rests.
-priv fn play(mut s: Server, mut next: Question) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
+/// Runs a round from the question in `next`, leaves the next round's there, and gives who is there.
+priv fn members(mut s: Server, mut next: Question) -> Vec<Member> fails { std.json.Bad, std.Malformed, std.Overflow } {
     s.asked = 0
     loop {
         s.asked += 1
@@ -74,14 +97,18 @@ priv fn play(mut s: Server, mut next: Question) -> str fails { std.json.Bad, std
         let notes = std.json.decode<Notes>(std.json.encode(next.notes))?
         let answered = answer(move notes, reply(s, next.operation, next.input)?)?
         next = answered.next
-        if answered.present is .Some(present) {
-            let (working, resting) = (present.working.clone(), present.resting.clone())
-            working.sort()
-            resting.sort()
-            return "${std.text.join(working, " ")} / ${std.text.join(resting, " ")}"
-        }
+        if answered.present is .Some(present) { return present.clone() }
         assert next.wait == 0
     }
+}
+
+/// `members` as who works / who rests.
+priv fn play(mut s: Server, mut next: Question) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
+    let (working, resting): (Vec<str>, Vec<str>) = ([], [])
+    for m in members(mut s, mut next)? { if m.working { working.push(m.thread.clone()) } else { resting.push(m.thread.clone()) } }
+    working.sort()
+    resting.sort()
+    "${std.text.join(working, " ")} / ${std.text.join(resting, " ")}"
 }
 
 test "working agents, and pinned threads that rest, are present" {
@@ -100,10 +127,10 @@ test "working agents, and pinned threads that rest, are present" {
     s.pins = ["t3", "t249"]
     who = play(mut s, mut next)?
     assert who == "t0 t1 / t249 t3"
-    assert s.asked > 6
+    assert s.asked > 7
     who = play(mut s, mut next)?
     assert who == "t0 t1 / t249 t3"
-    assert s.asked == 3
+    assert s.asked == 4
 
     // One pin replaces another, a working thread is pinned, and its work ends.
     s.pins = ["t4", "t1"]
@@ -131,20 +158,20 @@ test "idle threads rest, done ones are not there" {
     s.idle = ["t7", "t249"]
     who = play(mut s, mut next)?
     assert who == "t0 / t249 t7"
-    assert s.asked == 3
+    assert s.asked == 4
 
     // One gets work while the one that worked stops: the count stays the same, but there is someone new.
     s.idle = ["t0", "t249"]
     s.runs = ["t7"]
     who = play(mut s, mut next)?
     assert who == "t7 / t0 t249"
-    assert s.asked > 3
+    assert s.asked > 4
 
     // Pinning an idle thread changes nothing.
     s.pins = ["t249"]
     who = play(mut s, mut next)?
     assert who == "t7 / t0 t249"
-    assert s.asked == 3
+    assert s.asked == 4
 }
 
 test "only idle threads of the list's own rows rest" {
@@ -181,7 +208,7 @@ test "more pins than one question takes" {
     let _ = play(mut s, mut next)?
     let who = play(mut s, mut next)?
     assert who.split(" ").len() == 152
-    assert s.asked == 4
+    assert s.asked == 6
 }
 
 test "a failed question keeps the pins and starts over later" {
@@ -194,5 +221,32 @@ test "a failed question keeps the pins and starts over later" {
     assert retry.operation == "runs.list"
     let who = play(mut s, mut retry)?
     assert who == "t0 / t5"
-    assert s.asked == 3
+    assert s.asked == 4
+}
+
+test "teams are there with their leads and projects" {
+    let s = server()
+    // t1 works for t0, t2 for t1; t4 and t5 work for t3, which is pinned; t6 only waits, for t7.
+    s.runs = ["t1"]
+    s.parents = [("t1", "t0"), ("t2", "t1"), ("t4", "t3"), ("t5", "t3"), ("t6", "t7")]
+    s.subagents = [("t1", "working"), ("t2", "working"), ("t4", "working"), ("t5", "working"), ("t6", "waiting")]
+    s.pins = ["t3"]
+    s.projects = [("t0", "x"), ("t1", "x"), ("t2", "y")]
+    let next = first_question()
+    let who: Vec<str> = []
+    for m in members(mut s, mut next)? {
+        who.push("${m.thread} ${m.project} ${m.lead}${if m.pinned { " pinned" } else { "" }}${if m.working { "" } else { " rests" }}")
+    }
+    who.sort()
+    assert std.text.join(who, ", ") == "t0 x t0 rests, t1 x t0, t2 y t0, t3  t3 pinned rests, t4  t3, t5  t3"
+}
+
+test "a pinned subagent that nobody knew is found at once" {
+    let s = server()
+    s.subagents = [("t1", "working")]
+    s.pins = ["t1"]
+    let next = first_question()
+    let who = play(mut s, mut next)?
+    assert who == "t0 t1 / "
+    assert s.asked == 4
 }

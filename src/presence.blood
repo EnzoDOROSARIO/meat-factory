@@ -6,6 +6,7 @@
 ///
 /// - A subagent that a CLI (Claude Code) started by itself has a thread but no run, so `runs.list` misses it:
 ///   `threads.counts` names the subagents that work or wait, and their facts say which of the two.
+/// - A thread with a subagent at work below it is there too, also when its own agent does nothing: they are one team.
 /// - No operation lists the pinned or the idle threads, and asking every thread for its facts is too much for every
 ///   round, so that happens only when the server counts more of them than are known.
 namespace meat_factory
@@ -15,11 +16,31 @@ namespace meat_factory
 pub enum Stage {
     Runs
     Counts
-    /// The facts of the known resting threads and the subagents.
+    /// The facts of the known resting threads, of the subagents and the threads above them, and of what runs.
     Known
     /// A page of all threads, then the facts of that page.
     Page
     PageFacts
+    /// The threads of everyone who is there, for their projects.
+    Projects
+}
+
+/// What a thread's facts say about its place among the others.
+@derive(std.Json)
+pub struct Kin { thread: str, parent: Option<str>, pinned: bool }
+
+@derive(std.Json)
+pub struct Thread { id: str, project: Option<str> }
+
+/// Someone in the office.
+pub struct Member {
+    thread: str
+    /// Empty when their thread has none.
+    project: str
+    /// The thread at the top of their team, which can be their own.
+    lead: str
+    pinned: bool
+    working: bool
 }
 
 @derive(std.Json)
@@ -35,7 +56,10 @@ pub struct Notes {
     still_resting: Vec<str>
     /// Threads with a subagent at work below them: the list has them under "Running".
     leading: Vec<str>
-    /// Threads whose facts are still to be asked.
+    /// What this round's facts say about who is there, or is above them.
+    family: Vec<Kin>
+    projects: Vec<Thread>
+    /// Threads that are still to be asked about.
     unasked: Vec<str>
     /// The next page of threads, none after the last.
     cursor: Option<str>
@@ -49,22 +73,19 @@ pub struct Question {
     notes: Notes
 }
 
-/// The threads of everyone in the office.
-pub struct Crowd { working: Vec<str>, resting: Vec<str> }
-
 pub struct Answer {
     next: Question
     /// Who is in the office, when the round is complete.
-    present: Option<Crowd>
+    present: Option<Vec<Member>>
 }
 
 /// Between two rounds.
 priv const ROUND_WAIT: u32 = 2000
-/// The most threads `threads.facts` takes at once.
-priv const FACTS_LIMIT: u64 = 100
+/// The most threads `threads.facts`, `threads.many` and `threads.list` take or give at once.
+priv const THREADS_LIMIT: u64 = 100
 
 @derive(std.Json)
-priv struct Subagent { thread: str }
+priv struct Subagent { thread: str, ancestors: Vec<str> }
 
 @derive(Copy, std.Json)
 priv struct Sections { idle: u64 }
@@ -93,13 +114,15 @@ priv struct Fact {
 priv struct Facts { facts: Vec<Fact> }
 
 @derive(std.Json)
-priv struct Thread { id: str }
-
-@derive(std.Json)
 priv struct Threads { threads: Vec<Thread>, next: Option<str> }
 
+/// The reply of `threads.many`.
 @derive(std.Json)
-priv struct FactsInput { threads: Vec<str> }
+priv struct Known { threads: Vec<Thread> }
+
+/// The input of `threads.facts` and of `threads.many`.
+@derive(std.Json)
+priv struct ThreadsInput { threads: Vec<str> }
 
 @derive(std.Json)
 priv struct PageInput { limit: u64, @std.Json(omit_empty) cursor: Option<str> }
@@ -117,6 +140,8 @@ priv fn round(move resting: Vec<str>, resting_count: u64, wait: u32) -> Question
             working: [],
             still_resting: [],
             leading: [],
+            family: [],
+            projects: [],
             unasked: [],
             cursor: .None,
         },
@@ -151,25 +176,73 @@ priv fn ask(operation: str, move input: str, move notes: Notes) -> Answer {
     Answer { next: Question { operation: operation.clone(), input: input, wait: 0, notes: notes }, present: .None }
 }
 
-priv fn complete(move notes: Notes) -> Answer {
-    let crowd = Crowd { working: notes.working.clone(), resting: [] }
-    for thread in notes.resting {
-        if !crowd.working.contains(thread) { crowd.resting.push(thread.clone()) }
-    }
-    Answer { next: round(notes.resting, notes.resting_count, ROUND_WAIT), present: .Some(crowd) }
+/// The facts of `thread`, when this round has asked for them.
+priv fn kin_of(family: [Kin], thread: str) -> Option<Kin> {
+    for kin in family { if kin.thread == thread { return .Some(kin.clone()) } }
+    .None
 }
 
-/// Asks for the next threads' facts, or goes on when there are none left.
-priv fn ask_facts(move notes: Notes) -> Answer {
-    if notes.unasked.is_empty() { return after_facts(move notes) }
-    let count = std.num.min(notes.unasked.len(), FACTS_LIMIT)
-    let input = std.json.encode(FactsInput { threads: notes.unasked.slice(0, count) })
+/// Everyone who is there: who works, who rests, and the threads above the ones who work.
+priv fn everyone(notes: Notes) -> Vec<str> {
+    let all = notes.working.clone()
+    for thread in notes.resting { add_new(mut all, thread) }
+    for thread in notes.working {
+        let below = thread.clone()
+        loop {
+            let .Some(kin) = kin_of(notes.family, below) else { break }
+            let .Some(parent) = kin.parent else { break }
+            // Who is there already is there with the ones above them, or is climbed from on their own.
+            if all.contains(parent) { break }
+            all.push(parent.clone())
+            below = parent
+        }
+    }
+    all
+}
+
+/// The top of `thread`'s team: the last one above it who is there, or the first who is pinned.
+priv fn lead_of(thread: str, family: [Kin], present: Vec<str>) -> str {
+    let lead = thread.clone()
+    for _ in 0..present.len() {
+        let .Some(kin) = kin_of(family, lead) else { break }
+        if kin.pinned { break }
+        let .Some(parent) = kin.parent else { break }
+        if !present.contains(parent) { break }
+        lead = parent
+    }
+    lead
+}
+
+priv fn complete(move notes: Notes) -> Answer {
+    let present = everyone(notes)
+    let members: Vec<Member> = []
+    for thread in present {
+        let project = ""
+        for t in notes.projects { if t.id == thread { project = t.project.clone() ?? "" } }
+        members.push(Member {
+            thread: thread.clone(),
+            project: project,
+            lead: lead_of(thread, notes.family, present),
+            pinned: if kin_of(notes.family, thread) is .Some(kin) { kin.pinned } else { false },
+            working: notes.working.contains(thread),
+        })
+    }
+    Answer { next: round(notes.resting, notes.resting_count, ROUND_WAIT), present: .Some(members) }
+}
+
+/// Asks about the next threads, or goes on when there are none left.
+priv fn ask_threads(move notes: Notes) -> Answer {
+    if notes.unasked.is_empty() {
+        return if notes.stage == .Projects { complete(move notes) } else { after_facts(move notes) }
+    }
+    let count = std.num.min(notes.unasked.len(), THREADS_LIMIT)
+    let input = std.json.encode(ThreadsInput { threads: notes.unasked.slice(0, count) })
     notes.unasked = notes.unasked.slice(count, notes.unasked.len())
-    ask("threads.facts", input, move notes)
+    ask(if notes.stage == .Projects { "threads.many" } else { "threads.facts" }, input, move notes)
 }
 
 priv fn ask_page(move notes: Notes) -> Answer {
-    let input = std.json.encode(PageInput { limit: FACTS_LIMIT, cursor: notes.cursor.clone() })
+    let input = std.json.encode(PageInput { limit: THREADS_LIMIT, cursor: notes.cursor.clone() })
     notes.stage = .Page
     ask("threads.list", input, move notes)
 }
@@ -179,15 +252,18 @@ priv fn after_facts(move notes: Notes) -> Answer {
         if notes.cursor.is_some() { return ask_page(move notes) }
     } else {
         // When the count went down by as many as no longer rest, nobody new does.
-        let left = notes.resting.len() - notes.still_resting.len()
-        if notes.counted + left != notes.resting_count {
+        let left: u64 = 0
+        for thread in notes.resting { if !notes.still_resting.contains(thread) { left += 1 } }
+        if notes.counted + left != notes.resting_count && notes.counted != notes.still_resting.len() {
             notes.still_resting = []
             if notes.counted > 0 { return ask_page(move notes) }
         }
     }
     notes.resting = notes.still_resting.clone()
     notes.resting_count = notes.counted
-    complete(move notes)
+    notes.stage = .Projects
+    notes.unasked = everyone(notes)
+    ask_threads(move notes)
 }
 
 /// Whether a thread is in the office also when its agent does not work.
@@ -211,23 +287,35 @@ pub fn answer(move notes: Notes, reply: [u8]) -> Answer fails { std.json.Bad } {
                 if lead.working > 0 { notes.leading.push(lead.thread.clone()) }
             }
             notes.unasked = notes.resting.clone()
-            for subagent in counts.activeSubagents { add_new(mut notes.unasked, subagent.thread) }
+            for thread in notes.working { add_new(mut notes.unasked, thread) }
+            for subagent in counts.activeSubagents {
+                add_new(mut notes.unasked, subagent.thread)
+                for thread in subagent.ancestors { add_new(mut notes.unasked, thread) }
+            }
             notes.stage = .Known
-            ask_facts(move notes)
+            ask_threads(move notes)
         }
         .Page => {
             let page = std.json.decode_bytes<Threads>(reply)?
             notes.cursor = page.next.clone()
             for thread in page.threads { notes.unasked.push(thread.id.clone()) }
             notes.stage = .PageFacts
-            ask_facts(move notes)
+            ask_threads(move notes)
         }
         .Known | .PageFacts => {
             for fact in std.json.decode_bytes<Facts>(reply)?.facts {
                 if notes.stage == .Known && fact.state == "working" { add_new(mut notes.working, fact.thread) }
-                if rests(fact, notes.leading) { add_new(mut notes.still_resting, fact.thread) }
+                let here = rests(fact, notes.leading)
+                if here { add_new(mut notes.still_resting, fact.thread) }
+                if (here || notes.stage == .Known) && kin_of(notes.family, fact.thread).is_none() {
+                    notes.family.push(Kin { thread: fact.thread.clone(), parent: fact.parent.clone(), pinned: fact.pinned })
+                }
             }
-            ask_facts(move notes)
+            ask_threads(move notes)
+        }
+        .Projects => {
+            for thread in std.json.decode_bytes<Known>(reply)?.threads { notes.projects.push(thread.clone()) }
+            ask_threads(move notes)
         }
     }
 }

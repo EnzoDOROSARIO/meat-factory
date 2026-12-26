@@ -147,17 +147,21 @@ priv fn load_kit() -> Kit needs { Page } {
         cabinet: load("kitchenCabinet"),
         coffee_machine: load("kitchenCoffeeMachine"),
         coat_rack: load("coatRackStanding"),
+        low_bookcase: load("bookcaseOpenLow"),
+        laptop: load("laptop"),
+        lamp: load("lampRoundFloor"),
+        rug: load("rugRounded"),
+        sofa: load("loungeSofa"),
+        armchair: load("loungeChair"),
     }
 }
 
-/// Furnishes the office for `floor`; it stays in the GPU's memory until the office grows or shrinks.
-priv fn move_to(mut office: Office, floor: Floor) needs { WebGl, Page } {
-    let vertices = furnish(load_kit(), floor)
+/// Furnishes the building; that stays in the GPU's memory until its rooms change.
+priv fn move_to(mut office: Office, b: Building) needs { WebGl, Page } {
+    let vertices = furnish(load_kit(), b)
     bind_vertices(office.furniture)
     upload(vertices, STATIC_DRAW)
     office.furniture_vertices = vertices.len().to_u32()
-    office.across = floor.across
-    office.deep = floor.deep
 }
 
 priv fn send(question: Question) needs { Page } {
@@ -169,9 +173,6 @@ priv fn send(question: Question) needs { Page } {
 pub struct Office {
     /// The most the office holds; whoever comes after them waits outside.
     people: [Person; 256]
-    /// The `Floor` it is furnished for.
-    across: u64
-    deep: u64
     /// WebGL's numbers for the camera and for the two buffers of vertices.
     camera: u32
     furniture: u32
@@ -201,22 +202,22 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
     office.camera = WebGl.uniform(program, "camera")
     office.furniture = WebGl.create_buffer()
     office.crowd = WebGl.create_buffer()
-    move_to(mut office, SMALLEST_FLOOR)
+    move_to(mut office, building_of(office.people))
     send(first_question())
 }
 
 /// Lets everyone go on for `seconds` and draws the office on a canvas of `width` by `height` pixels.
 @export("office_frame")
 pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) needs { WebGl } {
-    let floor = Floor { across: office.across, deep: office.deep }
-    step(mut office.people, floor, std.f32.clamp(seconds, 0.0, LONGEST_STEP))
+    let b = building_of(office.people)
+    step(mut office.people, b, std.f32.clamp(seconds, 0.0, LONGEST_STEP))
     if width == 0 || height == 0 { return }
     WebGl.viewport(0, 0, width, height)
     WebGl.clear(COLOR_AND_DEPTH)
-    WebGl.uniform_matrix(office.camera, camera(room(floor), width.to_f32() / height.to_f32()))
+    WebGl.uniform_matrix(office.camera, camera(size(b), width.to_f32() / height.to_f32()))
     bind_vertices(office.furniture)
     WebGl.draw_arrays(TRIANGLES, 0, office.furniture_vertices)
-    let vertices = draw(office.people, floor)
+    let vertices = draw(office.people, b)
     bind_vertices(office.crowd)
     upload(vertices, STREAM_DRAW)
     WebGl.draw_arrays(TRIANGLES, 0, vertices.len().to_u32())
@@ -231,10 +232,11 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32) ne
     let answered = try answer(remembered.clone(), reply)
     match answered {
         .Ok(a) => {
-            if a.present is .Some(crowd) {
-                let before = Floor { across: office.across, deep: office.deep }
-                let floor = admit(mut office.people, crowd.working, crowd.resting, before, seed)
-                if floor != before { move_to(mut office, floor) }
+            if a.present is .Some(members) {
+                let before = building_of(office.people)
+                admit(mut office.people, members, seed)
+                let after = building_of(office.people)
+                if after != before { move_to(mut office, after) }
             }
             send(a.next)
         }
