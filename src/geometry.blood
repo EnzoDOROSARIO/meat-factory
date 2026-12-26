@@ -148,7 +148,7 @@ test "the whole room is in the view" {
         for aspect in [0.4f32, 1.0, 1.6, 3.0] {
             let automatic = camera_eye(room, aspect)
             let middle = floor_point(automatic, aspect, 0.0, 0.0)
-            for scale_by in [1.0f32, FURTHEST_SCALE] {
+            for scale_by in [1.0f32, FURTHEST_PER_AUTOMATIC_HEIGHT] {
                 let eye = add(middle, scale(sub(automatic, middle), scale_by))
                 let m = camera_matrix(eye, aspect)
                 assert m.len() == 16

@@ -24,7 +24,7 @@ pub struct Press {
 
 /// The lowest eye, in metres: above the walls, which are `WALL_HEIGHT * UNIT` high.
 pub const LEAST_HEIGHT: f32 = 4.0
-priv const FURTHEST_SCALE: f32 = 1.25
+priv const FURTHEST_PER_AUTOMATIC_HEIGHT: f32 = 1.25
 /// Exponents of height change per wheel pixel and per pinch pixel.
 priv const WHEEL_RATE: f32 = 0.002
 priv const PINCH_RATE: f32 = 0.01
@@ -102,16 +102,16 @@ priv fn wheel_exponent(delta_y: f32, delta_mode: u32, pinch: bool) -> f32 {
 }
 
 /// Zooms by a factor from a wheel event, about the floor point under the pointer, then keeps the middle of the view over
-/// the building. The height stays between the lowest eye and the furthest eye, a little above the automatic framing's
-/// height, except that an eye already above that height, after the office shrank or the window widened, stays there
-/// when zooming out. A zoom that changes no height leaves the framing as it was.
+/// the building. The height stays between the lowest and the furthest eye's. An eye already above the furthest, after
+/// the office shrank or the window widened, stays there when zooming out. A zoom that changes no height leaves the
+/// framing as it was.
 pub fn view_wheel(
     mut v: View, b: Building, aspect: f32, nx: f32, ny: f32, delta_y: f32, delta_mode: u32, pinch: bool,
 ) {
     let eye = view_eye(v, b, aspect)
     let old_height = eye.y
     let automatic = automatic_eye(b, aspect)
-    let highest = automatic.y * FURTHEST_SCALE
+    let highest = automatic.y * FURTHEST_PER_AUTOMATIC_HEIGHT
     let lowest = std.f32.min(LEAST_HEIGHT, automatic.y)
     let factor = std.f32.exp(wheel_exponent(delta_y, delta_mode, pinch))
     if factor == 1.0 { return }
@@ -237,7 +237,7 @@ test "the eye stays between the lowest height and the furthest height" {
     let b = building_with_all_idle(test_places(8, 1))
     let aspect: f32 = 1.6
     let automatic_height = camera_eye(size(b), aspect).y
-    let furthest_height = automatic_height * FURTHEST_SCALE
+    let furthest_height = automatic_height * FURTHEST_PER_AUTOMATIC_HEIGHT
     assert automatic_height > LEAST_HEIGHT
 
     let low = no_view()
@@ -259,13 +259,13 @@ test "an eye above the furthest height stays there until zoomed in after the win
     let tall = no_view()
     view_wheel(mut tall, b, narrow, 0.0, 0.0, -100.0, 0, false)
     let above_new = view_eye(tall, b, narrow).y
-    assert above_new > camera_eye(size(b), wide).y * FURTHEST_SCALE
+    assert above_new > camera_eye(size(b), wide).y * FURTHEST_PER_AUTOMATIC_HEIGHT
     let unchanged = tall
     view_wheel(mut unchanged, b, wide, 0.0, 0.0, 1000.0, 0, false)
     assert close_to(view_eye(unchanged, b, wide).y, above_new)
     view_wheel(mut tall, b, wide, 0.0, 0.0, -100.0, 0, false)
     let lowered = view_eye(tall, b, wide).y
-    assert lowered < above_new && lowered > camera_eye(size(b), wide).y * FURTHEST_SCALE
+    assert lowered < above_new && lowered > camera_eye(size(b), wide).y * FURTHEST_PER_AUTOMATIC_HEIGHT
 
     let big = building_with_all_idle(test_places(16, 2))
     let small = building_with_all_idle(test_places(2, 0))
@@ -273,13 +273,13 @@ test "an eye above the furthest height stays there until zoomed in after the win
     let high = no_view()
     view_wheel(mut high, big, aspect, 0.0, 0.0, -100.0, 0, false)
     let above_small = view_eye(high, big, aspect).y
-    assert above_small > camera_eye(size(small), aspect).y * FURTHEST_SCALE
+    assert above_small > camera_eye(size(small), aspect).y * FURTHEST_PER_AUTOMATIC_HEIGHT
     let still = high
     view_wheel(mut still, small, aspect, 0.0, 0.0, 1000.0, 0, false)
     assert close_to(view_eye(still, small, aspect).y, above_small)
     view_wheel(mut high, small, aspect, 0.0, 0.0, -100.0, 0, false)
     let lower = view_eye(high, small, aspect).y
-    assert lower < above_small && lower > camera_eye(size(small), aspect).y * FURTHEST_SCALE
+    assert lower < above_small && lower > camera_eye(size(small), aspect).y * FURTHEST_PER_AUTOMATIC_HEIGHT
 }
 
 test "a long drag stays inside the building and comes back to the held point" {
@@ -375,7 +375,7 @@ test "automatic framing stays on until a move or a zoom changes the view" {
     view_wheel(mut v, b, aspect, 0.0, 0.0, 0.0, 0, false)
     assert !v.chosen && same_place(view_eye(v, b, aspect), automatic)
     view_wheel(mut v, b, aspect, 0.0, 0.0, 1000.0, 0, false)
-    assert v.chosen && close_to(view_eye(v, b, aspect).y, automatic.y * FURTHEST_SCALE)
+    assert v.chosen && close_to(view_eye(v, b, aspect).y, automatic.y * FURTHEST_PER_AUTOMATIC_HEIGHT)
     view_whole(mut v, mut p)
     assert !v.chosen && same_place(view_eye(v, b, aspect), automatic)
 
@@ -445,7 +445,7 @@ test "zooming out from the opening view stops at the furthest eye with the whole
             let v = no_view()
             for _ in 0..40 { view_wheel(mut v, b, aspect, 0.0, 0.0, 1000.0, 0, false) }
             let eye = view_eye(v, b, aspect)
-            assert v.chosen && close_to(eye.y, automatic_height * FURTHEST_SCALE)
+            assert v.chosen && close_to(eye.y, automatic_height * FURTHEST_PER_AUTOMATIC_HEIGHT)
             let m = camera_matrix(eye, aspect)
             for x in [-0.5f32, 0.5] {
                 for y in [0.0f32, 1.0] {
@@ -473,7 +473,7 @@ test "at the furthest eye a drag keeps the held point and a long drag stays over
     let aspect: f32 = 1.6
     let v = no_view()
     for _ in 0..40 { view_wheel(mut v, b, aspect, 0.0, 0.0, 1000.0, 0, false) }
-    assert close_to(view_eye(v, b, aspect).y, camera_eye(size(b), aspect).y * FURTHEST_SCALE)
+    assert close_to(view_eye(v, b, aspect).y, camera_eye(size(b), aspect).y * FURTHEST_PER_AUTOMATIC_HEIGHT)
 
     let held_view = v
     let p = no_press()

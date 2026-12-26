@@ -268,7 +268,9 @@ priv fn next_had_subagents(notes: Notes, present: Vec<str>) -> Vec<str> {
         if present.contains(thread) { add_new(mut next, thread) }
     }
     for thread in present {
-        if has_subagent(thread, notes.family, present) { add_new(mut next, thread) }
+        let started = false
+        if kin_of(notes.family, thread) is .Some(kin) { started = kin.started_subagents }
+        if started || has_subagent(thread, notes.family, present) { add_new(mut next, thread) }
     }
     next
 }
@@ -287,7 +289,6 @@ priv fn lead_of(
     if kin.pinned { return thread.clone() }
     let .Some(parent) = kin.parent else { return thread.clone() }
     if !present.contains(parent) { return thread.clone() }
-    if kin.started_subagents { return thread.clone() }
     let project = project_of(projects, thread)
     if project != "" && project != project_of(projects, parent) { return thread.clone() }
     parent

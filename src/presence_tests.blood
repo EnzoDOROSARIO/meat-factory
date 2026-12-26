@@ -710,6 +710,13 @@ test "executors of the same project stay with their parent until one has started
         let expected = if m.thread == "l1" { "l1" } else { "top" }
         assert m.lead == expected
     }
+    s.subagent_counts = []
+    let third = members(mut s, mut next)?
+    assert third.len() == 3
+    for m in third {
+        let expected = if m.thread == "l1" { "l1" } else { "top" }
+        assert m.lead == expected
+    }
 }
 
 test "a child without a project stays with a parent that has one" {
