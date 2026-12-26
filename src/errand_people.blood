@@ -46,6 +46,20 @@ pub fn round_errands(framed_since_round: bool, round: [Errand], people: [Person]
     }
 }
 
+priv fn round_whiteboard_visits(
+    framed_since_round: bool, whiteboard: bool, threads: [str], people: [Person], mut errands: Errands,
+) {
+    if !whiteboard {
+        clear_whiteboard_visits(mut errands)
+        return
+    }
+    if !framed_since_round { return }
+    for thread in threads {
+        let .Some(slot) = errand_slot(people, thread) else { continue }
+        begin_whiteboard_visit(mut errands, slot)
+    }
+}
+
 priv fn threads_by_slot(people: [Person]) -> [u64; 256] {
     let slots: [u64; 256] = [0; 256]
     for i in 0..std.num.min(people.len(), 256) { slots[i] = people[i].thread }
@@ -55,6 +69,7 @@ priv fn threads_by_slot(people: [Person]) -> [u64; 256] {
 priv fn person_in_errands(errands: Errands, person: u32) -> bool {
     let who = person.to_u8()
     if errands.visits[person.to_u64()].state != 0 { return true }
+    if errands.whiteboard[person.to_u64()].state != 0 { return true }
     for i in 0..MAX_PEOPLE {
         if errands.visits[i].state != 0 && errands.visits[i].target == who { return true }
     }
@@ -135,6 +150,13 @@ pub fn errand_aim(
             ErrandAim {
                 kind: GOAL_MEETING, goal: at,
                 reset: changed || p.goal_kind != GOAL_MEETING || !spot_same(p.goal, at), stop: false,
+            }
+        }
+        .Whiteboard { place } => {
+            let at = whiteboard_place(place)
+            ErrandAim {
+                kind: GOAL_WHITEBOARD, goal: at,
+                reset: changed || p.goal_kind != GOAL_WHITEBOARD || !spot_same(p.goal, at), stop: false,
             }
         }
         .Beside { person: target } => {
@@ -284,6 +306,7 @@ priv fn free_point(net: Network, b: Building, target: Person, forbidden: [Spot],
         let point = net.points[idx]
         let d = apart(point, body)
         if d < BESIDE_MIN || !same_room(target_room, b, point) { continue }
+        if on_whiteboard_place(point) { continue }
         if target_room is .Some(BREAK_ROOM_NUMBER) && on_break_place(b, point, people) { continue }
         let undesirable = on_door(b, point) || on_chair(b, point)
         let taken = in_forbidden(forbidden, point)
@@ -323,6 +346,12 @@ priv fn other_visitor_spots(
     people: [Person], errands: Errands, visitor: u64, count: u64, chosen: BesideGoals,
 ) -> Vec<Spot> {
     let forbidden: Vec<Spot> = []
+    for i in 0..MAX_PEOPLE {
+        let visit = errands.whiteboard[i]
+        if visit.state == WHITEBOARD_WALKING || visit.state == WHITEBOARD_STAYING {
+            forbidden.push(whiteboard_place(visit.place.to_u32()))
+        }
+    }
     for j in 0..count {
         if j == visitor { continue }
         let target: u64 = match person_errand(errands, j, people[j]) {
@@ -384,6 +413,10 @@ pub fn errand_arrivals(people: [Person], b: Building, errands: Errands) -> [bool
                 if spot_same(p.spot, at.spot) {
                     arrived[i] = if at.is_seat { p.seated >= 0.999 } else { p.seated <= 0.001 }
                 }
+            }
+            .Whiteboard { place } => {
+                let at = whiteboard_place(place)
+                if spot_same(p.spot, at) { arrived[i] = p.seated <= 0.001 }
             }
             .Beside { person: target } => {
                 let other = target.to_u64()

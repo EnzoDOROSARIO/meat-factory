@@ -1,0 +1,128 @@
+namespace meat_factory
+
+pub struct BoardVisit {
+    pub thread: str
+    pub change: u64
+}
+
+pub struct BoardChanges {
+    pub threads: Vec<str>
+    pub highest: Option<u64>
+}
+
+pub fn decode_board_visits(reply: [u8]) -> Vec<BoardVisit> fails { std.json.Bad } {
+    let visits: Vec<BoardVisit> = []
+    let root = std.json.Cursor.new(reply)
+    while root.next_field()? is .Some(field) {
+        if !std.slice.eq(field.key_raw, b"visits") { continue }
+        let list = field.value
+        if list.kind()? != .Array { continue }
+        while list.next_elem()? is .Some(entry) {
+            let thread: Option<str> = .None
+            let change: Option<u64> = .None
+            let fields = entry
+            while fields.next_field()? is .Some(item) {
+                if std.slice.eq(item.key_raw, b"thread") {
+                    if item.value.kind()? != .Null { thread = .Some(item.value.as_str()?) }
+                } else if std.slice.eq(item.key_raw, b"change") {
+                    if item.value.kind()? != .Null { change = .Some(item.value.as_u64()?) }
+                }
+            }
+            if thread is .Some(name) && change is .Some(number) {
+                visits.push(BoardVisit { thread: name.clone(), change: number })
+            }
+        }
+    }
+    visits
+}
+
+pub fn take_board_visits(seen: Option<u64>, visits: [BoardVisit]) -> BoardChanges {
+    let any = false
+    let max_change: u64 = 0
+    for visit in visits {
+        if !any || visit.change > max_change {
+            max_change = visit.change
+            any = true
+        }
+    }
+    match seen {
+        .None => {
+            BoardChanges { threads: [], highest: .Some(if any { max_change } else { 0 }) }
+        }
+        .Some(seen_high) => {
+            let fresh: Vec<(u64, str)> = []
+            for visit in visits {
+                if visit.change > seen_high { fresh.push((visit.change, visit.thread.clone())) }
+            }
+            for i in 1..fresh.len() {
+                let change = fresh[i].0
+                let thread = fresh[i].1.clone()
+                let j = i
+                while j > 0 && fresh[j - 1].0 > change {
+                    let earlier_change = fresh[j - 1].0
+                    let earlier_thread = fresh[j - 1].1.clone()
+                    fresh[j] = (earlier_change, earlier_thread)
+                    j -= 1
+                }
+                fresh[j] = (change, thread)
+            }
+            let threads: Vec<str> = []
+            for item in fresh {
+                let thread = item.1
+                if !threads.contains(thread) { threads.push(thread.clone()) }
+            }
+            let highest = if any && max_change > seen_high { max_change } else { seen_high }
+            BoardChanges { threads: threads, highest: .Some(highest) }
+        }
+    }
+}
+
+test "board visits decode skips other fields and entries without a thread or a change" {
+    let reply = """
+    {"columns":[{"state":"Todo","cards":2}],
+     "visits":[{"thread":"a","change":9,"at":100},
+               {"thread":"b","at":100},
+               {"change":10,"at":100},
+               {"thread":null,"change":11,"at":100},
+               {"thread":"c","change":12,"at":101},
+               {"thread":"d","change":14,"at":102}]}
+    """
+    let visits = decode_board_visits(std.bytes.of_str(reply))?
+    assert visits.len() == 3
+    assert visits[0].thread == "a" && visits[0].change == 9
+    assert visits[1].thread == "c" && visits[1].change == 12
+    assert visits[2].thread == "d" && visits[2].change == 14
+}
+
+test "the first board answer only marks what it holds, and an empty one marks zero" {
+    let visits = [BoardVisit { thread: "a", change: 4 }, BoardVisit { thread: "b", change: 8 }]
+    let first = take_board_visits(.None, visits)
+    assert first.threads.is_empty() && first.highest == .Some(8)
+    let empty = take_board_visits(.None, [])
+    assert empty.threads.is_empty() && empty.highest == .Some(0)
+}
+
+test "new board visits are each thread once, oldest change first, and the highest never falls" {
+    let seen: Option<u64> = .Some(10)
+    let visits = [
+        BoardVisit { thread: "b", change: 12 }, BoardVisit { thread: "a", change: 11 },
+        BoardVisit { thread: "c", change: 15 }, BoardVisit { thread: "a", change: 14 },
+        BoardVisit { thread: "old", change: 9 },
+    ]
+    let got = take_board_visits(seen, visits)
+    assert got.threads.len() == 3 && got.threads[0] == "a" && got.threads[1] == "b" && got.threads[2] == "c"
+    assert got.highest == .Some(15)
+    let stale = take_board_visits(.Some(20), [BoardVisit { thread: "a", change: 5 }])
+    assert stale.threads.is_empty() && stale.highest == .Some(20)
+    let none = take_board_visits(.Some(20), [])
+    assert none.highest == .Some(20)
+}
+
+test "the highest board change survives json with notes" {
+    let state = BoardNotes { highest: .Some(42) }
+    let again = std.json.decode<BoardNotes>(std.json.encode(state))?
+    assert again.highest == .Some(42)
+}
+
+@derive(Copy, std.Json)
+priv struct BoardNotes { highest: Option<u64> }

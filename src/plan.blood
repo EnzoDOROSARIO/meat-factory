@@ -170,7 +170,47 @@ pub const WHITEBOARD_Z_END: f32 = 8.5
 pub const WHITEBOARD_BOTTOM: f32 = 0.45
 priv const WHITEBOARD_TOP_GAP: f32 = 0.14
 pub const WHITEBOARD_TOP: f32 = WALL_HEIGHT - WHITEBOARD_TOP_GAP
+pub const WHITEBOARD_DEPTH: f32 = 0.05
+pub const WHITEBOARD_STAND_X: f32 = 0.35
+pub const WHITEBOARD_HEADING: f32 = -std.f32.HALF_PI
 
+pub const WHITEBOARD_PLACES: u32 = 5
+
+/// Place `place` before the whiteboard: the middle first, then outward on each side.
+pub fn whiteboard_place(place: u32) -> Spot {
+    let middle = (WHITEBOARD_Z_START + WHITEBOARD_Z_END) * 0.5
+    let offset: f32 = match place {
+        0 => 0.0,
+        1 => -0.6,
+        2 => 0.6,
+        3 => -1.2,
+        4 => 1.2,
+        _ => 0.0,
+    }
+    Spot { x: WHITEBOARD_STAND_X, z: middle + offset, heading: WHITEBOARD_HEADING }
+}
+
+/// Whether `spot` lies on one of the whiteboard's standing places.
+pub fn on_whiteboard_place(spot: Spot) -> bool {
+    for place in 0..WHITEBOARD_PLACES {
+        let at = whiteboard_place(place)
+        if std.f32.abs(spot.x - at.x) < 0.0005 && std.f32.abs(spot.z - at.z) < 0.0005 { return true }
+    }
+    false
+}
+
+/// Whether `spot` lies on one of the whiteboard's short ways to the first aisle.
+pub fn on_whiteboard_way(spot: Spot) -> bool {
+    let eps: f32 = 0.001
+    for place in 0..WHITEBOARD_PLACES {
+        let at = whiteboard_place(place)
+        if std.f32.abs(spot.z - at.z) < eps &&
+            spot.x >= WHITEBOARD_STAND_X - eps && spot.x <= LEFT_MARGIN + eps {
+            return true
+        }
+    }
+    false
+}
 pub fn building_door(b: Building) -> Spot {
     Spot { x: 0.0, z: building_door_start(b) + 0.5, heading: std.f32.HALF_PI }
 }
@@ -422,7 +462,7 @@ priv fn add_wall(mut out: Vec<Wall>, x: f32, z: f32, length: f32, along_x: bool,
     out.push(Wall { x: x, z: z, length: length, along_x: along_x, glass: glass })
 }
 
-priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
+priv fn collect_lines(b: Building, whiteboard: bool) -> (Vec<Line>, Vec<Spot>) {
     let lines: Vec<Line> = []
     let extras: Vec<Spot> = []
     let open = b.rooms[0]
@@ -439,6 +479,12 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
         let z = open_far + walkway_z(open, n)
         let left = if n == 0 { 0.5 } else { LEFT_MARGIN }
         add_line(mut lines, true, z, left, passage_x)
+    }
+    if whiteboard {
+        for place in 0..WHITEBOARD_PLACES {
+            let at = whiteboard_place(place)
+            add_line(mut lines, true, at.z, WHITEBOARD_STAND_X, LEFT_MARGIN)
+        }
     }
     let width = b.width.to_f32()
     let br = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
@@ -507,7 +553,13 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
 }
 
 pub fn ways(b: Building) -> Ways {
-    let (lines, extras) = collect_lines(b)
+    let (lines, extras) = collect_lines(b, false)
+    for point in extras { add_stop(mut lines, point) }
+    finish_ways(mut lines)
+}
+
+pub fn ways_with_whiteboard(b: Building) -> Ways {
+    let (lines, extras) = collect_lines(b, true)
     for point in extras { add_stop(mut lines, point) }
     finish_ways(mut lines)
 }
@@ -652,8 +704,8 @@ priv fn finish_ways(mut lines: Vec<Line>) -> Ways {
     Ways { points: points, links: links, starts: starts, around: around, costs: costs, ids: ids }
 }
 
-pub fn build_network(mut net: Network, b: Building) {
-    let (lines, extras) = collect_lines(b)
+pub fn build_network(mut net: Network, b: Building, whiteboard: bool) {
+    let (lines, extras) = collect_lines(b, whiteboard)
     for point in extras { add_stop(mut lines, point) }
     finish_network(mut net, mut lines)
 }

@@ -689,6 +689,10 @@ test "arrived is true only when someone really stands or sits at the errand goal
                         assert people[i].goal_kind == GOAL_BESIDE && close_point(people[i].spot, people[i].goal)
                     }
                 }
+                .Whiteboard { place } => {
+                    let at = whiteboard_place(place)
+                    assert close_point(people[i].spot, at) && people[i].seated <= 0.001
+                }
                 .Own => assert false,
             }
         }

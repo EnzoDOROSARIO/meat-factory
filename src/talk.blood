@@ -106,6 +106,14 @@ pub fn talking(people: [Person], b: Building, errands: Errands) -> [bool; 256] {
         out[i] = true
         out[target] = true
     }
+    for i in 0..count {
+        let visit = errands.whiteboard[i]
+        if visit.state != WHITEBOARD_STAYING { continue }
+        let p = people[i]
+        if !can_talk(p) || p.goal_kind != GOAL_WHITEBOARD || p.seated > 0.001 { continue }
+        if !spot_same(p.spot, whiteboard_place(visit.place.to_u32())) { continue }
+        out[i] = true
+    }
     let arrived = errand_arrivals(people, b, errands)
     for r in 0..MEETING_ROOMS {
         let room = errands.rooms[r]

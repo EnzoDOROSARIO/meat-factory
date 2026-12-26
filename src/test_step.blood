@@ -25,6 +25,7 @@ pub struct TestStep {
     net: Network
     building: Building
     ready: bool
+    whiteboard: bool
 }
 
 pub fn test_step() -> TestStep {
@@ -32,13 +33,23 @@ pub fn test_step() -> TestStep {
         net: empty_network(),
         building: Building { rooms: [], width: 0, depth: 0 },
         ready: false,
+        whiteboard: false,
+    }
+}
+
+pub fn whiteboard_test_step() -> TestStep {
+    TestStep {
+        net: empty_network(),
+        building: Building { rooms: [], width: 0, depth: 0 },
+        ready: false,
+        whiteboard: true,
     }
 }
 
 priv fn prepare(mut runner: TestStep, b: Building) {
     if !runner.ready || runner.building != b {
         runner.building = b.clone()
-        build_network(mut runner.net, b)
+        build_network(mut runner.net, b, runner.whiteboard)
         runner.ready = true
     }
 }
@@ -64,6 +75,12 @@ pub fn step_errands_only_test(
 
 pub fn test_network(b: Building) -> Network {
     let net = empty_network()
-    build_network(mut net, b)
+    build_network(mut net, b, false)
+    net
+}
+
+pub fn whiteboard_test_network(b: Building) -> Network {
+    let net = empty_network()
+    build_network(mut net, b, true)
     net
 }

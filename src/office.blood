@@ -90,6 +90,7 @@ priv const GOAL_STROLL: u32 = 3
 priv const GOAL_BESIDE: u32 = 4
 priv const GOAL_FOLLOW: u32 = 5
 priv const GOAL_MEETING: u32 = 6
+priv const GOAL_WHITEBOARD: u32 = 7
 
 /// A number that stands for a thread's id (FNV-1a).
 @overflow(wrap)
@@ -822,7 +823,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                             moved.x <= (new_r.left + new_r.width).to_f32() + 0.001 &&
                             moved.z >= new_r.far.to_f32() - 0.001 &&
                             moved.z <= (new_r.far + new_r.depth).to_f32() + 0.001
-                        if !inside || !spot_on_ways(after_ways, moved) {
+                        if !inside || (!spot_on_ways(after_ways, moved) && !on_whiteboard_way(moved)) {
                             let hit = nearest_way_point(after, after_ways, moved, .Some(OPEN_SPACE_ROOM_NUMBER))
                             moved = admit_moved(old_spot, hit.x, hit.z)
                         }

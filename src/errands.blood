@@ -8,6 +8,8 @@ priv const MAX_DESK_TALKS: u64 = 2048
 
 pub const VISIT_STAY_SECONDS: f32 = 4.0
 pub const VISIT_WALK_LIMIT_SECONDS: f32 = 60.0
+pub const WHITEBOARD_STAY_SECONDS: f32 = 6.0
+pub const WHITEBOARD_STAY_LIMIT_SECONDS: f32 = 30.0
 pub const WAIT_AFTER_FIRST_ARRIVAL_SECONDS: f32 = 20.0
 pub const MEETING_LENGTH_SECONDS: f32 = 6.0
 pub const WAITING_ERRAND_LIMIT_SECONDS: f32 = 60.0
@@ -24,11 +26,17 @@ priv const ROOM_MEETING: u8 = 2
 priv const WAITING_VISIT: u8 = 1
 priv const WAITING_MEETING: u8 = 2
 
+priv const WHITEBOARD_NONE: u8 = 0
+priv const WHITEBOARD_WAITING: u8 = 1
+priv const WHITEBOARD_WALKING: u8 = 2
+priv const WHITEBOARD_STAYING: u8 = 3
+
 @repr(C, u8) @derive(Copy, Eq)
 pub enum Goal {
     Own
     Beside { person: u32 }
     Meeting { room: u32, place: u32 }
+    Whiteboard { place: u32 }
 }
 
 pub fn visit_targets(errands: Errands) -> [bool; 256] {
@@ -91,6 +99,15 @@ priv struct DeskTalk {
 }
 
 @repr(C)
+@derive(Copy)
+priv struct WhiteboardVisit {
+    state: u8 = 0
+    place: u8 = 0
+    time: f32 = 0.0
+    stayed: f32 = 0.0
+}
+
+@repr(C)
 pub struct Errands {
     visits: [Visit; 256] = [Visit {}; 256]
     rooms: [Meeting; 2] = [Meeting {}; 2]
@@ -100,10 +117,101 @@ pub struct Errands {
     homes: [u32; 256] = [NO_DESK; 256]
     desk_talks: [DeskTalk; 2048] = [DeskTalk {}; 2048]
     desk_talk_count: u16 = 0
+    whiteboard: [WhiteboardVisit; 256] = [WhiteboardVisit {}; 256]
 }
 
 priv fn clear_visit(mut errands: Errands, person: u64) {
     errands.visits[person] = Visit {}
+}
+
+priv fn clear_whiteboard_visit(mut errands: Errands, person: u64) {
+    errands.whiteboard[person] = WhiteboardVisit {}
+}
+
+pub fn clear_whiteboard_visits(mut errands: Errands) {
+    for i in 0..MAX_PEOPLE { clear_whiteboard_visit(mut errands, i) }
+}
+
+priv fn whiteboard_active(errands: Errands, person: u8) -> bool {
+    let state = errands.whiteboard[person.to_u64()].state
+    state == WHITEBOARD_WALKING || state == WHITEBOARD_STAYING
+}
+
+priv fn whiteboard_place_held(errands: Errands, place: u32) -> bool {
+    for i in 0..MAX_PEOPLE {
+        let visit = errands.whiteboard[i]
+        if (visit.state == WHITEBOARD_WALKING || visit.state == WHITEBOARD_STAYING) &&
+            visit.place.to_u32() == place {
+            return true
+        }
+    }
+    false
+}
+
+priv fn free_whiteboard_place(errands: Errands) -> Option<u32> {
+    for place in 0..WHITEBOARD_PLACES {
+        if !whiteboard_place_held(errands, place) { return .Some(place) }
+    }
+    .None
+}
+
+priv fn whiteboard_can_go(errands: Errands, person: u8) -> bool {
+    if in_running_meeting(errands, person) { return false }
+    if errands.visits[person.to_u64()].state != 0 { return false }
+    for i in 0..MAX_PEOPLE {
+        let visit = errands.visits[i]
+        if visit.target == person && (visit.state == VISIT_STAYING || visit.state == VISIT_FINISHING) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn begin_whiteboard_visit(mut errands: Errands, person: u32) {
+    if person.to_u64() >= MAX_PEOPLE { return }
+    let at = person.to_u64()
+    let state = errands.whiteboard[at].state
+    if state == WHITEBOARD_WAITING || state == WHITEBOARD_WALKING { return }
+    if state == WHITEBOARD_STAYING {
+        errands.whiteboard[at].time = WHITEBOARD_STAY_SECONDS
+        return
+    }
+    let who = person.to_u8()
+    if whiteboard_can_go(errands, who) && free_whiteboard_place(errands) is .Some(place) {
+        errands.whiteboard[at] = WhiteboardVisit {
+            state: WHITEBOARD_WALKING, place: place.to_u8(), time: 0.0, stayed: 0.0,
+        }
+        errands.desks[at] = NO_DESK
+        clear_desk_talks_of(mut errands, who)
+        return
+    }
+    errands.whiteboard[at] = WhiteboardVisit { state: WHITEBOARD_WAITING, place: 0, time: 0.0, stayed: 0.0 }
+}
+
+priv fn start_whiteboard_waiting(mut errands: Errands) {
+    while true {
+        if free_whiteboard_place(errands) is .None { return }
+        let found = false
+        let best = 0u64
+        let best_time: f32 = -1.0
+        for i in 0..MAX_PEOPLE {
+            let visit = errands.whiteboard[i]
+            if visit.state != WHITEBOARD_WAITING { continue }
+            if !whiteboard_can_go(errands, i.to_u8()) { continue }
+            if !found || visit.time > best_time {
+                best = i
+                best_time = visit.time
+                found = true
+            }
+        }
+        if !found { return }
+        let place = free_whiteboard_place(errands) ?? 0
+        errands.whiteboard[best] = WhiteboardVisit {
+            state: WHITEBOARD_WALKING, place: place.to_u8(), time: 0.0, stayed: 0.0,
+        }
+        errands.desks[best] = NO_DESK
+        clear_desk_talks_of(mut errands, best.to_u8())
+    }
 }
 
 pub fn set_desks(mut errands: Errands, desks: [u32; 256], homes: [u32; 256]) {
@@ -126,7 +234,8 @@ priv fn same_home_island(errands: Errands, a: u8, b: u8) -> bool {
 }
 
 priv fn free_at_desk(errands: Errands, person: u8) -> bool {
-    errands.visits[person.to_u64()].state == 0 && !in_running_meeting(errands, person)
+    errands.visits[person.to_u64()].state == 0 && !in_running_meeting(errands, person) &&
+        !whiteboard_active(errands, person)
 }
 
 pub fn can_desk_talk(errands: Errands, sender: u32, target: u32) -> bool {
@@ -248,7 +357,8 @@ priv fn has_visit(errands: Errands, sender: u8, target: u8) -> bool {
 }
 
 priv fn can_start_visit(errands: Errands, sender: u8, target: u8) -> bool {
-    errands.visits[sender.to_u64()].state == 0 && !in_running_meeting(errands, sender) && !in_running_or_waiting_meeting(errands, target)
+    errands.visits[sender.to_u64()].state == 0 && !in_running_meeting(errands, sender) &&
+        !in_running_or_waiting_meeting(errands, target) && !whiteboard_active(errands, sender)
 }
 
 priv fn remove_waiting(mut errands: Errands, at: u64) {
@@ -380,6 +490,15 @@ priv fn start_meeting(mut errands: Errands, room: u64, people: [u8; 16], count: 
         errands.rooms[room].members[i].arrived = 0
     }
     preempt_visits_for_start(mut errands, people, count)
+    for i in 0..count {
+        let at = people[i].to_u64()
+        let state = errands.whiteboard[at].state
+        if state == WHITEBOARD_WALKING {
+            errands.whiteboard[at] = WhiteboardVisit { state: WHITEBOARD_WAITING }
+        } else if state == WHITEBOARD_STAYING {
+            clear_whiteboard_visit(mut errands, at)
+        }
+    }
     drop_visits_inside_meetings(mut errands)
     for i in 0..count {
         clear_desk_talks_of(mut errands, people[i])
@@ -435,8 +554,8 @@ priv fn begin_visit(mut errands: Errands, sender: u8, target: u8) {
         return
     }
     let reverse = errands.visits[target.to_u64()]
-    if errands.visits[sender.to_u64()].state == 0 && reverse.target == sender &&
-        (reverse.state == VISIT_WALKING || reverse.state == VISIT_STAYING) {
+    if errands.visits[sender.to_u64()].state == 0 && !whiteboard_active(errands, sender) &&
+        reverse.target == sender && (reverse.state == VISIT_WALKING || reverse.state == VISIT_STAYING) {
         errands.visits[sender.to_u64()] = Visit { state: reverse.state, target: target, time: reverse.time }
         errands.desks[sender.to_u64()] = NO_DESK
         clear_desk_talks_of(mut errands, sender)
@@ -582,6 +701,40 @@ pub fn step_errands_waiting(
             clear_visit(mut errands, i)
         }
     }
+    for i in 0..MAX_PEOPLE {
+        let state = errands.whiteboard[i].state
+        if state == WHITEBOARD_WAITING {
+            if !waiting[i] {
+                errands.whiteboard[i].time += seconds
+                if errands.whiteboard[i].time >= queued_limit { clear_whiteboard_visit(mut errands, i) }
+            }
+        } else if state == WHITEBOARD_WALKING {
+            if !waiting[i] { errands.whiteboard[i].time += seconds }
+        } else if state == WHITEBOARD_STAYING {
+            if !waiting[i] {
+                let left = errands.whiteboard[i].time - seconds
+                let stayed = errands.whiteboard[i].stayed + seconds
+                if left <= 0.0 || stayed >= WHITEBOARD_STAY_LIMIT_SECONDS {
+                    clear_whiteboard_visit(mut errands, i)
+                } else {
+                    errands.whiteboard[i].time = left
+                    errands.whiteboard[i].stayed = stayed
+                }
+            }
+        }
+    }
+    for i in 0..MAX_PEOPLE {
+        if errands.whiteboard[i].state != WHITEBOARD_WALKING { continue }
+        if waiting[i] { continue }
+        let elapsed = errands.whiteboard[i].time
+        if arrived[i] && elapsed <= walk_limit {
+            errands.whiteboard[i].state = WHITEBOARD_STAYING
+            errands.whiteboard[i].time = WHITEBOARD_STAY_SECONDS
+            errands.whiteboard[i].stayed = 0.0
+        } else if elapsed >= walk_limit {
+            clear_whiteboard_visit(mut errands, i)
+        }
+    }
 
     let d = 0
     while d < errands.desk_talk_count.to_u64() {
@@ -599,6 +752,7 @@ pub fn step_errands_waiting(
         }
     }
     start_waiting(mut errands)
+    start_whiteboard_waiting(mut errands)
 }
 
 pub fn goal_of(errands: Errands, person: u32) -> Goal {
@@ -619,6 +773,10 @@ pub fn goal_of(errands: Errands, person: u32) -> Goal {
             }
         }
     }
+    let board = errands.whiteboard[at]
+    if board.state == WHITEBOARD_STAYING || board.state == WHITEBOARD_WALKING {
+        return Goal.Whiteboard { place: board.place.to_u32() }
+    }
     if state == VISIT_WALKING {
         return Goal.Beside { person: errands.visits[at].target.to_u32() }
     }
@@ -629,6 +787,7 @@ pub fn leave(mut errands: Errands, person: u32) {
     if person.to_u64() >= MAX_PEOPLE { return }
     let who = person.to_u8()
     clear_visit(mut errands, person.to_u64())
+    clear_whiteboard_visit(mut errands, person.to_u64())
     clear_desk_talks_of(mut errands, who)
     errands.desks[person.to_u64()] = NO_DESK
     for i in 0..MAX_PEOPLE {
@@ -699,6 +858,7 @@ pub fn leave(mut errands: Errands, person: u32) {
     }
 
     start_waiting(mut errands)
+    start_whiteboard_waiting(mut errands)
 }
 
 priv struct Walker {
@@ -1138,7 +1298,8 @@ priv fn all_home(errands: Errands) -> bool {
     if errands.waiting_count != 0 { return false }
     for r in 0..MEETING_ROOMS { if errands.rooms[r].phase != ROOM_FREE { return false } }
     for i in 0..MAX_PEOPLE {
-        if errands.visits[i].state != 0 || goal_of(errands, i.to_u32()) != Goal.Own { return false }
+        if errands.visits[i].state != 0 || errands.whiteboard[i].state != 0 ||
+            goal_of(errands, i.to_u32()) != Goal.Own { return false }
     }
     true
 }
@@ -1208,12 +1369,37 @@ priv fn check_errands(errands: Errands) {
             assert goal_of(errands, i.to_u32()) == Goal.Beside { person: target.to_u32() }
         }
     }
+    let places: [bool; 5] = [false; 5]
+    for i in 0..MAX_PEOPLE {
+        let visit = errands.whiteboard[i]
+        assert visit.state <= WHITEBOARD_STAYING
+        if visit.state == WHITEBOARD_NONE {
+            assert visit.place == 0 && visit.time == 0.0 && visit.stayed == 0.0
+            continue
+        }
+        if visit.state == WHITEBOARD_WAITING {
+            assert visit.place == 0 && visit.stayed == 0.0
+            continue
+        }
+        assert visit.place.to_u32() < WHITEBOARD_PLACES
+        assert !places[visit.place.to_u64()]
+        places[visit.place.to_u64()] = true
+        assert goal_of(errands, i.to_u32()) == Goal.Whiteboard { place: visit.place.to_u32() }
+        assert errands.visits[i].state == 0 && !in_running_meeting(errands, i.to_u8())
+        if visit.state == WHITEBOARD_WALKING {
+            assert visit.stayed == 0.0
+        } else {
+            assert visit.time > 0.0 && visit.stayed < WHITEBOARD_STAY_LIMIT_SECONDS
+        }
+    }
 }
 test "all zeros mean no errand at all" {
     let e = Errands {}
     for i in 0..MAX_PEOPLE {
         assert goal_of(e, i.to_u32()) == Goal.Own && e.visits[i].state == 0
         assert e.visits[i].target == 0 && e.visits[i].time == 0.0
+        assert e.whiteboard[i].state == 0 && e.whiteboard[i].place == 0 &&
+            e.whiteboard[i].time == 0.0 && e.whiteboard[i].stayed == 0.0
     }
     for r in 0..MEETING_ROOMS { assert e.rooms[r].phase == ROOM_FREE && e.rooms[r].count == 0 }
     for i in 0..MAX_WAITING_ERRANDS { assert e.waiting[i].kind == 0 && e.waiting[i].waited == 0.0 }
@@ -1232,7 +1418,7 @@ test "a long random run keeps every rule and always returns home" {
         seed = next_seed(seed)
         let roll = (seed >> 8) % 100
         seed = next_seed(seed)
-        if roll < 55 {
+        if roll < 45 {
             let sender = ((seed >> 16) % 256).to_u32()
             seed = next_seed(seed)
             let offset = (seed >> 16) % 255
@@ -1249,6 +1435,9 @@ test "a long random run keeps every rule and always returns home" {
             } else {
                 begin(mut e, sender, [target])
             }
+        } else if roll < 65 {
+            let person = ((seed >> 16) % 256).to_u32()
+            begin_whiteboard_visit(mut e, person)
         } else if roll < 80 {
             let leaver = ((seed >> 16) % 256).to_u32()
             leave(mut e, leaver)
@@ -1441,4 +1630,211 @@ test "queued errands wait longer in a large building, including a meeting" {
     assert e.waiting_count == 1 && e.rooms[0].phase != ROOM_FREE
     step_errands_waiting(mut e, 1.0, none, none, 100.0)
     assert e.waiting_count == 0 && e.rooms[0].phase != ROOM_FREE
+}
+
+test "a whiteboard visit starts in the middle, joins changes, and resets its stay" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin_whiteboard_visit(mut e, 0)
+    assert e.whiteboard[0].state == WHITEBOARD_WALKING && e.whiteboard[0].place == 0
+    assert goal_of(e, 0) == Goal.Whiteboard { place: 0 }
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands_test(mut e, 1.0, arrived)
+    assert e.whiteboard[0].state == WHITEBOARD_STAYING && e.whiteboard[0].time == WHITEBOARD_STAY_SECONDS
+    step_errands_test(mut e, 2.0, none)
+    assert e.whiteboard[0].time == 4.0
+    begin_whiteboard_visit(mut e, 0)
+    assert e.whiteboard[0].state == WHITEBOARD_STAYING && e.whiteboard[0].time == WHITEBOARD_STAY_SECONDS
+    begin_whiteboard_visit(mut e, 0)
+    assert e.whiteboard[0].time == WHITEBOARD_STAY_SECONDS
+    for _ in 0..5 { step_errands_test(mut e, 1.0, none) }
+    assert e.whiteboard[0].state == WHITEBOARD_STAYING
+    step_errands_test(mut e, 1.0, none)
+    assert e.whiteboard[0].state == WHITEBOARD_NONE && goal_of(e, 0) == Goal.Own
+    assert e.whiteboard[0].place == 0 && e.whiteboard[0].time == 0.0 && e.whiteboard[0].stayed == 0.0
+}
+
+test "five whiteboard places fill, a waiting visit starts longest waiting first" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    for i in 0..7u32 { begin_whiteboard_visit(mut e, i) }
+    for i in 0..5u32 {
+        assert e.whiteboard[i.to_u64()].state == WHITEBOARD_WALKING
+        assert goal_of(e, i) == Goal.Whiteboard { place: i }
+    }
+    assert e.whiteboard[5].state == WHITEBOARD_WAITING && e.whiteboard[6].state == WHITEBOARD_WAITING
+    assert goal_of(e, 5) == Goal.Own && goal_of(e, 6) == Goal.Own
+    step_errands_test(mut e, 1.0, none)
+    step_errands_test(mut e, 1.0, none)
+    begin_whiteboard_visit(mut e, 6)
+    step_errands_test(mut e, 1.0, none)
+    assert e.whiteboard[6].time == 3.0 && e.whiteboard[5].time == 3.0
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands_test(mut e, 1.0, arrived)
+    assert e.whiteboard[0].state == WHITEBOARD_STAYING
+    for _ in 0..5 { step_errands_test(mut e, 1.0, none) }
+    assert e.whiteboard[0].state == WHITEBOARD_STAYING
+    step_errands_test(mut e, 1.0, none)
+    assert e.whiteboard[0].state == WHITEBOARD_NONE
+    assert e.whiteboard[5].state == WHITEBOARD_WALKING && e.whiteboard[6].state == WHITEBOARD_WAITING
+    assert e.whiteboard[5].place == 0
+    check_errands(e)
+    leave(mut e, 1)
+    step_errands_test(mut e, 1.0, none)
+    check_errands(e)
+    assert e.whiteboard[5].state == WHITEBOARD_WALKING && e.whiteboard[6].state == WHITEBOARD_WALKING
+    let taken0 = e.whiteboard[5].place
+    let taken6 = e.whiteboard[6].place
+    assert taken0 == 0 && taken6 == 1 && taken0 != taken6
+}
+
+test "a whiteboard visit waits during a meeting, a visit of one's own or a standing visitor" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut e, 0, [1, 2])
+    begin_whiteboard_visit(mut e, 0)
+    assert e.whiteboard[0].state == WHITEBOARD_WAITING && goal_of(e, 0) == Goal.Meeting { room: 0, place: 0 }
+    leave(mut e, 1)
+    leave(mut e, 2)
+    assert e.whiteboard[0].state == WHITEBOARD_WALKING && goal_of(e, 0) == Goal.Whiteboard { place: 0 }
+
+    let v = Errands {}
+    begin(mut v, 0, [5])
+    begin_whiteboard_visit(mut v, 0)
+    assert v.whiteboard[0].state == WHITEBOARD_WAITING
+
+    let watched = Errands {}
+    begin(mut watched, 4, [5])
+    let arrived: [bool; 256] = [false; 256]
+    arrived[4] = true
+    step_errands_test(mut watched, 1.0, arrived)
+    assert watched.visits[4].state == VISIT_STAYING
+    begin_whiteboard_visit(mut watched, 5)
+    assert watched.whiteboard[5].state == WHITEBOARD_WAITING
+    for _ in 0..4 { step_errands_test(mut watched, 1.0, none) }
+    assert watched.visits[4].state == 0 && watched.whiteboard[5].state == WHITEBOARD_WALKING
+
+    let followed = Errands {}
+    begin(mut followed, 4, [5])
+    assert followed.visits[4].state == VISIT_WALKING
+    begin_whiteboard_visit(mut followed, 5)
+    assert followed.whiteboard[5].state == WHITEBOARD_WALKING
+}
+
+test "a whiteboard stay ends after thirty seconds even with changes without end" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin_whiteboard_visit(mut e, 0)
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands_test(mut e, 1.0, arrived)
+    assert e.whiteboard[0].state == WHITEBOARD_STAYING
+    for k in 0..9 {
+        for _ in 0..3 { step_errands_test(mut e, 1.0, none) }
+        begin_whiteboard_visit(mut e, 0)
+        assert e.whiteboard[0].state == WHITEBOARD_STAYING
+        if k == 8 { assert e.whiteboard[0].stayed < WHITEBOARD_STAY_LIMIT_SECONDS }
+    }
+    for _ in 0..3 {
+        begin_whiteboard_visit(mut e, 0)
+        step_errands_test(mut e, 1.0, none)
+        if e.whiteboard[0].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut e, 0) }
+    }
+    for _ in 0..10 { if e.whiteboard[0].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut e, 0) } ; step_errands_test(mut e, 1.0, none) }
+    assert e.whiteboard[0].state == WHITEBOARD_NONE && e.whiteboard[0].stayed == 0.0
+}
+
+test "whiteboard walk and wait limits match the other errands and pause before the door" {
+    let none: [bool; 256] = [false; 256]
+    let e = Errands {}
+    begin_whiteboard_visit(mut e, 0)
+    for _ in 0..59 { step_errands_test(mut e, 1.0, none) }
+    assert e.whiteboard[0].state == WHITEBOARD_WALKING
+    step_errands_test(mut e, 1.0, none)
+    assert e.whiteboard[0].state == WHITEBOARD_NONE
+
+    let w = Errands {}
+    for i in 0..5u32 { begin_whiteboard_visit(mut w, i) }
+    begin_whiteboard_visit(mut w, 9)
+    assert w.whiteboard[9].state == WHITEBOARD_WAITING
+    for _ in 0..59 { step_errands_test(mut w, 1.0, none) }
+    assert w.whiteboard[9].state == WHITEBOARD_WAITING
+    step_errands_test(mut w, 1.0, none)
+    assert w.whiteboard[9].state == WHITEBOARD_NONE
+
+    let porch = Errands {}
+    let absent: [bool; 256] = [false; 256]
+    absent[0] = true
+    begin_whiteboard_visit(mut porch, 0)
+    for _ in 0..100 { step_errands_waiting(mut porch, 1.0, none, absent, 0.0) }
+    assert porch.whiteboard[0].state == WHITEBOARD_WALKING && porch.whiteboard[0].time == 0.0
+}
+
+test "a meeting that starts with a whiteboard walker sends them back to wait, and ends a stayer" {
+    let walking = Errands {}
+    begin_whiteboard_visit(mut walking, 0)
+    assert walking.whiteboard[0].state == WHITEBOARD_WALKING
+    begin(mut walking, 0, [1, 2])
+    assert walking.whiteboard[0].state == WHITEBOARD_WAITING && walking.whiteboard[0].place == 0
+    assert goal_of(walking, 0) == Goal.Meeting { room: 0, place: 0 }
+    let none: [bool; 256] = [false; 256]
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true; arrived[1] = true; arrived[2] = true
+    step_errands_test(mut walking, 1.0, arrived)
+    for _ in 0..5 { step_errands_test(mut walking, 1.0, none) }
+    step_errands_test(mut walking, 1.0, none)
+    assert walking.whiteboard[0].state == WHITEBOARD_WALKING
+
+    let staying = Errands {}
+    begin_whiteboard_visit(mut staying, 0)
+    let here: [bool; 256] = [false; 256]
+    here[0] = true
+    step_errands_test(mut staying, 1.0, here)
+    assert staying.whiteboard[0].state == WHITEBOARD_STAYING
+    begin(mut staying, 0, [3, 4])
+    assert staying.whiteboard[0].state == WHITEBOARD_NONE
+    assert goal_of(staying, 0) == Goal.Meeting { room: 0, place: 0 }
+}
+
+test "a whiteboard visitor cannot start a visit or keep desk talk, and queued visits wait" {
+    let e = Errands {}
+    let desks: [u32; 256] = [NO_DESK; 256]
+    let homes: [u32; 256] = [NO_DESK; 256]
+    let with_desk = desks
+    with_desk[0] = 1
+    with_desk[1] = 1
+    set_desks(mut e, with_desk, homes)
+    assert can_desk_talk(e, 0, 1)
+    begin_whiteboard_visit(mut e, 0)
+    assert e.desks[0] == NO_DESK && !can_desk_talk(e, 0, 1) && desk_talk_count(e) == 0
+    begin(mut e, 0, [1])
+    assert goal_of(e, 0) == Goal.Whiteboard { place: 0 }
+    assert e.waiting_count == 1 && e.waiting[0].kind == WAITING_VISIT
+    assert e.visits[0].state == 0
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands_test(mut e, 1.0, arrived)
+    for _ in 0..6 { step_errands_test(mut e, 1.0, [false; 256]) }
+    assert e.whiteboard[0].state == WHITEBOARD_NONE
+    assert goal_of(e, 0) == Goal.Beside { person: 1 }
+}
+
+test "leaving and clearing the whiteboard end its visits and free the places" {
+    let e = Errands {}
+    for i in 0..6u32 { begin_whiteboard_visit(mut e, i) }
+    leave(mut e, 0)
+    assert e.whiteboard[0].state == WHITEBOARD_NONE && e.whiteboard[5].state == WHITEBOARD_WALKING
+    assert e.whiteboard[5].place == 0
+    clear_whiteboard_visits(mut e)
+    for i in 0..6u64 {
+        assert e.whiteboard[i].state == WHITEBOARD_NONE && e.whiteboard[i].place == 0 &&
+            e.whiteboard[i].time == 0.0 && e.whiteboard[i].stayed == 0.0
+    }
+    let f = Errands {}
+    begin_whiteboard_visit(mut f, 0)
+    assert person_in_errands(f, 0)
+    clear_whiteboard_visits(mut f)
+    assert !person_in_errands(f, 0)
 }

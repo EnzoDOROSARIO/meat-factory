@@ -1,0 +1,808 @@
+namespace meat_factory
+
+priv fn bw_people(count: u64) -> Vec<Person> {
+    Vec.filled<Person>(count, trial_person(0))
+}
+
+priv fn bw_close(a: Spot, c: Spot) -> bool {
+    std.f32.abs(a.x - c.x) < 0.002 && std.f32.abs(a.z - c.z) < 0.002
+}
+
+priv fn bw_step(
+    mut runner: TestStep, mut people: Vec<Person>, b: Building, mut errands: Errands, dt: f32,
+) {
+    step_errands_people_test(mut runner, mut people, b, mut errands, dt)
+}
+
+test "a whiteboard visit walks from a desk, shows its bubble alone, and returns to the desk seated" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let home = people[sa.to_u64()].spot
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    let saw_walk = false
+    let saw_stay = false
+    let saw_bubble = false
+    let done = false
+    for _ in 0..6000 {
+        let before = people[sa.to_u64()].spot
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        let after = people[sa.to_u64()].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.05 + 0.002
+        let state = errands.whiteboard[sa.to_u64()].state
+        let has = talking(people, b, errands)[sa.to_u64()]
+        if state == WHITEBOARD_WALKING {
+            saw_walk = true
+            assert !has && people[sa.to_u64()].talk == 0.0
+        } else if state == WHITEBOARD_STAYING {
+            saw_stay = true
+            let at = whiteboard_place(errands.whiteboard[sa.to_u64()].place.to_u32())
+            assert has && bw_close(after, at) && people[sa.to_u64()].seated <= 0.001
+            if people[sa.to_u64()].talk > 0.0 { saw_bubble = true }
+        }
+        if state == WHITEBOARD_NONE && goal_of(errands, sa) == Goal.Own &&
+            bw_close(after, home) && people[sa.to_u64()].seated == 1.0 {
+            done = true
+            break
+        }
+    }
+    assert saw_walk && saw_stay && saw_bubble && done
+    assert goal_of(errands, sa) == Goal.Own && people[sa.to_u64()].seated == 1.0
+    assert bw_close(people[sa.to_u64()].spot, home)
+    assert people[sa.to_u64()].goal_kind == GOAL_DESK
+}
+
+test "a whiteboard visit leaves the break area and comes back to the same place" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [member("rest", "p", "rest", false), member("work", "p", "work", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "rest").to_u32()
+    let home = people[sa.to_u64()].spot
+    let slot = people[sa.to_u64()].break_slot
+    assert room_at(b, home) is .Some(BREAK_ROOM_NUMBER)
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    let saw_walk = false
+    let saw_stay = false
+    let done = false
+    for _ in 0..6000 {
+        let before = people[sa.to_u64()].spot
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        let after = people[sa.to_u64()].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.05 + 0.002
+        let state = errands.whiteboard[sa.to_u64()].state
+        if state == WHITEBOARD_WALKING { saw_walk = true }
+        if state == WHITEBOARD_STAYING { saw_stay = true }
+        if state == WHITEBOARD_NONE && goal_of(errands, sa) == Goal.Own &&
+            bw_close(after, home) && people[sa.to_u64()].goal_kind == GOAL_BREAK &&
+            people[sa.to_u64()].seated == (if break_place(b, slot).seat { 1.0 } else { 0.0 }) {
+            done = true
+            break
+        }
+    }
+    assert saw_walk && saw_stay && done
+    assert people[sa.to_u64()].break_slot == slot
+    assert bw_close(people[sa.to_u64()].spot, home)
+    assert room_at(b, people[sa.to_u64()].spot) is .Some(BREAK_ROOM_NUMBER)
+    let seat = break_place(b, slot).seat
+    if seat { assert people[sa.to_u64()].seated == 1.0 } else { assert people[sa.to_u64()].seated == 0.0 }
+}
+
+test "a whiteboard change asked during a meeting waits until the meeting ends" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true), member("c", "p", "c", true),
+    ], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let sb = slot_of(people, "b").to_u32()
+    let sc = slot_of(people, "c").to_u32()
+    let errands = Errands {}
+    begin(mut errands, sa, [sb, sc])
+    assert goal_of(errands, sa) == Goal.Meeting { room: 0, place: 0 }
+    begin_whiteboard_visit(mut errands, sa)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WAITING
+    let saw_meeting = false
+    let met = false
+    let saw_whiteboard = false
+    let saw_stay = false
+    let done = false
+    for _ in 0..8000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        let state = errands.whiteboard[sa.to_u64()].state
+        if goal_of(errands, sa) is Goal.Meeting { saw_meeting = true; assert state == WHITEBOARD_WAITING }
+        if errands.rooms[0].phase == ROOM_MEETING { met = true }
+        if state == WHITEBOARD_WALKING { assert errands.rooms[0].phase == ROOM_FREE; saw_whiteboard = true }
+        if state == WHITEBOARD_STAYING { saw_stay = true }
+        if saw_stay && state == WHITEBOARD_NONE && goal_of(errands, sa) == Goal.Own &&
+            bw_close(people[sa.to_u64()].spot, desk_in_building(b, people[sa.to_u64()].place)) &&
+            people[sa.to_u64()].seated == 1.0 {
+            done = true
+            break
+        }
+    }
+    assert saw_meeting && met && saw_whiteboard && saw_stay && done
+}
+
+test "a meeting called while walking to the whiteboard goes first and the whiteboard comes after" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true), member("c", "p", "c", true),
+    ], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let sb = slot_of(people, "b").to_u32()
+    let sc = slot_of(people, "c").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    for _ in 0..20 { bw_step(mut runner, mut people, b, mut errands, 0.05) }
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    begin(mut errands, sa, [sb, sc])
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WAITING
+    assert goal_of(errands, sa) == Goal.Meeting { room: 0, place: 0 }
+    let met = false
+    let after_meeting_walk = false
+    let saw_stay = false
+    let done = false
+    for _ in 0..10000 {
+        let before = people[sa.to_u64()].spot
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        let after = people[sa.to_u64()].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.05 + 0.002
+        if errands.rooms[0].phase == ROOM_MEETING { met = true }
+        let state = errands.whiteboard[sa.to_u64()].state
+        if met && errands.rooms[0].phase == ROOM_FREE && state == WHITEBOARD_WALKING {
+            after_meeting_walk = true
+        }
+        if state == WHITEBOARD_STAYING { saw_stay = true }
+        if saw_stay && state == WHITEBOARD_NONE &&
+            bw_close(after, desk_in_building(b, people[sa.to_u64()].place)) &&
+            people[sa.to_u64()].seated == 1.0 {
+            done = true
+            break
+        }
+    }
+    assert met && after_meeting_walk && saw_stay && done
+}
+
+test "a meeting called while standing at the whiteboard ends the visit" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true), member("c", "p", "c", true),
+    ], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let sb = slot_of(people, "b").to_u32()
+    let sc = slot_of(people, "c").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    let frozen = false
+    for _ in 0..6000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[sa.to_u64()].state == WHITEBOARD_STAYING { frozen = true; break }
+    }
+    assert frozen && talking(people, b, errands)[sa.to_u64()]
+    begin(mut errands, sa, [sb, sc])
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE
+    assert !talking(people, b, errands)[sa.to_u64()]
+    assert goal_of(errands, sa) == Goal.Meeting { room: 0, place: 0 }
+    let done = false
+    for _ in 0..8000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if goal_of(errands, sa) == Goal.Own &&
+            bw_close(people[sa.to_u64()].spot, desk_in_building(b, people[sa.to_u64()].place)) &&
+            people[sa.to_u64()].seated == 1.0 {
+            done = true
+            break
+        }
+    }
+    assert done
+}
+
+test "five whiteboard visitors stand on five places and two more wait for a free one" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(16)
+    let members: Vec<Member> = []
+    for i in 0..7u32 { members.push(member("w$i", "p", "l$i", true)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let errands = Errands {}
+    for i in 0..7u32 { begin_whiteboard_visit(mut errands, i) }
+    let visited: [bool; 7] = [false; 7]
+    let first_walk: [bool; 7] = [false; 7]
+    let saw6_wait = false
+    let order = 0u64
+    let order5 = 0u64
+    let order6 = 0u64
+    let done = false
+    for _ in 0..20000 {
+        let before = snapshot_spots(people)
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        let places: [bool; 5] = [false; 5]
+        for i in 0..7u64 {
+            let visit = errands.whiteboard[i]
+            if visit.state == WHITEBOARD_WAITING && i == 6 { saw6_wait = true }
+            if visit.state == WHITEBOARD_WALKING || visit.state == WHITEBOARD_STAYING {
+                assert !places[visit.place.to_u64()]
+                places[visit.place.to_u64()] = true
+                if !first_walk[i] {
+                    first_walk[i] = true
+                    if i == 5 { order5 = order }
+                    if i == 6 { order6 = order }
+                    order += 1
+                }
+            }
+            if visit.state == WHITEBOARD_STAYING { visited[i] = true }
+        }
+        for i in 0..7u64 {
+            let d = std.f32.hypot(people[i].spot.x - before[i].x, people[i].spot.z - before[i].z)
+            assert d <= SPEED * 0.05 + 0.002
+        }
+        let all_home = true
+        for i in 0..7u64 {
+            if errands.whiteboard[i].state != 0 || !visited[i] ||
+                !bw_close(people[i].spot, desk_in_building(b, people[i].place)) ||
+                people[i].seated != 1.0 {
+                all_home = false
+            }
+        }
+        if all_home { done = true; break }
+    }
+    assert done && saw6_wait
+    assert order5 < order6
+}
+
+test "changes three seconds apart for twenty seconds make one whiteboard visit" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(8)
+    admit(mut people, [member("a", "p", "a", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    let saw_stay = false
+    let walks = 0u64
+    let was_walking = false
+    let next_change: f32 = 3.0
+    let cleared_at: f32 = -1.0
+    let elapsed: f32 = 0.0
+    for _ in 0..2000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.1)
+        elapsed += 0.1
+        let state = errands.whiteboard[sa.to_u64()].state
+        if state == WHITEBOARD_WALKING && !was_walking { walks += 1 }
+        was_walking = state == WHITEBOARD_WALKING
+        if state == WHITEBOARD_STAYING { saw_stay = true }
+        if elapsed >= next_change - 0.0001 && next_change <= 18.0 {
+            begin_whiteboard_visit(mut errands, sa)
+            next_change += 3.0
+        }
+        if elapsed > 20.0 && state == WHITEBOARD_NONE && cleared_at < 0.0 { cleared_at = elapsed }
+        if cleared_at >= 0.0 { break }
+    }
+    assert saw_stay && walks == 1
+    assert cleared_at >= 24.0 - 0.25 && cleared_at <= 24.0 + 0.25
+}
+
+test "changes without end still stop the whiteboard stay at thirty seconds" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(8)
+    admit(mut people, [member("a", "p", "a", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    let saw_stay = false
+    let ever_clear = false
+    let elapsed: f32 = 0.0
+    let stay_start: f32 = 0.0
+    let first_walk: f32 = -1.0
+    for _ in 0..1200 {
+        let before = errands.whiteboard[sa.to_u64()].state
+        if elapsed > 0.0 && before == WHITEBOARD_STAYING {
+            begin_whiteboard_visit(mut errands, sa)
+        }
+        bw_step(mut runner, mut people, b, mut errands, 0.1)
+        elapsed += 0.1
+        let state = errands.whiteboard[sa.to_u64()].state
+        if state == WHITEBOARD_STAYING {
+            if !saw_stay { stay_start = elapsed; saw_stay = true }
+        } else if saw_stay && state == WHITEBOARD_NONE && !ever_clear {
+            ever_clear = true
+            first_walk = elapsed
+            break
+        }
+    }
+    assert saw_stay && ever_clear
+    assert first_walk - stay_start >= WHITEBOARD_STAY_LIMIT_SECONDS - 0.3
+    assert first_walk - stay_start <= WHITEBOARD_STAY_LIMIT_SECONDS + 0.3
+}
+
+test "a visitor stands beside a person who stands at the whiteboard, off the held places" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [member("host", "p", "host", true), member("guest", "p", "guest", true)], 7)
+    let b = building_of(people)
+    let host = slot_of(people, "host").to_u32()
+    let guest = slot_of(people, "guest").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, host)
+    let staying = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING { staying = true; break }
+    }
+    assert staying
+    begin(mut errands, guest, [host])
+    let reached = false
+    for _ in 0..4000 {
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING {
+            begin_whiteboard_visit(mut errands, host)
+        }
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING &&
+            people[guest.to_u64()].goal_kind == GOAL_BESIDE &&
+            errand_arrivals(people, b, errands)[guest.to_u64()] {
+            reached = true
+            break
+        }
+    }
+    assert reached
+    let target = body_spot(people[host.to_u64()])
+    let apart = std.f32.hypot(
+        body_spot(people[guest.to_u64()]).x - target.x, body_spot(people[guest.to_u64()]).z - target.z,
+    )
+    assert apart >= BESIDE_MIN - 0.001 && apart < 2.0
+    assert people[guest.to_u64()].goal_kind == GOAL_BESIDE
+    let held = whiteboard_place(errands.whiteboard[host.to_u64()].place.to_u32())
+    assert std.f32.hypot(people[guest.to_u64()].spot.x - held.x, people[guest.to_u64()].spot.z - held.z) >= BESIDE_MIN
+}
+
+test "a visitor follows a person walking to the whiteboard and stands beside them there" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [member("host", "p", "host", true), member("guest", "p", "guest", true)], 7)
+    let b = building_of(people)
+    let host = slot_of(people, "host").to_u32()
+    let guest = slot_of(people, "guest").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, host)
+    for _ in 0..20 { bw_step(mut runner, mut people, b, mut errands, 0.05) }
+    assert errands.whiteboard[host.to_u64()].state == WHITEBOARD_WALKING
+    begin(mut errands, guest, [host])
+    let followed = false
+    let beside_at_board = false
+    for _ in 0..4000 {
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING {
+            begin_whiteboard_visit(mut errands, host)
+        }
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if people[guest.to_u64()].goal_kind == GOAL_FOLLOW { followed = true }
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING &&
+            people[guest.to_u64()].goal_kind == GOAL_BESIDE &&
+            errand_arrivals(people, b, errands)[guest.to_u64()] {
+            beside_at_board = true
+            break
+        }
+    }
+    assert followed && beside_at_board
+    assert people[guest.to_u64()].spot.x >= 0.0
+}
+
+test "a mail sent by a person at the whiteboard waits until the visit is over" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [member("host", "ph", "host", true), member("guest", "pg", "guest", true)], 7)
+    let b = building_of(people)
+    let host = slot_of(people, "host").to_u32()
+    let guest = slot_of(people, "guest").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, host)
+    let staying = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.whiteboard[host.to_u64()].state == WHITEBOARD_STAYING { staying = true; break }
+    }
+    assert staying
+    begin_round_errands([errand_of("host", ["guest"])], people, mut errands)
+    assert errands.waiting_count == 1 && errands.visits[host.to_u64()].state == 0
+    assert goal_of(errands, host) == Goal.Whiteboard { place: errands.whiteboard[host.to_u64()].place.to_u32() }
+    let visit_started = false
+    let visited = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[host.to_u64()].state != 0 { visit_started = true }
+        if visit_started && errand_arrivals(people, b, errands)[host.to_u64()] { visited = true; break }
+    }
+    assert visit_started
+    assert visited
+    assert goal_of(errands, host) == Goal.Beside { person: guest }
+    for _ in 0..2000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if goal_of(errands, host) == Goal.Own &&
+            bw_close(people[host.to_u64()].spot, desk_in_building(b, people[host.to_u64()].place)) &&
+            people[host.to_u64()].seated == 1.0 { break }
+    }
+    assert goal_of(errands, host) == Goal.Own && people[host.to_u64()].seated == 1.0
+}
+
+test "a whiteboard visit of one leaving on the way is dropped without a jump" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    for _ in 0..20 { bw_step(mut runner, mut people, b, mut errands, 0.05) }
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    let before = threads_by_slot(people)
+    admit(mut people, [member("b", "p", "b", true)], 8)
+    assert people[sa.to_u64()].leaving
+    end_errands_of_changed_slots(before, people, mut errands)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE &&
+        goal_of(errands, sa) == Goal.Own
+    let dark = whiteboard_test_step()
+    for _ in 0..2000 {
+        let old = people[sa.to_u64()].spot
+        bw_step(mut dark, mut people, b, mut errands, 0.05)
+        let now = people[sa.to_u64()].spot
+        assert std.f32.hypot(now.x - old.x, now.z - old.z) <= SPEED * 0.05 + 0.002
+        assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE
+        if people[sa.to_u64()].goal_kind == GOAL_PORCH { break }
+    }
+}
+
+test "a slot taken by another thread loses the whiteboard visit it had" {
+    let people = bw_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let sa = slot_of(people, "a").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    let before = threads_by_slot(people)
+    people[sa.to_u64()].thread = thread_key("new")
+    end_errands_of_changed_slots(before, people, mut errands)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE &&
+        errands.whiteboard[sa.to_u64()].place == 0 && goal_of(errands, sa) == Goal.Own
+    let fresh = Errands {}
+    round_whiteboard_visits(true, true, ["a"], people, mut fresh)
+    for i in 0..MAX_PEOPLE { assert fresh.whiteboard[i].state == WHITEBOARD_NONE }
+}
+
+test "the whiteboard visit stays on its place while the building grows and shrinks" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(40)
+    let base: Vec<Member> = [
+        member("a", "pa", "a", true), member("b", "pb", "b", true),
+    ]
+    admit(mut people, base.clone(), 7)
+    let b0 = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    let staying = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b0, mut errands, 0.05)
+        if errands.whiteboard[sa.to_u64()].state == WHITEBOARD_STAYING { staying = true; break }
+    }
+    assert staying
+    let at_board = people[sa.to_u64()].spot
+    let grown = base.clone()
+    for i in 0..4u32 { grown.push(pinned("boss$i", false)) }
+    admit(mut people, grown, 8)
+    let b1 = building_of(people)
+    assert b1.width > b0.width
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_STAYING
+    assert bw_close(people[sa.to_u64()].spot, at_board)
+    let before1 = people[sa.to_u64()].spot
+    bw_step(mut runner, mut people, b1, mut errands, 0.05)
+    let after1 = people[sa.to_u64()].spot
+    assert std.f32.hypot(after1.x - before1.x, after1.z - before1.z) <= SPEED * 0.05 + 0.002
+    admit(mut people, base, 9)
+    let b2 = building_of(people)
+    assert b2.width < b1.width
+    assert bw_close(people[sa.to_u64()].spot, at_board)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_STAYING
+    let done = false
+    for _ in 0..6000 {
+        let before = people[sa.to_u64()].spot
+        bw_step(mut runner, mut people, b2, mut errands, 0.05)
+        let after = people[sa.to_u64()].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.05 + 0.002
+        if errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE &&
+            bw_close(after, desk_in_building(b2, people[sa.to_u64()].place)) &&
+            people[sa.to_u64()].seated == 1.0 {
+            done = true
+            break
+        }
+    }
+    assert done
+}
+
+test "the whiteboard going away on the way, at it, or back leaves everyone walking smoothly home" {
+    for case in 0..3u64 {
+        let runner = whiteboard_test_step()
+        let people = bw_people(12)
+        admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+        let b = building_of(people)
+        let sa = slot_of(people, "a").to_u32()
+        let home = desk_in_building(b, people[sa.to_u64()].place)
+        let errands = Errands {}
+        begin_whiteboard_visit(mut errands, sa)
+        if case == 0 {
+            for _ in 0..20 { bw_step(mut runner, mut people, b, mut errands, 0.05) }
+            assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+        } else if case == 1 {
+            for _ in 0..4000 {
+                bw_step(mut runner, mut people, b, mut errands, 0.05)
+                if errands.whiteboard[sa.to_u64()].state == WHITEBOARD_STAYING { break }
+            }
+            assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_STAYING
+            assert bw_close(people[sa.to_u64()].spot, whiteboard_place(errands.whiteboard[sa.to_u64()].place.to_u32()))
+        } else {
+            let back = false
+            for _ in 0..6000 {
+                bw_step(mut runner, mut people, b, mut errands, 0.05)
+                if errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE &&
+                    !bw_close(people[sa.to_u64()].spot, home) && people[sa.to_u64()].goal_kind == GOAL_DESK {
+                    back = true
+                    break
+                }
+            }
+            assert back
+            let far_from_board = false
+            for place in 0..WHITEBOARD_PLACES {
+                if std.f32.hypot(
+                    people[sa.to_u64()].spot.x - whiteboard_place(place).x,
+                    people[sa.to_u64()].spot.z - whiteboard_place(place).z,
+                ) > 0.2 { far_from_board = true }
+            }
+            assert far_from_board
+        }
+        round_whiteboard_visits(true, false, [], people, mut errands)
+        assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE
+        assert !talking(people, b, errands)[sa.to_u64()]
+        let dark = test_step()
+        let done = false
+        for _ in 0..8000 {
+            let before = people[sa.to_u64()].spot
+            bw_step(mut dark, mut people, b, mut errands, 0.05)
+            let after = people[sa.to_u64()].spot
+            assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.05 + 0.002
+            assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE
+            assert !talking(people, b, errands)[sa.to_u64()]
+            if goal_of(errands, sa) == Goal.Own && bw_close(after, home) &&
+                people[sa.to_u64()].seated == 1.0 {
+                done = true
+                break
+            }
+        }
+        assert done
+    }
+}
+
+test "the whiteboard round ignores absent and leaving threads, and waits for one outside the door" {
+    let people = bw_people(12)
+    admit(mut people, [member("a", "p", "a", true)], 7)
+    let errands = Errands {}
+    round_whiteboard_visits(true, true, ["ghost", "a-parent"], people, mut errands)
+    for i in 0..MAX_PEOPLE { assert errands.whiteboard[i].state == WHITEBOARD_NONE }
+    round_whiteboard_visits(false, true, ["a"], people, mut errands)
+    for i in 0..MAX_PEOPLE { assert errands.whiteboard[i].state == WHITEBOARD_NONE }
+
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 8)
+    let sb = slot_of(people, "b").to_u32()
+    let sa = slot_of(people, "a").to_u32()
+    assert !people[sb.to_u64()].entered
+    round_whiteboard_visits(true, true, ["b"], people, mut errands)
+    assert errands.whiteboard[sb.to_u64()].state == WHITEBOARD_WALKING
+    let runner = whiteboard_test_step()
+    let b = building_of(people)
+    let entered_seen = false
+    let walked = false
+    let saw_stay = false
+    let done = false
+    for _ in 0..8000 {
+        let was_entered = people[sb.to_u64()].entered
+        let before = people[sb.to_u64()].spot
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if !was_entered && !people[sb.to_u64()].entered {
+            assert errands.whiteboard[sb.to_u64()].time == 0.0
+        }
+        if people[sb.to_u64()].entered {
+            entered_seen = true
+            if people[sb.to_u64()].goal_kind == GOAL_WHITEBOARD && !bw_close(people[sb.to_u64()].spot, before) {
+                walked = true
+            }
+        }
+        if errands.whiteboard[sb.to_u64()].state == WHITEBOARD_STAYING { saw_stay = true }
+        if saw_stay && errands.whiteboard[sb.to_u64()].state == WHITEBOARD_NONE &&
+            goal_of(errands, sb) == Goal.Own &&
+            bw_close(people[sb.to_u64()].spot, desk_in_building(b, people[sb.to_u64()].place)) &&
+            people[sb.to_u64()].seated == 1.0 {
+            done = true
+            break
+        }
+    }
+    assert entered_seen && walked && saw_stay && done
+
+    admit(mut people, [member("a", "p", "a", true)], 9)
+    let leaving = Errands {}
+    round_whiteboard_visits(true, true, ["b"], people, mut leaving)
+    for i in 0..MAX_PEOPLE { assert leaving.whiteboard[i].state == WHITEBOARD_NONE }
+    assert people[sb.to_u64()].leaving && sa != sb
+}
+
+test "a whiteboard held place is never a visitor's standing spot" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(16)
+    let members: Vec<Member> = []
+    for i in 0..7u32 { members.push(member("w$i", "p$i", "w$i", true)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let errands = Errands {}
+    for i in 0..5u32 { begin_whiteboard_visit(mut errands, i) }
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        let all_staying = true
+        for i in 0..5u64 {
+            if errands.whiteboard[i].state != WHITEBOARD_STAYING { all_staying = false; break }
+        }
+        if all_staying { break }
+    }
+    for i in 0..5u64 {
+        if errands.whiteboard[i].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, i.to_u32()) }
+    }
+    begin(mut errands, 6, [0])
+    let reached = false
+    for _ in 0..2000 {
+        for i in 0..5u64 {
+            if errands.whiteboard[i].state == WHITEBOARD_STAYING { begin_whiteboard_visit(mut errands, i.to_u32()) }
+        }
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        if people[6].goal_kind == GOAL_BESIDE && errand_arrivals(people, b, errands)[6] {
+            reached = true
+            break
+        }
+    }
+    assert reached
+    for i in 0..5u64 {
+        let visit = errands.whiteboard[i]
+        if visit.state == WHITEBOARD_WALKING || visit.state == WHITEBOARD_STAYING {
+            let held = whiteboard_place(visit.place.to_u32())
+            assert std.f32.hypot(
+                people[6].spot.x - held.x, people[6].spot.z - held.z,
+            ) >= BESIDE_MIN - 0.001
+        }
+    }
+}
+
+test "the whiteboard network adds a short node for each place and without it the network is today's" {
+    let shapes: Vec<Building> = []
+    shapes.push(building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)]))
+    shapes.push(building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false), place(2, 0, 0, true)]))
+    shapes.push(building_for([
+        place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false), place(OPEN_SPACE_ROOM_NUMBER, 0, 1, false),
+        place(2, 0, 0, true), place(3, 0, 0, true), place(4, 0, 0, true),
+    ]))
+    let many: Vec<Place> = []
+    for number in 10..17u32 { many.push(place(number, 0, 0, true)) }
+    for island in 0..8u32 {
+        many.push(place(OPEN_SPACE_ROOM_NUMBER, island, 0, false))
+        many.push(place(OPEN_SPACE_ROOM_NUMBER, island, 1, false))
+    }
+    shapes.push(building_for(many))
+    for b in shapes {
+        let plain = ways(b)
+        let net = test_network(b)
+        assert net.point_count.to_u64() == plain.points.len()
+        assert net.link_count.to_u64() == plain.links.len()
+        for i in 0..plain.points.len().to_u32() {
+            let a = net.points[i.to_u64()]
+            let c = plain.points[i]
+            assert a.x == c.x && a.z == c.z
+        }
+        for i in 0..plain.links.len() {
+            assert net.links[i].a == plain.links[i].0 && net.links[i].b == plain.links[i].1
+        }
+        let with = ways_with_whiteboard(b)
+        let all = walls(b)
+        for link in with.links {
+            let a = with.points[link.0]
+            let c = with.points[link.1]
+            assert !link_crosses_wall(a, c, all)
+        }
+        let net_with = whiteboard_test_network(b)
+        for p in 0..WHITEBOARD_PLACES {
+            let at = whiteboard_place(p)
+            assert spot_on_ways(with, at)
+            let id = network_find(net_with, key_of(at.x, at.z))
+            assert id != NO_NODE
+            let from = Spot { x: LEFT_MARGIN, z: at.z, heading: 0.0 }
+            assert spot_on_ways(with, from)
+            let mut_check = whiteboard_test_network(b)
+            assert next_corner_network(mut mut_check, at, from) is .Some(_)
+        }
+    }
+}
+
+test "the whiteboard round starts only with frames, and clears when the whiteboard is gone" {
+    let people = bw_people(12)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let sa = slot_of(people, "a").to_u32()
+    let errands = Errands {}
+    round_whiteboard_visits(false, true, ["a"], people, mut errands)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE
+    round_whiteboard_visits(true, true, ["a"], people, mut errands)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    round_whiteboard_visits(true, true, ["a"], people, mut errands)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    round_whiteboard_visits(false, true, ["b"], people, mut errands)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING &&
+        errands.whiteboard[slot_of(people, "b")].state == WHITEBOARD_NONE
+    round_whiteboard_visits(true, false, ["a", "b"], people, mut errands)
+    for i in 0..MAX_PEOPLE { assert errands.whiteboard[i].state == WHITEBOARD_NONE }
+}
+
+test "building change while walking on the whiteboard way keeps the step small" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(40)
+    let base: Vec<Member> = [
+        member("a", "pa", "a", true), member("b", "pb", "b", true),
+    ]
+    admit(mut people, base.clone(), 7)
+    let b0 = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let errands = Errands {}
+    begin_whiteboard_visit(mut errands, sa)
+    let on_spur = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b0, mut errands, 0.05)
+        if errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING &&
+            on_whiteboard_way(people[sa.to_u64()].spot) {
+            let at = whiteboard_place(errands.whiteboard[sa.to_u64()].place.to_u32())
+            if !bw_close(people[sa.to_u64()].spot, at) {
+                on_spur = true
+                break
+            }
+        }
+    }
+    assert on_spur
+    let before_admit = people[sa.to_u64()].spot
+    let grown = base.clone()
+    for i in 0..4u32 { grown.push(pinned("boss$i", false)) }
+    admit(mut people, grown, 8)
+    let b1 = building_of(people)
+    assert b1.width > b0.width
+    assert bw_close(people[sa.to_u64()].spot, before_admit)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    let prev = people[sa.to_u64()].spot
+    bw_step(mut runner, mut people, b1, mut errands, 0.05)
+    let now = people[sa.to_u64()].spot
+    assert std.f32.hypot(now.x - prev.x, now.z - prev.z) <= SPEED * 0.05 + 0.002
+    admit(mut people, base, 9)
+    let b2 = building_of(people)
+    assert b2.width < b1.width
+    let done = false
+    for _ in 0..8000 {
+        let before = people[sa.to_u64()].spot
+        bw_step(mut runner, mut people, b2, mut errands, 0.05)
+        let after = people[sa.to_u64()].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.05 + 0.002
+        if errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE &&
+            bw_close(after, desk_in_building(b2, people[sa.to_u64()].place)) &&
+            people[sa.to_u64()].seated == 1.0 {
+            done = true
+            break
+        }
+    }
+    assert done
+}
