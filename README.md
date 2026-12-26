@@ -1,88 +1,128 @@
 # meat-factory
 
-A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
-random character. Everyone has a desk: who works sits at it, who is idle and not pinned rests in the open break area, and who
-is pinned and idle stays at their office desk. People come in and go out through the door onto the porch. When an agent
-writes to one other, the sender walks to their side for a short visit, or both stay at their desks when they share an
-island; when it writes to several, they meet in a meeting room for a short moment; while they talk, a small bubble with
-three dots shows above each of their heads. Only each message's sender, recipients and time are used, never its text.
-Drag the plan to move over it, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click
-to see the whole office again.
+A [NOTREcode](https://github.com/astahmer/notrecode) plugin where every agent is a little person in a 3D office.
 
-- The office is one open space, without walls between the projects.
-- A thread that is not pinned leads an island of desks in the open space when it has no parent in the office, has
-  started subagents (in the office or by the server's count), or has a project of its own that is not its parent's (a
-  parent without a project counts as another project); otherwise it sits at its direct parent's, and a thread without a
-  project stays with its parent. One that has started subagents keeps its own island while it stays in the office,
-  unless it gets pinned. The rug under an island has the project's colour, in one of two shades so that neighbours
-  differ, and a sign above it says the project's name when it has one; an island without a project has no sign. Every
-  island has an aisle on its left and on its right; islands of one project stand near each other when there is space.
-- A pinned thread sits in its own office behind glass walls, without a sign. Its direct subagents that lead no island of
-  their own share an island in the open space when they are of the same project.
-- The pinned threads' glass offices stand in one row against the far wall, from the far left corner. The break area is
-  open floor beside them along the same wall, without walls of its own; it has sofas, armchairs, rugs, small tables,
-  counters and a coffee corner, with a place of one's own for everyone who is not pinned. The two meeting rooms stand
-  one behind the other in the bottom right corner, room 0 nearest the building's near right corner, sharing one glass
-  wall; their doors are both on the left and face the islands, with a passage along the left of the block that joins
-  the passage in front of the offices and break area and the passages between the islands. The open space and its
-  islands lie below the offices and break area, to the left of the meeting block, with the entrance door on the left
-  wall.
+![The whole office: desks, glass offices, break area and meeting rooms](docs/images/office.webp)
 
-Who works sits at their desk, other idle people rest in the open break area, and pinned people stay at their own desk
-also when idle. A thread works while its agent works, and while a thread below it, at any depth, works or waits; a
-subagent counts as working while it waits, and the threads above it work too, except a lead parked waiting on a timer,
-which rests. When neither it nor anything below it works any more, a thread that had something below it works on for
-15 rounds (about 30 seconds), then the usual rules apply. A pinned thread rests at its desk. An unpinned top-level
-thread rests when it is idle and has not been done, settled, snoozed, archived, emptied or failed. A plain executor,
-a subagent whose parent is in the same project and that has no subagents of its own, rests in the break area until
-15 minutes after its last activity, then leaves by the door; new activity starts that limit again, and new work takes
-it back to its desk on its team's island. A lead, a subagent with a parent in another project or with subagents of its
-own, rests in the break area like a top-level thread until the server settles it, and also while it waits on a timer.
-Done, settled, snoozed, archived, empty or failed threads are not in the office, unless they are pinned, work, or are
-held by the delay. NOTREcode settles a thread when nothing was written in it for a while (6 hours, unless you changed
-that). The open space grows with its islands, and offices come and go with the pinned threads, for up to 256 people.
+## What you see
 
-| Path | What it is |
-| --- | --- |
-| `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, who rests where, how they walk over the ways, and how they look doing it |
-| `src/plan.blood` | The floor plan: the open space with its islands, the open break area, the pinned offices against the far wall, the meeting rooms, the walls, and the ways between them |
-| `src/furniture.blood` | The walls, the desks, the signs and the other furniture |
-| `src/errands.blood` | Visits and meetings: who goes where, and for how long |
-| `src/errand_people.blood` | Who walks on an errand, beside whom, and when they arrive |
-| `src/talk.blood` | The speech bubbles above people who talk: who has one, their three dots, and how a bubble makes room for a sign |
-| `src/meeting.blood` | The meeting rooms: furniture, places, doors and ways |
-| `src/mail.blood` | Which messages agents sent, gathered into errands |
-| `src/model.blood` | Reads Kenney's furniture models (`.glb`) |
-| `src/geometry.blood` | Points, light, the camera's eye and matrix, and the floor point under a place of the view |
-| `src/view.blood` | The chosen view: zooming, dragging and automatic framing of the whole office |
-| `src/presence.blood` | Which agents are in the office: what to ask the server, every 2 seconds, and what its replies mean |
-| `src/page.blood` | The WebGL calls, the shaders, and the functions the page calls |
-| `web/loader.js` | What a browser only lets JavaScript do: start the WebAssembly, pass its WebGL calls, questions and pointer and wheel events on, hand over the textures and models, and give NOTREcode the view |
-| `assets/blocky-characters/` | The 18 characters' textures, from Kenney's [Blocky Characters](https://kenney.nl/assets/blocky-characters) (CC0) |
-| `assets/furniture-kit/` | The furniture the office uses, from Kenney's [Furniture Kit](https://kenney.nl/assets/furniture-kit) 2.0 (CC0), copied from [RetroQUEST](https://github.com/RetroDECK/RetroQUEST/tree/dfa19a5602a31f64bd890d15279a61f43b127328/assets/kenney_furniture-kit) |
-| `plugin/` | The NOTREcode plugin; `plugin/ui/office.js` is built |
-| `scripts/build.ts` | Blood → WebAssembly, put with the textures, the models and `web/loader.js` in one file |
+### Teams at their desks
 
-The page has to allow WebAssembly: NOTREcode's `script-src` needs `'wasm-unsafe-eval'` (`plugins/web-app/src/route.ts`).
-Without it the view shows an error instead of the office.
+Agents of the same project sit together at a group of desks. The sign above a group shows its project's name; a group without a project has no sign. Agents who are working sit at their desk.
 
-## Build
+![Agents of four projects at their desks, each group under its project sign](docs/images/teams.webp)
 
-Needs Blood, Node 24 and a linker for WebAssembly: `wasm-ld`, or a Rust toolchain, whose `rust-lld` the build uses.
+### Agents who write to each other
+
+When an agent writes to one other, the sender walks to the other's side; agents who share a group of desks stay at theirs. A bubble with three dots shows above each while they talk.
+
+![An agent walking to a colleague and both talking with three-dot bubbles](docs/images/visit.webp)
+
+### Meetings
+
+When an agent writes to several recipients, they meet in a meeting room.
+
+![Agents talking around the table in a meeting room](docs/images/meeting.webp)
+
+### Break area
+
+Idle agents who are not pinned rest in the break area.
+
+![Idle agents resting on sofas and armchairs in the break area](docs/images/break-area.webp)
+
+### Pinned threads
+
+Pinned threads have their own glass office and stay there when idle.
+
+![Pinned threads in their glass offices against the far wall](docs/images/pinned.webp)
+
+### Moving around
+
+People come in and leave by the door. Drag to move over the office, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.
+
+## Install
+
+Requirements:
+
+- NOTREcode from its `main` branch, 26 December 2026 or later. The released versions up to now (0.0.3, 0.1.0) cannot show the office: their page does not allow WebAssembly. To run NOTREcode from source, follow [Work from a checkout](https://github.com/astahmer/NOTREcode/blob/main/CONTRIBUTING.md#work-from-a-checkout); when you do, run the commands on this page from that checkout with `node apps/cli/src/main.ts` in place of `notre`.
+- [Blood](https://github.com/anomalyco/blood), tested with 0.0.23.
+- Node 24 or newer.
+- A WebAssembly linker: `wasm-ld` (for example `brew install lld` on macOS) or [Rust](https://rust-lang.org/tools/install/) 1.84 or newer, whose default toolchain includes `rust-lld`.
+
+1. Get and build:
 
 ```sh
-node scripts/build.ts
-blood test
+git clone https://github.com/EnzoDOROSARIO/meat-factory.git
+node meat-factory/scripts/build.ts
 ```
 
-## Use
+Keep the clone where it is: NOTREcode loads the plugin from it.
 
-Add the `plugin` folder to NOTREcode's plugin directories, next to the ones already there:
+2. Add the folder. Check the list:
 
 ```sh
 notre config get plugins.directories
+```
+
+When nothing is set, it prints `plugins.directories = []`. In that case, run:
+
+```sh
 notre config set plugins.directories '["/path/to/meat-factory/plugin"]'
 ```
 
-Then press ⌘K and open "Meat factory". It needs WebGL: in a browser without it, the view says so instead of
-showing the office.
+If the list already has a folder, keep it and add the new one, for example:
+
+```sh
+notre config set plugins.directories '["/folder/already/there", "/path/to/meat-factory/plugin"]'
+```
+
+Replace `/path/to/meat-factory/plugin` with the full path to the clone's `plugin` folder.
+
+3. Open the office. Open the NOTREcode web UI, press ⌘K (Ctrl+K on Windows and Linux), type `Meat factory` and press Enter. The office needs WebGL: in a browser without it, the view says so instead of showing the office.
+
+### Update
+
+```sh
+git -C meat-factory pull
+node meat-factory/scripts/build.ts
+```
+
+Reload the NOTREcode page and open Meat factory again. No server restart is needed.
+
+### Remove
+
+Check the list:
+
+```sh
+notre config get plugins.directories
+```
+
+If Meat factory was the only folder, run:
+
+```sh
+notre config set plugins.directories '[]'
+```
+
+If there are other folders, keep them, for example:
+
+```sh
+notre config set plugins.directories '["/folder/already/there"]'
+```
+
+Then the clone can be deleted. Meat factory disappears from ⌘K while NOTREcode is running; close its tab if it is open.
+
+## What it reads
+
+While the office is open, it asks your NOTREcode server which agents work, which are idle or pinned, which project they belong to, and who wrote to whom and when. The server's answer about messages also contains their text; the plugin does not use it, show it or keep it. The names of your projects are the only thing of yours that is written in the office. Nothing is stored, and nothing is sent anywhere else.
+
+## Limits
+
+- It needs WebGL, which nearly every browser has; without it the view says so
+- At most 256 people are shown
+- It is a view only: clicking on a person does nothing
+- Changes show after a few seconds, because it asks the server about every 2 seconds
+- An idle subagent leaves by the door 15 minutes after its last activity; threads that are done, archived or idle for hours are not in the office, unless they are pinned
+
+Characters: [Kenney's Blocky Characters](https://kenney.nl/assets/blocky-characters) (CC0). Furniture: [Kenney's Furniture Kit 2.0](https://kenney.nl/assets/furniture-kit) (CC0).
+
+To work on the plugin, see [docs/development.md](docs/development.md).
