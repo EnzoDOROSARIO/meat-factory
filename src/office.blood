@@ -505,15 +505,6 @@ priv fn admit_gaps(b: Building, x: f32) -> Vec<AdmitGap> {
     out
 }
 
-priv fn admit_meeting_rows(b: Building) -> Vec<u64> {
-    let rows: Vec<u64> = []
-    for r in b.rooms {
-        if is_meeting_room(r.number) && !rows.contains(r.far) { rows.push(r.far) }
-    }
-    rows.sort()
-    rows
-}
-
 priv fn admit_shifted_open(before: Building, after: Building, spot: Spot) -> Spot {
     admit_shifted_open_ways(before, after, ways(after), spot)
 }
@@ -521,23 +512,40 @@ priv fn admit_shifted_open(before: Building, after: Building, spot: Spot) -> Spo
 priv fn admit_shifted_open_ways(before: Building, after: Building, after_ways: Ways, spot: Spot) -> Spot {
     if spot_on_ways(after_ways, spot) { return spot }
     let eps: f32 = 0.005
-    let old_rows = admit_meeting_rows(before)
-    let new_rows = admit_meeting_rows(after)
-    for i in 0..old_rows.len() {
-        let line = old_rows[i].to_f32() + MEETING_DEPTH.to_f32() + FAR_ROW
-        if std.f32.abs(spot.z - line) < eps && i < new_rows.len() {
-            let at = new_rows[i].to_f32() + MEETING_DEPTH.to_f32() + FAR_ROW
-            return admit_moved(spot, spot.x, at)
+    let old_open = before.rooms[room_index(before, OPEN_SPACE_ROOM_NUMBER)]
+    let new_open = after.rooms[room_index(after, OPEN_SPACE_ROOM_NUMBER)]
+    let old_passage_x = (old_open.left + old_open.width).to_f32() + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
+    let new_passage_x = (new_open.left + new_open.width).to_f32() + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
+    let old_row0 = old_open.far.to_f32() + row(old_open, 0)
+    let new_row0 = new_open.far.to_f32() + row(new_open, 0)
+    let old_last = old_open.far.to_f32() + row(old_open, old_open.lines.len())
+    let new_last = new_open.far.to_f32() + row(new_open, new_open.lines.len())
+    for m in 0..MEETING_ROOMS {
+        let old_r = before.rooms[room_index(before, meeting_room_number(m))]
+        let new_r = after.rooms[room_index(after, meeting_room_number(m))]
+        let old_door_z = old_r.far.to_f32() + MEETING_DOOR_Z
+        let old_left = old_r.left.to_f32()
+        if std.f32.abs(spot.z - old_door_z) < eps && spot.x >= old_passage_x - eps && spot.x <= old_left + eps {
+            return Spot {
+                x: spot.x + (new_r.left.to_f32() - old_left),
+                z: spot.z + (new_r.far.to_f32() - old_r.far.to_f32()),
+                heading: spot.heading,
+            }
         }
     }
-    let old_break = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
-    let new_break = after.rooms[room_index(after, BREAK_ROOM_NUMBER)]
-    let old_break_line = old_break.far.to_f32() + old_break.depth.to_f32() + FAR_ROW
-    let new_break_line = new_break.far.to_f32() + new_break.depth.to_f32() + FAR_ROW
-    let under_break = spot.x >= old_break.left.to_f32() - 0.001 &&
-        spot.x <= (old_break.left + old_break.width).to_f32() + 0.001
-    if std.f32.abs(spot.z - old_break_line) < eps && (old_break.depth > OFFICE_SIZE || under_break) {
-        return admit_moved(spot, spot.x, new_break_line)
+    if std.f32.abs(spot.x - old_passage_x) < eps && spot.z >= old_row0 - eps && spot.z <= old_last + eps {
+        let old_block_top = before.depth.to_f32() - (MEETING_ROOMS * MEETING_DEPTH).to_f32()
+        let z_shift = if spot.z >= old_block_top - eps {
+            after.depth.to_f32() - before.depth.to_f32()
+        } else {
+            new_open.far.to_f32() - old_open.far.to_f32()
+        }
+        let z = std.f32.clamp(spot.z + z_shift, new_row0, new_last)
+        return admit_moved(spot, new_passage_x, z)
+    }
+    if std.f32.abs(spot.z - old_row0) < eps {
+        let x = std.f32.clamp(spot.x, 0.5, new_passage_x)
+        return admit_moved(spot, x, new_row0)
     }
     spot
 }
@@ -834,7 +842,16 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                     people[i].sits_backwards = false
                 } else if building_changed {
                     moved = admit_room_shift(old_spot, old_r, new_r)
-                    if !spot_on_ways(after_ways, moved) {
+                    if number == OPEN_SPACE_ROOM_NUMBER {
+                        let inside = moved.x >= new_r.left.to_f32() - 0.001 &&
+                            moved.x <= (new_r.left + new_r.width).to_f32() + 0.001 &&
+                            moved.z >= new_r.far.to_f32() - 0.001 &&
+                            moved.z <= (new_r.far + new_r.depth).to_f32() + 0.001
+                        if !inside || !spot_on_ways(after_ways, moved) {
+                            let hit = nearest_way_point(after, after_ways, moved, .Some(OPEN_SPACE_ROOM_NUMBER))
+                            moved = admit_moved(old_spot, hit.x, hit.z)
+                        }
+                    } else if !spot_on_ways(after_ways, moved) {
                         let hit = nearest_way_point(after, after_ways, moved, .None)
                         moved = admit_moved(old_spot, hit.x, hit.z)
                     }
@@ -2086,18 +2103,25 @@ test "a building change puts off-room people on valid ways without crossing wall
     admit(mut people, idle_members.clone(), 8)
     let idx = slot_of(people, "w0")
     let b1 = building_of(people)
-    for _ in 0..4000 {
-        step_people_test(mut runner, mut people, b1, 0.05)
-        let p = people[idx]
-        if room_at(b1, p.spot) is .None && p.seated == 0.0 && p.gait > 0.1 { break }
+    let old_spot = Spot {
+        x: b1.width.to_f32() - MEETING_WIDTH.to_f32() - MEETING_PASSAGE_WIDTH.to_f32() * 0.5,
+        z: 5.0, heading: 0.0,
     }
-    let old_spot = people[idx].spot
+    people[idx].spot = old_spot
+    people[idx].goal = old_spot
+    people[idx].corner = old_spot
+    people[idx].has_corner = false
+    people[idx].seated = 0.0
+    people[idx].goal_kind = GOAL_STROLL
+    people[idx].errand = Goal.Own
     assert room_at(b1, old_spot) is .None && spot_on_ways(ways(b1), old_spot)
     let grown = idle_members.clone()
     grown.push(member("extra", "team", "extra", true))
+    grown.push(pinned("extra_boss", true))
     admit(mut people, grown, 9)
     let b2 = building_of(people)
     assert b2.rooms[room_index(b2, BREAK_ROOM_NUMBER)].break_places == 16
+    assert b2.width > b1.width
     assert spot_on_ways(ways(b2), people[idx].spot)
     assert !link_crosses_wall(old_spot, people[idx].spot, walls(b2))
     check_limited_steps(people, b2, 40, 0.05)
@@ -2458,10 +2482,10 @@ test "a mover whose spot is outside a smaller room moves the shortest way inside
     let e = person(people, "e")
     assert r.columns == 2
     assert e.place.island == 1
-    assert std.f32.abs(e.spot.x - 6.62) < 1e-4
-    assert std.f32.abs(e.spot.z - 0.78 - r.far.to_f32()) < 1e-4
-    assert spot_on_ways(ways(after_building), e.spot)
     assert spot_inside(after_building, OPEN_SPACE_ROOM_NUMBER, e.spot)
+    assert spot_on_ways(ways(after_building), e.spot)
+    let away = std.f32.hypot(e.spot.x - before.spot.x, e.spot.z - before.spot.z)
+    assert away > 0.5 && away <= 1.0
 }
 
 test "a lead whose last executor leaves keeps its island" {

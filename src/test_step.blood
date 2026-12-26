@@ -30,7 +30,7 @@ pub struct TestStep {
 pub fn test_step() -> TestStep {
     TestStep {
         net: empty_network(),
-        building: Building { rooms: [], meeting_row_gaps: [], width: 0, depth: 0 },
+        building: Building { rooms: [], width: 0, depth: 0 },
         ready: false,
     }
 }

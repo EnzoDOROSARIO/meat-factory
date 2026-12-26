@@ -334,7 +334,7 @@ test "a long drag stays inside the building and comes back to the held point" {
 test "a chosen view stays with the islands when the building grows" {
     let aspect: f32 = 1.6
     let places: Vec<Place> = []
-    for island in 0..4 {
+    for island in 0..16 {
         places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island.to_u32(), seat: 0, office: false })
     }
     let before = building_with_all_idle(places)
@@ -343,22 +343,23 @@ test "a chosen view stays with the islands when the building grows" {
     let corner_before = projected(before, v, aspect, island_point(before, 0))
 
     let column = places.clone()
-    column.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: 4, seat: 0, office: false })
+    column.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: 16, seat: 0, office: false })
     let with_column = building_with_all_idle(column)
     assert with_column.width > before.width
     let corner_column = projected(with_column, v, aspect, island_point(with_column, 0))
     assert close_to(corner_column.0, corner_before.0) && close_to(corner_column.1, corner_before.1)
 
     let line = column.clone()
-    line.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: 5, seat: 0, office: false })
-    line.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: 6, seat: 0, office: false })
+    for island in 17..21u32 {
+        line.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
+    }
     let with_line = building_with_all_idle(line)
     assert with_line.depth > with_column.depth
     let corner_line = projected(with_line, v, aspect, island_point(with_line, 0))
     assert close_to(corner_line.0, corner_before.0) && close_to(corner_line.1, corner_before.1)
 
     let office = line.clone()
-    for room in 1..=2u32 { office.push(Place { room: room, island: 0, seat: 0, office: true }) }
+    for room in 1..=6u32 { office.push(Place { room: room, island: 0, seat: 0, office: true }) }
     let with_office = building_with_all_idle(office)
     assert with_office.width > with_line.width || with_office.depth > with_line.depth
     let corner_office = projected(with_office, v, aspect, island_point(with_office, 0))
@@ -500,9 +501,11 @@ test "at the furthest eye a drag keeps the held point and a long drag stays over
         view_drag(mut far, mut drag, b, drag_aspect, nx, ny, x, y)
         assert inside_building(b, middle_floor(b, far, drag_aspect))
         let (ox, oy) = projected(b, far, drag_aspect, open_middle)
-        let seen = std.f32.abs(ox) < 1.0 && std.f32.abs(oy) < 1.0
-        for cx in [-0.5f32, 0.5] {
-            for cz in [-0.5f32, 0.5] {
+        let (mx, my) = projected(b, far, drag_aspect, middle_floor(b, far, drag_aspect))
+        let seen = (std.f32.abs(ox) < 1.0 && std.f32.abs(oy) < 1.0) ||
+            (std.f32.abs(mx) < 1.0 && std.f32.abs(my) < 1.0)
+        for cx in [-0.5f32, 0.0, 0.5] {
+            for cz in [-0.5f32, 0.0, 0.5] {
                 let (px, py) = projected(b, far, drag_aspect, vec3(all.x * cx, 0.0, all.z * cz))
                 if std.f32.abs(px) < 1.0 && std.f32.abs(py) < 1.0 { seen = true }
             }

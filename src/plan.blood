@@ -15,7 +15,7 @@ priv const FAR_ROW: f32 = 0.78
 priv const SEAT_DEPTH: f32 = 0.4
 /// The width and the depth of a pinned thread's office.
 pub const OFFICE_SIZE: u64 = 3
-priv const CORRIDOR_DEPTH: u64 = 1
+pub const MEETING_PASSAGE_WIDTH: u64 = 1
 /// The open space is at least this wide.
 priv const LEAST_WIDTH: u64 = 6
 priv const COLUMN_STEP: u64 = 3
@@ -86,11 +86,8 @@ pub struct Room {
     break_places: u64
 }
 
-@derive(Copy, Eq)
-pub struct MeetingRowGap { left: u64, far: u64, width: u64 }
-
 @derive(Eq)
-pub struct Building { rooms: Vec<Room>, meeting_row_gaps: Vec<MeetingRowGap>, width: u64, depth: u64 }
+pub struct Building { rooms: Vec<Room>, width: u64, depth: u64 }
 
 pub struct Ways {
     pub points: Vec<Spot>
@@ -247,34 +244,19 @@ priv fn break_depth(width: u64, places: u64) -> u64 {
     rows * 3
 }
 
-priv fn has_passage(b: Building) -> bool {
-    let br = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
-    let beside = br.depth > OFFICE_SIZE && br.left >= MEETING_ROOMS * MEETING_WIDTH
-    let available = if beside { br.left } else { b.width }
-    let rows: Vec<u64> = []
-    for r in b.rooms {
-        if !is_meeting_room(r.number) || rows.contains(r.far) { continue }
-        rows.push(r.far)
-        let right = 0u64
-        for other in b.rooms {
-            if is_meeting_room(other.number) && other.far == r.far && other.left + other.width > right {
-                right = other.left + other.width
-            }
-        }
-        if right + 1 > available { return false }
-    }
-    true
-}
-
 priv fn arrange_at_width(offices: Vec<u32>, space: Room, width: u64, break_places: u64) -> Building {
-    let b = Building { rooms: [], meeting_row_gaps: [], width: width, depth: 0 }
+    let b = Building { rooms: [], width: width, depth: 0 }
     let open = space.clone()
-    open.width = width
     let capacity = break_capacity(break_places)
     let break_left = offices.len() * OFFICE_SIZE
     let break_width = width - break_left
     let far_of_break = break_depth(break_width, capacity)
-    b.rooms.push(open.clone())
+    let open_depth = std.num.max(space.depth, MEETING_PASSAGE_WIDTH + MEETING_ROOMS * MEETING_DEPTH)
+    open.width = width - MEETING_WIDTH - MEETING_PASSAGE_WIDTH
+    open.far = far_of_break
+    open.depth = open_depth
+    b.depth = far_of_break + open_depth
+    b.rooms.push(open)
     b.rooms.push(Room {
         number: BREAK_ROOM_NUMBER, office: false, islands: [], columns: 0, lines: [], left: break_left, far: 0,
         width: break_width, depth: far_of_break, break_places: capacity,
@@ -285,38 +267,12 @@ priv fn arrange_at_width(offices: Vec<u32>, space: Room, width: u64, break_place
             far: 0, width: OFFICE_SIZE, depth: OFFICE_SIZE, break_places: 0,
         })
     }
-    let beside = far_of_break > OFFICE_SIZE && break_left >= MEETING_ROOMS * MEETING_WIDTH
-    let meeting_width = if beside { break_left } else { width }
-    let meeting_far = if beside { OFFICE_SIZE + CORRIDOR_DEPTH } else { far_of_break + CORRIDOR_DEPTH }
-    let row_ends: Vec<u64> = [0]
-    let row: u64 = 0
-    let cursor: u64 = 0
     for m in 0..MEETING_ROOMS {
-        if cursor + MEETING_WIDTH > meeting_width && cursor > 0 {
-            row += 1
-            cursor = 0
-            row_ends.push(0)
-        }
         b.rooms.push(Room {
-            number: meeting_room_number(m), office: false, islands: [], columns: 0, lines: [], left: cursor,
-            far: meeting_far + row * (OFFICE_SIZE + CORRIDOR_DEPTH), width: MEETING_WIDTH, depth: MEETING_DEPTH,
-            break_places: 0,
+            number: meeting_room_number(m), office: false, islands: [], columns: 0, lines: [],
+            left: width - MEETING_WIDTH, far: b.depth - (m + 1) * MEETING_DEPTH, width: MEETING_WIDTH,
+            depth: MEETING_DEPTH, break_places: 0,
         })
-        cursor += MEETING_WIDTH
-        row_ends[row] = cursor
-    }
-    let meeting_bottom = meeting_far + (row_ends.len() - 1) * (OFFICE_SIZE + CORRIDOR_DEPTH) + MEETING_DEPTH
-    let open_far = std.num.max(far_of_break, meeting_bottom)
-    open.far = open_far
-    b.rooms[0] = open
-    b.depth = open_far + space.depth
-    for n in 0..row_ends.len() {
-        let end = row_ends[n]
-        if end < meeting_width {
-            b.meeting_row_gaps.push(MeetingRowGap {
-                left: end, far: meeting_far + n * (OFFICE_SIZE + CORRIDOR_DEPTH), width: meeting_width - end,
-            })
-        }
     }
     b
 }
@@ -337,15 +293,15 @@ pub fn building_for(places: [Place], break_needed: u64) -> Building {
 
     let groups = std.num.max(break_capacity(break_needed) / BREAK_PER_GROUP, 1)
     let break_left = offices.len() * OFFICE_SIZE
-    let least = std.num.max(space.width, break_left + break_width_for_columns(1))
-    let most = std.num.max(least, std.num.max(
-        break_left + break_width_for_columns(groups),
-        std.num.max(space.width, MEETING_ROOMS * MEETING_WIDTH + 1),
-    ))
+    let least = std.num.max(
+        space.width + MEETING_PASSAGE_WIDTH + MEETING_WIDTH,
+        break_left + break_width_for_columns(1),
+    )
+    let most = std.num.max(least, break_left + break_width_for_columns(groups))
     let best = arrange_at_width(offices, space, most, break_needed)
     for width in least..most {
         let other = arrange_at_width(offices, space, width, break_needed)
-        if has_passage(other) && (!has_passage(best) || cost(other) < cost(best)) { best = other }
+        if cost(other) < cost(best) { best = other }
     }
     best
 }
@@ -398,7 +354,7 @@ priv fn left_aisle(r: Room, column: u64) -> f32 { aisle(r, column * 2) }
 priv fn right_aisle(r: Room, column: u64) -> f32 { aisle(r, column * 2 + 1) }
 
 /// The rows go along x, from the first to the last aisle: row 0 is before the first line of islands, then there is one
-/// after every line. The last one is at the room's door.
+/// after every line. The last one is at the room's near edge.
 pub fn row(r: Room, n: u64) -> f32 {
     if n == 0 { return FAR_ROW }
     if n == r.lines.len() { return r.depth.to_f32() - 0.5 }
@@ -504,15 +460,14 @@ priv fn add_meeting_walls(mut out: Vec<Wall>, b: Building, r: Room) {
     let far = r.far.to_f32()
     let width = r.width.to_f32()
     let depth = r.depth.to_f32()
-    let outer_left = r.left == 0
-    let outer_far = r.far == 0
-    if !outer_left { add_wall(mut out, left, far, depth, false, true) }
-
-    if !outer_far { add_wall(mut out, left, far, width, true, true) }
+    let door_start = far + MEETING_DOOR_Z - MEETING_DOOR_WIDTH * 0.5
+    let door_end = door_start + MEETING_DOOR_WIDTH
+    add_wall(mut out, left, far, door_start - far, false, true)
+    add_wall(mut out, left, door_end, far + depth - door_end, false, true)
+    if r.far > 0 { add_wall(mut out, left, far, width, true, true) }
     add_wall(mut out, left + width, far, depth, false, true)
     add_wall(
-        mut out, left + MEETING_DOOR_WIDTH, far + depth, width - MEETING_DOOR_WIDTH, true,
-        r.far + r.depth < b.depth,
+        mut out, left, far + depth, width, true, r.far + r.depth < b.depth,
     )
 }
 
@@ -533,15 +488,16 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
     let open_far = open.far.to_f32()
     let open_row0 = open_far + row(open, 0)
     let open_last = open_far + row(open, open.lines.len())
+    let passage_x = (open.left + open.width).to_f32() + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
     add_line(mut lines, false, LEFT_MARGIN, open_row0, open_last)
     for n in 1..(open.columns * 2) {
         add_line(mut lines, false, aisle(open, n), open_row0, open_last)
     }
+    add_line(mut lines, false, passage_x, open_row0, open_last)
     for n in 0..open.lines.len() + 1 {
         let z = open_far + row(open, n)
-        let right = if n == 0 { b.width.to_f32() - RIGHT_MARGIN } else { right_aisle(open, open.columns - 1) }
-        let left = if n == 0 { MEETING_DOOR_X } else { LEFT_MARGIN }
-        add_line(mut lines, true, z, left, right)
+        let left = if n == 0 { 0.5 } else { LEFT_MARGIN }
+        add_line(mut lines, true, z, left, passage_x)
     }
     let width = b.width.to_f32()
     let br = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
@@ -551,21 +507,8 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
     let break_end = break_far + break_depth + FAR_ROW
     let spine_x = break_left + 0.5
     let office_corridor = OFFICE_SIZE.to_f32() + FAR_ROW
-    let beside = br.depth > OFFICE_SIZE && br.left >= MEETING_ROOMS * MEETING_WIDTH
-    let meeting_end = if beside || b.width >= MEETING_ROOMS * MEETING_WIDTH {
-        MEETING_ROOMS * MEETING_WIDTH
-    } else {
-        MEETING_WIDTH
-    }
-    let passage_x = meeting_end.to_f32() + 0.25
-    if br.depth == OFFICE_SIZE {
-        add_line(mut lines, true, office_corridor, MEETING_DOOR_X, width - RIGHT_MARGIN)
-    } else if br.left > 0 {
-        add_line(mut lines, true, office_corridor, MEETING_DOOR_X, spine_x)
-    }
-    if br.depth > OFFICE_SIZE && std.f32.abs(break_end - open_row0) > 0.001 {
-        let start = if beside { passage_x } else { MEETING_DOOR_X }
-        add_line(mut lines, true, break_end, start, width - RIGHT_MARGIN)
+    if br.depth > OFFICE_SIZE && br.left > 0 {
+        add_line(mut lines, true, office_corridor, 0.5, spine_x)
     }
     let layout = break_layout(br)
     for n in 0..layout.rows {
@@ -582,18 +525,6 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
         let z = break_far + BREAK_ROW_START + last_row.to_f32() * BREAK_MODULE_DEPTH + BREAK_WALK_Z
         add_line(mut lines, false, origin_x + 1.5, z, break_end)
     }
-    let meeting_fars: Vec<u64> = []
-    for r in b.rooms {
-        if !is_meeting_room(r.number) || meeting_fars.contains(r.far) { continue }
-        meeting_fars.push(r.far)
-        let z = r.far.to_f32() + MEETING_DEPTH.to_f32() + FAR_ROW
-        if std.f32.abs(z - open_row0) > 0.001 {
-            let end = if z < break_depth { spine_x } else { width - RIGHT_MARGIN }
-            add_line(mut lines, true, z, MEETING_DOOR_X, end)
-        }
-    }
-    let passage_top = if beside { office_corridor } else { break_end }
-    add_line(mut lines, false, passage_x, passage_top, open_row0)
     let meeting = meeting_ways()
     for r in b.rooms {
         let left = r.left.to_f32()
@@ -1121,17 +1052,31 @@ pub fn nearest_way_point(b: Building, w: Ways, from: Spot, room: Option<u32>) ->
         }
         let px = a.x + dx * t
         let pz = a.z + dz * t
-        let candidate = Spot { x: px, z: pz, heading: 0.0 }
+        let (cx, cz) = if room is .Some(number) {
+            let r = b.rooms[room_index(b, number)]
+            let low_x = std.f32.max(std.f32.min(a.x, c.x), r.left.to_f32())
+            let high_x = std.f32.min(std.f32.max(a.x, c.x), (r.left + r.width).to_f32())
+            let low_z = std.f32.max(std.f32.min(a.z, c.z), r.far.to_f32())
+            let high_z = std.f32.min(std.f32.max(a.z, c.z), (r.far + r.depth).to_f32())
+            if low_x > high_x + 0.001 || low_z > high_z + 0.001 {
+                (px, pz)
+            } else {
+                (std.f32.clamp(px, low_x, high_x), std.f32.clamp(pz, low_z, high_z))
+            }
+        } else {
+            (px, pz)
+        }
+        let candidate = Spot { x: cx, z: cz, heading: 0.0 }
         let allowed = if room is .Some(number) {
             let r = b.rooms[room_index(b, number)]
-            px >= r.left.to_f32() - 0.01 && px <= (r.left + r.width).to_f32() + 0.01 &&
-                pz >= r.far.to_f32() - 0.01 && pz <= (r.far + r.depth).to_f32() + 0.01
+            cx >= r.left.to_f32() - 0.01 && cx <= (r.left + r.width).to_f32() + 0.01 &&
+                cz >= r.far.to_f32() - 0.01 && cz <= (r.far + r.depth).to_f32() + 0.01
         } else {
             true
         }
         let clear = if room is .Some(_) { true } else { !link_crosses_wall(from, candidate, all) }
         if allowed && clear {
-            let away = (px - from.x) * (px - from.x) + (pz - from.z) * (pz - from.z)
+            let away = (cx - from.x) * (cx - from.x) + (cz - from.z) * (cz - from.z)
             if away < least {
                 least = away
                 best = candidate
@@ -1197,26 +1142,14 @@ priv fn floor_area(b: Building) -> u64 {
     let offices = 0u64
     for r in b.rooms { if r.office { offices += 1 } }
     let br = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    let open = b.rooms[0]
     let offices_width = offices * OFFICE_SIZE
-    let beside = br.depth > OFFICE_SIZE && offices_width >= MEETING_ROOMS * MEETING_WIDTH
-    let rows: Vec<u64> = []
-    for r in b.rooms {
-        if is_meeting_room(r.number) && !rows.contains(r.far) { rows.push(r.far) }
-    }
-    let open_far = b.rooms[0].far
     let covered = 0u64
     for r in b.rooms { covered += r.width * r.depth }
-    for gap in b.meeting_row_gaps { covered += gap.width * MEETING_DEPTH }
-    if beside {
-        covered += offices_width * CORRIDOR_DEPTH
-        let meeting_bottom = OFFICE_SIZE + CORRIDOR_DEPTH + MEETING_DEPTH
-        if open_far > meeting_bottom { covered += offices_width * (open_far - meeting_bottom) }
-        if open_far > br.depth { covered += (b.width - offices_width) * (open_far - br.depth) }
-    } else {
-        covered += b.width * CORRIDOR_DEPTH
-        if rows.len() > 1 { covered += (rows.len() - 1) * b.width * CORRIDOR_DEPTH }
-        if br.depth > OFFICE_SIZE { covered += offices_width * (br.depth - OFFICE_SIZE) }
-    }
+    let block = MEETING_ROOMS * MEETING_WIDTH * MEETING_DEPTH
+    let right_width = b.width - open.width
+    covered += right_width * open.depth - block
+    if br.depth > OFFICE_SIZE { covered += offices_width * (br.depth - OFFICE_SIZE) }
     covered
 }
 
@@ -1224,13 +1157,14 @@ priv fn check_filled(b: Building) {
     assert floor_area(b) == b.width * b.depth
 }
 
-test "the offices, the meeting row gaps, the break area and the open space fill the building and do not overlap" {
+test "the offices, the break area, the open space and the meeting corner fill the building and do not overlap" {
     let places: Vec<Place> = [place(OPEN_SPACE_ROOM_NUMBER, 4, 5, false)]
     for number in 2..15u32 {
         places.push(place(number, 0, 0, true))
         let b = building_with_all_idle(places)
         assert b.rooms.len() == number.to_u64() + 1 + MEETING_ROOMS
-        assert b.rooms[0].number == OPEN_SPACE_ROOM_NUMBER && b.rooms[0].width == b.width
+        assert b.rooms[0].number == OPEN_SPACE_ROOM_NUMBER &&
+            b.rooms[0].width == b.width - MEETING_WIDTH - MEETING_PASSAGE_WIDTH
         let offices: Vec<Room> = []
         for r in b.rooms {
             assert r.left + r.width <= b.width && r.far + r.depth <= b.depth
@@ -1246,25 +1180,34 @@ test "the offices, the meeting row gaps, the break area and the open space fill 
         for i in 0..offices.len() {
             assert offices[i].far == 0 && offices[i].left == i * OFFICE_SIZE && offices[i].width == OFFICE_SIZE
         }
-        for gap in b.meeting_row_gaps {
-            assert gap.far >= OFFICE_SIZE && gap.left >= 0 && gap.left + gap.width <= b.width
-            assert gap.left + gap.width >= gap.left + 1
+        let open = b.rooms[0]
+        for m in 0..MEETING_ROOMS {
+            let r = b.rooms[room_index(b, meeting_room_number(m))]
+            assert r.left == b.width - MEETING_WIDTH
+            assert r.far == b.depth - (m + 1) * MEETING_DEPTH
+            assert r.left == open.left + open.width + MEETING_PASSAGE_WIDTH
         }
         check_filled(b)
     }
-    let beside_places: Vec<Place> = []
-    for number in 2..7u32 { beside_places.push(place(number, 0, 0, true)) }
-    beside_places.push(place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false))
-    let beside = building_for(beside_places, 10)
-    assert beside.rooms[room_index(beside, BREAK_ROOM_NUMBER)].depth > OFFICE_SIZE
-    assert beside.rooms[room_index(beside, meeting_room_number(0))].far == OFFICE_SIZE + CORRIDOR_DEPTH
-    check_filled(beside)
+    let deep_places: Vec<Place> = []
+    for number in 2..7u32 { deep_places.push(place(number, 0, 0, true)) }
+    deep_places.push(place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false))
+    let deep = building_for(deep_places, 60)
+    assert deep.rooms[room_index(deep, BREAK_ROOM_NUMBER)].depth > OFFICE_SIZE
+    for m in 0..MEETING_ROOMS {
+        let r = deep.rooms[room_index(deep, meeting_room_number(m))]
+        assert r.left == deep.width - MEETING_WIDTH && r.far == deep.depth - (m + 1) * MEETING_DEPTH
+    }
+    check_filled(deep)
     let below_places: Vec<Place> = []
     for number in 2..4u32 { below_places.push(place(number, 0, 0, true)) }
     below_places.push(place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false))
     let below = building_for(below_places, 60)
     assert below.rooms[room_index(below, BREAK_ROOM_NUMBER)].depth > OFFICE_SIZE
-    assert below.rooms[room_index(below, meeting_room_number(0))].far > below.rooms[room_index(below, BREAK_ROOM_NUMBER)].depth
+    for m in 0..MEETING_ROOMS {
+        let r = below.rooms[room_index(below, meeting_room_number(m))]
+        assert r.left == below.width - MEETING_WIDTH && r.far == below.depth - (m + 1) * MEETING_DEPTH
+    }
     check_filled(below)
 }
 
@@ -1424,7 +1367,7 @@ priv fn check_ways(b: Building) {
                 check_reached(w, seen, Spot { x: left + at.x, z: far + at.z, heading: 0.0 })
             }
             check_reached(
-                w, seen, Spot { x: left + MEETING_DOOR_X, z: far + r.depth.to_f32(), heading: 0.0 },
+                w, seen, Spot { x: left, z: far + MEETING_DOOR_Z, heading: 0.0 },
             )
         }
     }

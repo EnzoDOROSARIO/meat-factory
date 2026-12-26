@@ -4,7 +4,7 @@ pub const MEETING_WIDTH: u64 = 4
 pub const MEETING_DEPTH: u64 = 3
 pub const MEETING_PLACES: u64 = 16
 pub const MEETING_DOOR_WIDTH: f32 = 1.0
-pub const MEETING_DOOR_X: f32 = 0.5
+pub const MEETING_DOOR_Z: f32 = 0.5
 
 @repr(C) @derive(Copy)
 pub struct MeetingPlace { spot: Spot, is_seat: bool }
@@ -63,9 +63,9 @@ pub fn add_meeting_ways(mut lines: Vec<Line>, ways: MeetingWays, r: Room) {
         }
     }
     let door = ways.points[ways.door_point]
-    let corridor = far + r.depth.to_f32() + FAR_ROW
-    add_line(mut lines, false, left + door.x, far + door.z, corridor)
-    add_stop(mut lines, Spot { x: left + door.x, z: far + r.depth.to_f32(), heading: 0.0 })
+    let passage = left - MEETING_PASSAGE_WIDTH.to_f32() * 0.5
+    add_line(mut lines, true, far + door.z, passage, left + door.x)
+    add_stop(mut lines, Spot { x: left, z: far + door.z, heading: 0.0 })
 }
 
 priv const TABLE_LEFT: f32 = 1.0
@@ -124,13 +124,13 @@ pub fn meeting_place(n: u64) -> MeetingPlace {
 
 pub fn meeting_ways() -> MeetingWays {
     let points: Vec<MeetingWayPoint> = [
-        MeetingWayPoint { x: 0.35, z: 0.45 },
-        MeetingWayPoint { x: 0.95, z: 0.45 },
-        MeetingWayPoint { x: 1.4, z: 0.45 },
-        MeetingWayPoint { x: 2.0, z: 0.45 },
-        MeetingWayPoint { x: 2.6, z: 0.45 },
-        MeetingWayPoint { x: 3.05, z: 0.45 },
-        MeetingWayPoint { x: 3.65, z: 0.45 },
+        MeetingWayPoint { x: 0.35, z: MEETING_DOOR_Z },
+        MeetingWayPoint { x: 0.95, z: MEETING_DOOR_Z },
+        MeetingWayPoint { x: 1.4, z: MEETING_DOOR_Z },
+        MeetingWayPoint { x: 2.0, z: MEETING_DOOR_Z },
+        MeetingWayPoint { x: 2.6, z: MEETING_DOOR_Z },
+        MeetingWayPoint { x: 3.05, z: MEETING_DOOR_Z },
+        MeetingWayPoint { x: 3.65, z: MEETING_DOOR_Z },
         MeetingWayPoint { x: 0.35, z: 1.0 },
         MeetingWayPoint { x: 0.35, z: 1.5 },
         MeetingWayPoint { x: 0.35, z: 2.0 },
@@ -145,7 +145,6 @@ pub fn meeting_ways() -> MeetingWays {
         MeetingWayPoint { x: 2.6, z: 2.55 },
         MeetingWayPoint { x: 2.95, z: 2.55 },
         MeetingWayPoint { x: 3.65, z: 2.55 },
-        MeetingWayPoint { x: MEETING_DOOR_X, z: 2.65 },
     ]
     let links: Vec<MeetingWayLink> = [
         MeetingWayLink { from_point: 0, to_point: 1 },
@@ -169,10 +168,9 @@ pub fn meeting_ways() -> MeetingWays {
         MeetingWayLink { from_point: 17, to_point: 18 },
         MeetingWayLink { from_point: 18, to_point: 19 },
         MeetingWayLink { from_point: 19, to_point: 20 },
-        MeetingWayLink { from_point: 14, to_point: 21 },
     ]
     let point_of_place: Vec<u64> = [2, 11, 16, 3, 18, 8, 4, 17, 1, 19, 7, 12, 5, 9, 10, 15]
-    MeetingWays { points: points, links: links, door_point: 21, point_of_place: point_of_place }
+    MeetingWays { points: points, links: links, door_point: 0, point_of_place: point_of_place }
 }
 
 priv const TABLE_WOOD: Vec3 = Vec3 { x: 0.896, y: 0.602, z: 0.393 }
@@ -191,14 +189,16 @@ priv fn stance_from_room_corner(base: Stance, x: f32, z: f32, heading: f32) -> S
 pub fn put_meeting_room(mut out: Furniture, kit: Kit, b: Building, left: u64, far: u64) {
     let base = corner_stance(b, left, far)
     let width = MEETING_WIDTH.to_f32()
-    let depth = MEETING_DEPTH.to_f32()
     if far == 0 {
         put_block(
             mut out.solid, base, 0.0, 0.0, 0.0, vec3(width, WALL_HEIGHT * UNIT, 0.08), vec3(0.82, 0.83, 0.84),
         )
     }
-    let beam = vec3(MEETING_DOOR_WIDTH, FRAME_WIDTH * UNIT, FRAME_WIDTH)
-    put_block(mut out.solid, base, 0.0, depth - FRAME_WIDTH * 0.5, GLASS_HEIGHT * UNIT, beam, FRAME_COLOR)
+    let beam = vec3(FRAME_WIDTH, FRAME_WIDTH * UNIT, MEETING_DOOR_WIDTH)
+    put_block(
+        mut out.solid, base, -FRAME_WIDTH * 0.5, MEETING_DOOR_Z - MEETING_DOOR_WIDTH * 0.5, GLASS_HEIGHT * UNIT,
+        beam, FRAME_COLOR,
+    )
 
     put_block(mut out.solid, base, 0.55, 0.65, FLOOR_HEIGHT, vec3(2.9, FLOOR_HEIGHT, 1.7), RUG_COLOR)
     let top = 0.384 * UNIT

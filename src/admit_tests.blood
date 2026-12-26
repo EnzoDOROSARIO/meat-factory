@@ -142,7 +142,7 @@ test "a seated person stands through animation when their break slot only change
     assert people[tenth].seated > 0.8 && people[tenth].seated < 1.0
 }
 
-test "people in a corridor move with their walk with the building" {
+test "people in the passage in front of the break area move with their walk with the building" {
     let people = admit_people(60)
     let members: Vec<Member> = [pinned("boss", true), member("c", "p", "team", false), member("h", "p", "team", false)]
     admit(mut people, members.clone(), 7)
@@ -158,8 +158,8 @@ test "people in a corridor move with their walk with the building" {
     people[ic].seated = 0.0
     people[ih].spot = Spot { x: other_x, z: corridor_z, heading: heading }
     people[ih].seated = 0.0
-    assert room_at(b0, people[ic].spot) is .None && spot_on_ways(ways(b0), people[ic].spot)
-    assert room_at(b0, people[ih].spot) is .None && spot_on_ways(ways(b0), people[ih].spot)
+    assert room_at(b0, people[ic].spot) is .Some(OPEN_SPACE_ROOM_NUMBER) && spot_on_ways(ways(b0), people[ic].spot)
+    assert room_at(b0, people[ih].spot) is .Some(OPEN_SPACE_ROOM_NUMBER) && spot_on_ways(ways(b0), people[ih].spot)
     let grown = members.clone()
     for i in 0..34 { grown.push(member("g$i", "p", "team", false)) }
     admit(mut people, grown, 8)
@@ -173,12 +173,12 @@ test "people in a corridor move with their walk with the building" {
     assert std.f32.abs(now_c.spot.x - corridor_x) < 0.0001
     assert std.f32.abs(now_c.spot.z - (corridor_z + dz)) < 0.0001
     assert std.f32.abs(now_c.spot.heading - heading) < 0.0001
-    assert room_at(b1, now_c.spot) is .None
+    assert room_at(b1, now_c.spot) is .Some(OPEN_SPACE_ROOM_NUMBER)
     assert spot_on_ways(ways(b1), now_c.spot)
     assert !link_crosses_wall(Spot { x: corridor_x, z: corridor_z, heading: 0.0 }, now_c.spot, walls(b1))
     assert std.f32.abs(now_h.spot.x - other_x) < 0.0001 && std.f32.abs(now_h.spot.z - (corridor_z + dz)) < 0.0001
     assert std.f32.abs(now_h.spot.heading - heading) < 0.0001
-    assert room_at(b1, now_h.spot) is .None && spot_on_ways(ways(b1), now_h.spot)
+    assert room_at(b1, now_h.spot) is .Some(OPEN_SPACE_ROOM_NUMBER) && spot_on_ways(ways(b1), now_h.spot)
 }
 
 test "new people start their door delay after the people already waiting" {
@@ -523,26 +523,26 @@ test "a walker outside their break group's area snaps to the new ways when colum
 }
 
 test "a walker and a seated person of the last break group stay near when columns shrink" {
-    let people = admit_people(80)
+    let people = admit_people(40)
     let members: Vec<Member> = []
-    for i in 0..64 { members.push(member("i$i", "p$i", "i$i", false)) }
+    for i in 0..16 { members.push(member("i$i", "p$i", "i$i", false)) }
     admit(mut people, members.clone(), 7)
     let b0 = building_of(people)
     let r0 = b0.rooms[room_index(b0, BREAK_ROOM_NUMBER)]
     let last_group = break_layout(r0).groups - 1
-    let walker = 80u64
-    let seated = 80u64
+    let walker = 40u64
+    let seated = 40u64
     for i in 0..people.len() {
         if people[i].thread == NOBODY { continue }
         if people[i].break_slot.to_u64() / BREAK_PER_GROUP != last_group { continue }
-        if people[i].seated == 1.0 && seated == 80 { seated = i }
-        if people[i].seated == 0.0 && walker == 80 { walker = i }
+        if people[i].seated == 1.0 && seated == 40 { seated = i }
+        if people[i].seated == 0.0 && walker == 40 { walker = i }
     }
-    assert walker < 80 && seated < 80
+    assert walker < 40 && seated < 40
     let walker_spot = people[walker].spot
     let seated_spot = people[seated].spot
     let regrouped: Vec<Member> = []
-    for i in 0..64 { regrouped.push(member("i$i", "p", "i0", false)) }
+    for i in 0..16 { regrouped.push(member("i$i", "p", "i0", false)) }
     admit(mut people, regrouped, 8)
     let b1 = building_of(people)
     assert break_layout(b1.rooms[room_index(b1, BREAK_ROOM_NUMBER)]).columns < break_layout(r0).columns

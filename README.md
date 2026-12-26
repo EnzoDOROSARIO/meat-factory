@@ -21,10 +21,12 @@ to see the whole office again.
   their own share an island in the open space when they are of the same project.
 - The pinned threads' glass offices stand in one row against the far wall, from the far left corner. The break area is
   open floor beside them along the same wall, without walls of its own; it has sofas, armchairs, rugs, small tables,
-  counters and a coffee corner, with a place of one's own for everyone who is not pinned. The meeting rooms start at the
-  left, in one row or two, a corridor below the break area; when that is deeper than the offices and at least three
-  offices stand to its left, they stand beside it, a corridor below the offices. The open space and its islands lie
-  below, with the entrance door on the left wall.
+  counters and a coffee corner, with a place of one's own for everyone who is not pinned. The two meeting rooms stand
+  one behind the other in the bottom right corner, room 0 nearest the building's near right corner, sharing one glass
+  wall; their doors are both on the left and face the islands, with a passage along the left of the block that joins
+  the passage in front of the offices and break area and the passages between the islands. The open space and its
+  islands lie below the offices and break area, to the left of the meeting block, with the entrance door on the left
+  wall.
 
 Who works sits at their desk, other idle people rest in the open break area, and pinned people stay at their own desk
 also when idle. A thread works while its agent works, and while a thread below it, at any depth, works or waits; a

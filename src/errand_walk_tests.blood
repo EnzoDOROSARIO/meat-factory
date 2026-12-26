@@ -150,6 +150,19 @@ test "several visitors of one person stand at different free points, turned towa
     begin(mut errands, 1, [3])
     begin(mut errands, 2, [3])
     let all_there = false
+    let starts: [Spot; 3] = [
+        Spot { x: 3.62, z: 3.78, heading: 0.0 },
+        Spot { x: 2.62, z: 3.78, heading: 0.0 },
+        Spot { x: 5.62, z: 3.78, heading: 0.0 },
+    ]
+    for i in 0..3 {
+        people[i].spot = starts[i]
+        people[i].goal = starts[i]
+        people[i].corner = starts[i]
+        people[i].has_corner = false
+        people[i].seated = 0.0
+        people[i].gait = 0.0
+    }
     for _ in 0..4000 {
         step_office(mut runner, mut people, b, mut errands, 0.05)
         let got = errand_arrivals(people, b, errands)
@@ -413,81 +426,161 @@ test "a round after which no frame ran drops its errands" {
     for i in 0..MAX_PEOPLE { assert goal_of(errands, i.to_u32()) == Goal.Own }
 }
 
-test "two meeting rooms are always there, offices stand against the far wall, meetings below or beside the break area" {
+test "two meeting rooms are always in the near right corner, room 0 nearest it" {
     let empty: Vec<Place> = []
     let b0 = building_for(empty, 0)
     assert b0.rooms.len() == 4
     for m in 0..MEETING_ROOMS {
         let r = b0.rooms[room_index(b0, meeting_room_number(m))]
         assert r.width == MEETING_WIDTH && r.depth == MEETING_DEPTH && !r.office && r.number == meeting_room_number(m)
+        assert r.left == b0.width - MEETING_WIDTH
+        assert r.far == b0.depth - (m + 1) * MEETING_DEPTH
+        assert r.left + r.width == b0.width && r.far + r.depth <= b0.depth
     }
+    let near = b0.rooms[room_index(b0, meeting_room_number(0))]
+    let behind = b0.rooms[room_index(b0, meeting_room_number(1))]
+    assert near.far + near.depth == b0.depth && near.left + near.width == b0.width
+    assert behind.far + behind.depth == near.far && behind.left == near.left
     let space = open_space([0])
     let none: Vec<u32> = []
-    let narrow = arrange_at_width(none, space, 6, 0)
-    let first = narrow.rooms[room_index(narrow, meeting_room_number(0))]
-    let second = narrow.rooms[room_index(narrow, meeting_room_number(1))]
-    assert first.far < second.far && first.left == 0 && second.left == 0
-    let wide = arrange_at_width(none, space, 9, 0)
-
-    let a = wide.rooms[room_index(wide, meeting_room_number(0))]
-    let c = wide.rooms[room_index(wide, meeting_room_number(1))]
-    assert a.far == c.far && a.left == 0 && c.left == MEETING_WIDTH
-
-    let offices: Vec<u32> = [2, 3]
-    let mixed = arrange_at_width(offices, space, 16, 0)
-    let m0 = mixed.rooms[room_index(mixed, meeting_room_number(0))]
-    let m1 = mixed.rooms[room_index(mixed, meeting_room_number(1))]
-    let o2 = mixed.rooms[room_index(mixed, 2)]
-    let o3 = mixed.rooms[room_index(mixed, 3)]
-    assert o2.far == 0 && o2.left == 0 && o3.far == 0 && o3.left == OFFICE_SIZE
-    assert m0.far == m1.far && m0.far > o2.far && m0.left == 0 && m1.left == MEETING_WIDTH
-    assert mixed.meeting_row_gaps.len() == 1 &&
-        mixed.meeting_row_gaps[0].left == MEETING_ROOMS * MEETING_WIDTH
-
+    let narrow = arrange_at_width(none, space, 11, 0)
+    let wide = arrange_at_width(none, space, 14, 0)
+    for b in [narrow, wide] {
+        let m0 = b.rooms[room_index(b, meeting_room_number(0))]
+        let m1 = b.rooms[room_index(b, meeting_room_number(1))]
+        assert m0.left == m1.left && m0.far > m1.far && m0.far + MEETING_DEPTH == b.depth
+        assert m0.left + m0.width == b.width
+        assert m1.far + m1.depth == m0.far
+        assert b.rooms[0].left + b.rooms[0].width + MEETING_PASSAGE_WIDTH == m0.left
+    }
     let places: Vec<Place> = []
     for n in 0..12u32 { places.push(place(2 + n, 0, 0, true)) }
     let b = building_for(places, 0)
-    let meets: Vec<Room> = []
-    for r in b.rooms { if is_meeting_room(r.number) { meets.push(r.clone()) } }
-    assert meets.len() == MEETING_ROOMS
+    let meets = 0u64
+    for r in b.rooms { if is_meeting_room(r.number) { meets += 1 } }
+    assert meets == MEETING_ROOMS
     for r in b.rooms {
         if !r.office { continue }
         assert r.far == 0
-        for m in meets { assert m.far > r.far }
+        for m in 0..MEETING_ROOMS {
+            let mr = b.rooms[room_index(b, meeting_room_number(m))]
+            assert mr.far > r.far && mr.left == b.width - MEETING_WIDTH
+        }
     }
 }
 
-test "a meeting room on the outer wall has glass there too" {
+test "a meeting keeps its seats and its walkers arrive when the plan grows and shrinks" {
+    let runner = test_step()
+    let people = walking_people(40)
+    let members: Vec<Member> = []
+    for i in 0..6u32 { members.push(member("m$i", "p$i", "l$i", true)) }
+    admit(mut people, members.clone(), 7)
+    let b0 = building_of(people)
+    let errands = Errands {}
+    begin(mut errands, 0, [1, 2, 3, 4, 5])
+    let some = false
+    for _ in 0..4000 {
+        step_office(mut runner, mut people, b0, mut errands, 0.05)
+        let got = errand_arrivals(people, b0, errands)
+        let count = 0u64
+        for i in 0..6 { if got[i] { count += 1 } }
+        if count > 0 && count < 6 { some = true; break }
+    }
+    assert some
+    let before_got = errand_arrivals(people, b0, errands)
+    let old_spots: Vec<Spot> = []
+    for i in 0..6 { old_spots.push(people[i].spot) }
+    let grown = members.clone()
+    for i in 0..4u32 { grown.push(pinned("boss$i", false)) }
+    admit(mut people, grown, 8)
+    let b1 = building_of(people)
+    assert b1.width > b0.width
+    let old_room = b0.rooms[room_index(b0, meeting_room_number(0))]
+    let new_room = b1.rooms[room_index(b1, meeting_room_number(0))]
+    let dx = new_room.left.to_f32() - old_room.left.to_f32()
+    let dz = new_room.far.to_f32() - old_room.far.to_f32()
+    for i in 0..6 {
+        assert goal_of(errands, i.to_u32()) == Goal.Meeting { room: 0, place: i.to_u32() }
+        if before_got[i] {
+            assert at_spot(people[i].spot, Spot { x: old_spots[i].x + dx, z: old_spots[i].z + dz, heading: 0.0 })
+            assert at_spot(people[i].spot, meeting_place_at(b1, 0, i.to_u32()).spot)
+            assert people[i].seated == 1.0
+        } else {
+            assert spot_on_ways(ways(b1), people[i].spot)
+        }
+    }
+    let all = false
+    for _ in 0..8000 {
+        step_office(mut runner, mut people, b1, mut errands, 0.05)
+        let got = errand_arrivals(people, b1, errands)
+        let count = 0u64
+        for i in 0..6 { if got[i] { count += 1 } }
+        if count == 6 { all = true; break }
+    }
+    assert all
+    let smaller = members.clone()
+    for i in 0..4u32 { smaller.push(member("boss$i", "p0", "l0", true)) }
+    admit(mut people, smaller, 9)
+    let b2 = building_of(people)
+    assert b2.width < b1.width
+    let shrunk_room = b2.rooms[room_index(b2, meeting_room_number(0))]
+    let back_x = shrunk_room.left.to_f32() - new_room.left.to_f32()
+    let back_z = shrunk_room.far.to_f32() - new_room.far.to_f32()
+    for i in 0..6 {
+        assert goal_of(errands, i.to_u32()) == Goal.Meeting { room: 0, place: i.to_u32() }
+        let before = meeting_place_at(b1, 0, i.to_u32())
+        let at = meeting_place_at(b2, 0, i.to_u32())
+        assert at_spot(people[i].spot, at.spot)
+        assert at_spot(people[i].spot, Spot { x: before.spot.x + back_x, z: before.spot.z + back_z, heading: 0.0 })
+        if at.is_seat { assert people[i].seated == 1.0 }
+    }
+}
+
+test "meeting rooms have glass on the outer edges, one shared wall and a left door" {
     let space = open_space([0])
     let none: Vec<u32> = []
-    let b = arrange_at_width(none, space, 8, 0)
-
-    let r = b.rooms[room_index(b, meeting_room_number(1))]
-    assert r.left + r.width == b.width
-    let all = walls(b)
-    let outer_glass: f32 = 0.0
-    for w in all {
-        if !w.along_x && w.x == b.width.to_f32() && w.z == r.far.to_f32() {
-            assert std.f32.abs(w.length - r.depth.to_f32()) < 0.001
-            assert w.glass
-            outer_glass += w.length
+    let b = arrange_at_width(none, space, 11, 0)
+    for m in 0..MEETING_ROOMS {
+        let r = b.rooms[room_index(b, meeting_room_number(m))]
+        let all = walls(b)
+        let outer_glass: f32 = 0.0
+        for w in all {
+            if !w.along_x && w.x == b.width.to_f32() && w.z == r.far.to_f32() {
+                assert std.f32.abs(w.length - r.depth.to_f32()) < 0.001
+                assert w.glass
+                outer_glass += w.length
+            }
+        }
+        assert std.f32.abs(outer_glass - r.depth.to_f32()) < 0.001
+        let left_glass: f32 = 0.0
+        let near = r.far.to_f32() + r.depth.to_f32()
+        for w in all {
+            if !w.along_x && w.x == r.left.to_f32() && w.glass &&
+                w.z >= r.far.to_f32() - 0.001 && w.z + w.length <= near + 0.001 {
+                left_glass += w.length
+            }
+        }
+        assert std.f32.abs(left_glass - (r.depth.to_f32() - MEETING_DOOR_WIDTH)) < 0.001
+    }
+    let r0 = b.rooms[room_index(b, meeting_room_number(0))]
+    let r1 = b.rooms[room_index(b, meeting_room_number(1))]
+    let shared = 0u64
+    for w in walls(b) {
+        if w.along_x && w.glass && std.f32.abs(w.z - r0.far.to_f32()) < 0.001 &&
+            w.x >= r0.left.to_f32() - 0.001 && w.x + w.length <= (r0.left + r0.width).to_f32() + 0.001 {
+            shared += 1
         }
     }
-    assert std.f32.abs(outer_glass - r.depth.to_f32()) < 0.001
-    let near = r.far.to_f32() + r.depth.to_f32()
-    let near_glass: f32 = 0.0
-    for w in all {
-        if w.along_x && w.glass && std.f32.abs(w.z - near) < 0.001 &&
-            w.x >= r.left.to_f32() - 0.001 && w.x + w.length <= (r.left + r.width).to_f32() + 0.001 {
-            near_glass += w.length
-        }
-    }
-    assert std.f32.abs(near_glass - (r.width.to_f32() - MEETING_DOOR_WIDTH)) < 0.001
+    assert shared == 1
+    assert r1.far + r1.depth == r0.far
     let net = ways(b)
-    let door = Spot { x: r.left.to_f32() + MEETING_DOOR_X, z: near, heading: 0.0 }
-    assert on_network(net, door)
-    let to_check = test_network(b)
-    assert next_corner_network(mut to_check, door, porch_spot(b)) is .Some(_)
+    for m in 0..MEETING_ROOMS {
+        let r = b.rooms[room_index(b, meeting_room_number(m))]
+        let door = Spot { x: r.left.to_f32(), z: r.far.to_f32() + MEETING_DOOR_Z, heading: 0.0 }
+        assert on_network(net, door)
+        let to_check = test_network(b)
+        assert next_corner_network(mut to_check, door, porch_spot(b)) is .Some(_)
+    }
 }
 
 test "an idle person leaves the break room for a visit and returns to their break place" {

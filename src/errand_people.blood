@@ -236,9 +236,10 @@ priv fn in_forbidden(forbidden: [Spot], point: Spot) -> bool {
 priv fn on_door(b: Building, point: Spot) -> bool {
     for r in b.rooms {
         let left = r.left.to_f32()
-        let near = r.far.to_f32() + r.depth.to_f32()
+        let far = r.far.to_f32()
+        let near = far + r.depth.to_f32()
         let door = if is_meeting_room(r.number) {
-            Spot { x: left + MEETING_DOOR_X, z: near, heading: 0.0 }
+            Spot { x: left, z: far + MEETING_DOOR_Z, heading: 0.0 }
         } else if r.office {
             Spot { x: left + LEFT_MARGIN, z: near, heading: 0.0 }
         } else {
