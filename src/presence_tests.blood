@@ -597,7 +597,7 @@ test "a lead keeps its island after its last subagent leaves, until it leaves th
         }
     }
     let retry = unanswered(next.notes)
-    assert retry.notes.island_leads.contains("l")
+    assert retry.notes.had_subagents.contains("l")
     let again = members(mut s, mut retry)?
     for m in again { if m.thread == "l" { assert m.lead == "l" } }
 
@@ -605,7 +605,7 @@ test "a lead keeps its island after its last subagent leaves, until it leaves th
     let gone: Vec<Member> = []
     for _ in 0..20 { gone = members(mut s, mut retry)? }
     for m in gone { assert m.thread != "l" }
-    assert !retry.notes.island_leads.contains("l")
+    assert !retry.notes.had_subagents.contains("l")
     s.runs = ["l"]
     let back = members(mut s, mut retry)?
     for m in back { if m.thread == "l" { assert m.lead == "p" } }

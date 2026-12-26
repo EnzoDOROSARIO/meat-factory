@@ -8,8 +8,6 @@ namespace meat_factory
 pub struct Person {
     /// `thread_key` of the agent's thread, or `NOBODY`.
     thread: u64
-    /// A number for the project of their island, or for themselves in an office of their own; and one for the lead of
-    /// their island.
     home: u64
     lead: u64
     /// Which of the `CHARACTERS` they look like.
@@ -99,7 +97,8 @@ priv fn enter(thread: u64, seed: u32) -> Person {
 /// Somewhere in one of the room's aisles, to stay there for some seconds.
 priv fn pick_goal(mut p: Person, r: Room) {
     let aisles = r.columns * 2
-    p.goal.x = aisle(r, (random(mut p) * aisles.to_f32()).to_u64())
+    let n = (random(mut p) * aisles.to_f32()).to_u64()
+    p.goal.x = if n % 2 == 0 { left_aisle(r, n / 2) } else { right_aisle(r, n / 2) }
     p.goal.z = std.f32.lerp(row(r, 0), row(r, r.lines.len()), random(mut p))
     p.rest = 1.0 + random(mut p) * 5.0
 }
@@ -290,8 +289,6 @@ pub fn building_of(people: [Person]) -> Building {
     building(places)
 }
 
-/// The first free desk for `p`: an office of their own, or one at their lead's island when it has one already.
-/// `seated` are the people who have a place.
 priv fn free_place(p: Person, seated: [Person], office: bool) -> Place {
     if office {
         let rooms: Vec<u32> = [OPEN_SPACE]
@@ -313,8 +310,6 @@ priv fn free_place(p: Person, seated: [Person], office: bool) -> Place {
     place
 }
 
-/// The project of every member's island: the one of the thread that leads it, unless that thread is pinned and sits
-/// elsewhere.
 priv fn island_projects(members: [Member]) -> Vec<str> {
     let projects: Vec<str> = []
     for m in members {
@@ -379,9 +374,6 @@ pub fn signs_of(b: Building, people: [Person], members: [Member]) -> Vec<Sign> {
     signs
 }
 
-/// Lets in who is new, while there is room, and out who is not in `members`. Everyone keeps their desk until
-/// their lead or its project is another one, or until most of the open space is empty. Then they walk to the new one, or
-/// come in through the door when it is in another room.
 pub fn admit(mut people: [Person], members: [Member], seed: u32) {
     let threads: Vec<u64> = []
     for m in members { threads.push(thread_key(m.thread)) }
@@ -444,12 +436,30 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
             people[i].seated = 0.0
             pick_goal(mut people[i], r)
         } else {
-            if people[i].seated > 0.0 && people[i].place == before[i] {
-                let heading = people[i].spot.heading
-                people[i].spot = own_desk(people[i], r)
-                people[i].spot.heading = heading
+            if people[i].place == before[i] {
+                if people[i].seated > 0.0 {
+                    let heading = people[i].spot.heading
+                    people[i].spot = own_desk(people[i], r)
+                    people[i].spot.heading = heading
+                } else {
+                    refit(r, mut people[i].spot)
+                }
             } else {
-                refit(r, mut people[i].spot)
+                let first_aisle = left_aisle(r, 0)
+                let last_aisle = right_aisle(r, r.columns - 1)
+                let first_row = row(r, 0)
+                let last_row = row(r, r.lines.len())
+                let inside_bounds = people[i].spot.x >= first_aisle && people[i].spot.x <= last_aisle &&
+                    people[i].spot.z >= first_row && people[i].spot.z <= last_row
+                let inside = inside_bounds && (in_aisle(r, people[i].spot.x) || in_row(r, people[i].spot.z))
+                if !inside {
+                    if inside_bounds {
+                        refit(r, mut people[i].spot)
+                    } else {
+                        people[i].spot.x = std.f32.clamp(people[i].spot.x, first_aisle, last_aisle)
+                        people[i].spot.z = std.f32.clamp(people[i].spot.z, first_row, last_row)
+                    }
+                }
             }
             refit(r, mut people[i].goal)
         }
@@ -528,8 +538,8 @@ priv fn person(people: [Person], thread: str) -> Person {
 /// Whether `p` is where one can walk, not among the desks.
 priv fn on_the_way(p: Person, r: Room) -> bool {
     let last = r.lines.len()
-    let last_aisle = r.columns * 2 - 1
-    let inside = p.spot.z >= row(r, 0) && p.spot.z <= row(r, last) && p.spot.x >= aisle(r, 0) && p.spot.x <= aisle(r, last_aisle)
+    let inside = p.spot.z >= row(r, 0) && p.spot.z <= row(r, last) &&
+        p.spot.x >= left_aisle(r, 0) && p.spot.x <= right_aisle(r, r.columns - 1)
     inside && (in_aisle(r, p.spot.x) || in_row(r, p.spot.z))
 }
 
@@ -702,6 +712,26 @@ test "an executor that starts a subagent gets a new island and walks there" {
     for _ in 0..1000 { step(mut people, b, 0.05) }
     let there = person(people, "exec")
     assert there.spot.x == desk.x && there.spot.z == desk.z && there.seated == 1.0
+}
+
+test "a mover whose spot is outside a smaller room moves the shortest way inside" {
+    let people = Vec.filled<Person>(12, enter(NOBODY, 0))
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true), member("c", "p", "c", true),
+        member("d", "p", "d", true), pinned("p", true), member("e", "p", "p", true),
+    ], 7)
+    let before = person(people, "e")
+    assert before.place.island == 4
+    assert std.f32.abs(before.spot.x - 6.62) < 1e-4 && std.f32.abs(before.spot.z - 1.5) < 1e-4
+    admit(mut people, [
+        member("a", "p", "a", true), member("c", "p", "c", true), member("d", "p", "d", true), pinned("p", true),
+        member("e", "p", "e", true), member("s", "p", "e", true),
+    ], 8)
+    let r = building_of(people).rooms[0]
+    let e = person(people, "e")
+    assert r.columns == 2
+    assert e.place.island == 1
+    assert std.f32.abs(e.spot.x - 5.62) < 1e-4 && std.f32.abs(e.spot.z - 1.5) < 1e-4
 }
 
 test "a lead whose last executor leaves keeps its island" {

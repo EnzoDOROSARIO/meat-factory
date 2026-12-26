@@ -169,7 +169,7 @@ priv fn put_office(mut out: Furniture, kit: Kit, b: Building, r: Room) {
     let sofa = stance(b, r, Spot { x: 0.03, z: 2.1, heading: std.f32.HALF_PI }, 0.0)
     put(mut out.solid, kit.sofa, sofa, vec3(0.0, 0.0, 0.41))
     // The near wall leaves a way in at the first aisle, below its beam.
-    let door = aisle(r, 0) + 0.36
+    let door = left_aisle(r, 0) + 0.36
     put_glass(mut out, s, 0.0, depth, door - 0.72, true)
     let beam = vec3(0.72, FRAME_WIDTH * UNIT, FRAME_WIDTH)
     put_block(mut out.solid, s, door - 0.72, depth - FRAME_WIDTH * 0.5, GLASS_HEIGHT * UNIT, beam, FRAME_COLOR)
@@ -199,13 +199,13 @@ priv fn project_color(signs: [Sign], island: u64) -> Option<Vec3> {
     .None
 }
 
-/// How much of its project's colour an island's rug takes: neighbours have clearly different shades.
-priv fn rug_factor(column: u64, line: u64) -> f32 {
-    if (column + line) % 2 == 0 { 0.88 } else { 0.62 }
+priv const LIGHT_RUG_SHADE: f32 = 0.88
+priv const DARK_RUG_SHADE: f32 = 0.62
+
+priv fn checkerboard_rug_shade(column: u64, line: u64) -> f32 {
+    if (column + line) % 2 == 0 { LIGHT_RUG_SHADE } else { DARK_RUG_SHADE }
 }
 
-/// The islands of the open space, each project's on rugs of its colour in two shades, and lounges where the space is
-/// wider than they need.
 priv fn put_open_space(mut out: Vec<Vertex>, kit: Kit, b: Building, signs: [Sign]) {
     let r = b.rooms[0]
     let s = corner_stance(b, r.left, r.far)
@@ -218,12 +218,13 @@ priv fn put_open_space(mut out: Vec<Vertex>, kit: Kit, b: Building, signs: [Sign
             let (column, line) = island_cell(island)
             let rug = vec3(1.84, FLOOR_HEIGHT, rows.to_f32() + 0.3)
             put_block(
-                mut out, s, corner.x + 0.08, corner.z - 0.15, FLOOR_HEIGHT, rug, scale(color, rug_factor(column, line)),
+                mut out, s, corner.x + 0.08, corner.z - 0.15, FLOOR_HEIGHT, rug,
+                scale(color, checkerboard_rug_shade(column, line)),
             )
         }
         for seat in 0..rows * 2 { put_desk(mut out, kit, stance(b, r, desk_spot(r, island, seat), 1.0), false) }
     }
-    let taken = r.columns * 3
+    let taken = r.columns * COLUMN_STEP
     if r.width < taken + 2 { return }
     for n in 0..(r.depth - 1) / 3 + 1 {
         let z = 0.8 + (n * 3).to_f32()
@@ -281,15 +282,15 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
 test "islands next to each other never share a rug shade" {
     for island in 0..60 {
         let (column, line) = island_cell(island)
-        let factor = rug_factor(column, line)
-        assert factor == 0.88 || factor == 0.62
+        let shade = checkerboard_rug_shade(column, line)
+        assert shade == LIGHT_RUG_SHADE || shade == DARK_RUG_SHADE
         for other in island + 1..60 {
             let (its_column, its_line) = island_cell(other)
             let across = if column > its_column { column - its_column } else { its_column - column }
             let away = if line > its_line { line - its_line } else { its_line - line }
             if across + away == 1 {
-                let shade = rug_factor(its_column, its_line)
-                assert std.f32.abs(shade - factor) > 0.2
+                let its_shade = checkerboard_rug_shade(its_column, its_line)
+                assert std.f32.abs(its_shade - shade) > 0.2
             }
         }
     }

@@ -5,13 +5,13 @@ random character. Everyone has a desk: who works sits at it, who is idle walks a
 it, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.
 
 - The office is one open space, without walls between the projects.
-- A thread leads an island of desks when it has a direct subagent in the office, when it is pinned, or when it has no
-  parent in the office. A thread that leads no island sits at its direct parent's. A thread keeps the island it led while
-  it stays in the office. The rug under an island has the project's colour, in one of two shades so that neighbours
-  differ, and a sign above it says the project's name. Every island has an aisle on its left and on its right; islands of
-  one project stand near each other when there is space.
-- Every pinned thread has an office of its own behind glass walls, without a sign. Its direct subagents that lead no
-  island of their own share an island in the open space.
+- A thread leads an island of desks in the open space when it has a direct subagent in the office, or when it has no
+  parent in the office. A thread that leads no island sits at its direct parent's. A thread that had subagents keeps its
+  own island while it stays in the office, unless it gets pinned. The rug under an island has the project's colour, in
+  one of two shades so that neighbours differ, and a sign above it says the project's name. Every island has an aisle on
+  its left and on its right; islands of one project stand near each other when there is space.
+- A pinned thread sits in its own office behind glass walls, without a sign. Its direct subagents that lead no island of
+  their own share an island in the open space when they are of the same project.
 
 Who works sits at their desk and who rests walks around. A thread works while its agent works, and while a thread
 below it, at any depth, works or waits; a subagent counts as working while it waits, and the threads above it work too.

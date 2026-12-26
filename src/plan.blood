@@ -1,9 +1,5 @@
 /// The floor plan: where the desks are, the offices, and where one can walk.
 ///
-/// Everyone works in one open space. The desks stand in islands: a thread that leads one sits there with its direct
-/// subagents, two by two, facing each other. Only a pinned thread has a room, an office of its own at the far wall, or in
-/// another row in front of it when there are many.
-///
 /// Lengths are in the units of Kenney's Furniture Kit, `UNIT` metres each: a piece of wall is 1 wide.
 namespace meat_factory
 
@@ -25,6 +21,7 @@ pub const OFFICE_SIZE: u64 = 3
 priv const CORRIDOR: u64 = 1
 /// The open space is at least this wide.
 priv const LEAST_WIDTH: u64 = 6
+priv const COLUMN_STEP: u64 = 3
 /// The `number` of the open space.
 pub const OPEN_SPACE: u32 = 0
 
@@ -130,7 +127,7 @@ priv fn open_space(taken: Vec<u64>) -> Room {
     for rows in lines { depth += rows + 1 }
     Room {
         number: OPEN_SPACE, office: false, islands: islands, columns: columns, lines: lines, left: 0, far: 0,
-        width: std.num.max(columns * 3, LEAST_WIDTH), depth: depth,
+        width: std.num.max(columns * COLUMN_STEP, LEAST_WIDTH), depth: depth,
     }
 }
 
@@ -191,15 +188,17 @@ pub fn room_index(b: Building, number: u32) -> u64 {
 /// The whole building, in metres.
 pub fn size(b: Building) -> Vec3 { vec3(b.width.to_f32() * UNIT, WALL_HEIGHT * UNIT, b.depth.to_f32() * UNIT) }
 
-/// The aisles go along z, from the first to the last row: every column of islands has one on its left and one on its
-/// right, with free floor between columns.
 pub fn aisle(r: Room, n: u64) -> f32 {
     if r.office && n > 0 {
         r.width.to_f32() - RIGHT_MARGIN
     } else {
-        LEFT_MARGIN + ((n / 2) * 3 + (n % 2) * 2).to_f32()
+        LEFT_MARGIN + ((n / 2) * COLUMN_STEP + (n % 2) * 2).to_f32()
     }
 }
+
+priv fn left_aisle(r: Room, column: u64) -> f32 { aisle(r, column * 2) }
+
+priv fn right_aisle(r: Room, column: u64) -> f32 { aisle(r, column * 2 + 1) }
 
 /// The rows go along x, from the first to the last aisle: row 0 is before the first line of islands, then there is one
 /// after every line. The last one is at the room's door.
@@ -219,7 +218,7 @@ priv fn line_start(r: Room, line: u64) -> f32 {
 /// The far left corner of an island's floor.
 pub fn island_corner(r: Room, island: u64) -> Spot {
     let (column, line) = island_cell(island)
-    Spot { x: aisle(r, column * 2), z: line_start(r, line), heading: 0.0 }
+    Spot { x: left_aisle(r, column), z: line_start(r, line), heading: 0.0 }
 }
 
 /// Where someone stands before sitting down at their desk: in the aisle, behind the chair.
@@ -232,12 +231,12 @@ pub fn desk_spot(r: Room, island: u64, seat: u64) -> Spot {
         Spot { x: corner.x, z: z, heading: std.f32.HALF_PI }
     } else {
         let (column, _) = island_cell(island)
-        Spot { x: aisle(r, column * 2 + 1), z: z, heading: -std.f32.HALF_PI }
+        Spot { x: right_aisle(r, column), z: z, heading: -std.f32.HALF_PI }
     }
 }
 
 /// Just inside the door.
-pub fn door_spot(r: Room) -> Spot { Spot { x: aisle(r, 0), z: row(r, r.lines.len()), heading: std.f32.PI } }
+pub fn door_spot(r: Room) -> Spot { Spot { x: left_aisle(r, 0), z: row(r, r.lines.len()), heading: std.f32.PI } }
 
 /// The stance of someone at `spot`, who sits on the chair in front of them when `seated` is 1.
 pub fn stance(b: Building, r: Room, spot: Spot, seated: f32) -> Stance {
@@ -257,7 +256,9 @@ pub fn corner_stance(b: Building, left: u64, far: u64) -> Stance {
 }
 
 priv fn in_aisle(r: Room, x: f32) -> bool {
-    for n in 0..r.columns * 2 { if x == aisle(r, n) { return true } }
+    for column in 0..r.columns {
+        if x == left_aisle(r, column) || x == right_aisle(r, column) { return true }
+    }
     false
 }
 
@@ -267,10 +268,12 @@ priv fn in_row(r: Room, z: f32) -> bool {
 }
 
 priv fn nearest_aisle(r: Room, x: f32) -> f32 {
-    let best = aisle(r, 0)
-    for n in 1..r.columns * 2 {
-        let other = aisle(r, n)
-        if std.f32.abs(other - x) < std.f32.abs(best - x) { best = other }
+    let best = left_aisle(r, 0)
+    for column in 0..r.columns {
+        let left = left_aisle(r, column)
+        if std.f32.abs(left - x) < std.f32.abs(best - x) { best = left }
+        let right = right_aisle(r, column)
+        if std.f32.abs(right - x) < std.f32.abs(best - x) { best = right }
     }
     best
 }
@@ -303,7 +306,7 @@ pub fn refit(r: Room, mut spot: Spot) {
         spot.x = x
         spot.z = std.f32.clamp(spot.z, row(r, 0), row(r, r.lines.len()))
     } else {
-        spot.x = std.f32.clamp(spot.x, aisle(r, 0), aisle(r, r.columns * 2 - 1))
+        spot.x = std.f32.clamp(spot.x, left_aisle(r, 0), right_aisle(r, r.columns - 1))
         spot.z = z
     }
 }
