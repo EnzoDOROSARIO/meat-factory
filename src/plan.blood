@@ -476,12 +476,16 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
             continue
         }
         if r.number == BREAK_ROOM_NUMBER {
+            let origin = left + break_origin_x(r)
             for slot in 0..BREAK_PLACES {
                 let place = break_place_local(r, slot)
                 let spot = Spot { x: left + place.spot.x, z: far + place.spot.z, heading: 0.0 }
                 let link = Spot { x: left + place.walkway_point.x, z: far + place.walkway_point.z, heading: 0.0 }
                 add_stop(mut lines, spot)
                 add_stop(mut lines, link)
+            }
+            for stop in break_stops() {
+                add_stop(mut lines, Spot { x: origin + stop.x, z: far + stop.z, heading: 0.0 })
             }
             continue
         }

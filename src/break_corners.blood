@@ -70,6 +70,33 @@ pub fn break_spot(slot: u32) -> BreakSpot {
     all[std.num.min(slot, BREAK_PLACES - 1).to_u64()]
 }
 
+pub fn break_stops() -> [Spot; 22] {
+    [
+        Spot { x: 2.91, z: 0.64, heading: 0.0 },
+        Spot { x: 3.23, z: 1.14, heading: 0.0 },
+        Spot { x: 0.91, z: 2.17, heading: 0.0 },
+        Spot { x: 1.88, z: 2.55, heading: 0.0 },
+        Spot { x: 3.35, z: 2.30, heading: 0.0 },
+        Spot { x: 4.20, z: 1.70, heading: 0.0 },
+        Spot { x: 4.50, z: 1.67, heading: 0.0 },
+        Spot { x: 3.69, z: 1.06, heading: 0.0 },
+        Spot { x: 4.20, z: 2.30, heading: 0.0 },
+        Spot { x: 5.99, z: 0.25, heading: 0.0 },
+        Spot { x: 6.30, z: 1.19, heading: 0.0 },
+        Spot { x: 6.00, z: 1.28, heading: 0.0 },
+        Spot { x: 6.30, z: 0.88, heading: 0.0 },
+        Spot { x: 7.70, z: 1.05, heading: 0.0 },
+        Spot { x: 6.08, z: 1.03, heading: 0.0 },
+        Spot { x: 4.74, z: 2.55, heading: 0.0 },
+        Spot { x: 6.00, z: 2.49, heading: 0.0 },
+        Spot { x: 6.00, z: 2.14, heading: 0.0 },
+        Spot { x: 6.51, z: 2.55, heading: 0.0 },
+        Spot { x: 7.34, z: 2.49, heading: 0.0 },
+        Spot { x: 6.30, z: 2.32, heading: 0.0 },
+        Spot { x: 7.90, z: 2.55, heading: 0.0 },
+    ]
+}
+
 pub fn break_area_ways() -> Vec<BreakWay> {
     let out: Vec<BreakWay> = []
     out.push(BreakWay { along_x: true, at: 0.5, from: 5.05, to: 5.16 })
@@ -79,7 +106,7 @@ pub fn break_area_ways() -> Vec<BreakWay> {
     out.push(BreakWay { along_x: true, at: 0.7, from: 6.8, to: 7.25 })
     out.push(BreakWay { along_x: true, at: 0.8, from: 6.3, to: 6.8 })
     out.push(BreakWay { along_x: true, at: 0.985, from: 2.04, to: 2.56 })
-    out.push(BreakWay { along_x: true, at: 1.05, from: 6.3, to: 6.95 })
+    out.push(BreakWay { along_x: true, at: 1.05, from: 6.3, to: 7.7 })
     out.push(BreakWay { along_x: true, at: 1.1, from: 5.42, to: 6.0 })
     out.push(BreakWay { along_x: true, at: 1.5, from: 4.7, to: 5.05 })
     out.push(BreakWay { along_x: true, at: 1.55, from: 2.5, to: 2.505 })
@@ -110,6 +137,14 @@ pub fn break_area_ways() -> Vec<BreakWay> {
     out.push(BreakWay { along_x: false, at: 7.25, from: 0.6, to: 0.7 })
     out.push(BreakWay { along_x: false, at: 7.25, from: 1.6, to: 2.55 })
     out.push(BreakWay { along_x: false, at: 7.65, from: 2.05, to: 2.55 })
+    out.push(BreakWay { along_x: true, at: 0.64, from: 2.91, to: 3.35 })
+    out.push(BreakWay { along_x: true, at: 1.14, from: 3.23, to: 3.35 })
+    out.push(BreakWay { along_x: false, at: 0.91, from: 2.17, to: 2.55 })
+    out.push(BreakWay { along_x: true, at: 1.67, from: 4.5, to: 4.7 })
+    out.push(BreakWay { along_x: true, at: 1.06, from: 3.35, to: 3.69 })
+    out.push(BreakWay { along_x: false, at: 5.99, from: 0.25, to: 0.7 })
+    out.push(BreakWay { along_x: true, at: 1.03, from: 6.0, to: 6.08 })
+    out.push(BreakWay { along_x: false, at: 7.34, from: 2.49, to: 2.55 })
     out
 }
 

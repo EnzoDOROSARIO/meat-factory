@@ -488,6 +488,222 @@ test "a resting subagent without an island of its own sits at its shared desk wh
     }
 }
 
+test "a resting newcomer that replaces a waiting resting person still gets a free place" {
+    let people = Vec.filled<Person>(12, enter(NOBODY, 0))
+    let base = member("base", "p", "base", false)
+    admit(mut people, [base.clone()], 7)
+    let worker = member("worker", "p", "worker", true)
+    admit(mut people, [base.clone(), worker.clone()], 8)
+    let first = member("waiting", "p", "waiting", false)
+    admit(mut people, [base.clone(), worker.clone(), first.clone()], 9)
+    let first_at = slot_of(people, "waiting")
+    assert people[first_at].delay > 0.0 && people[first_at].break_slot == 1
+    let replacement = member("replacement", "p", "replacement", false)
+    admit(mut people, [base.clone(), worker.clone(), replacement.clone()], 10)
+    let at = slot_of(people, "replacement")
+    assert people[at].thread == thread_key("replacement")
+    assert people[at].break_slot == 1
+    assert people[slot_of(people, "base")].break_slot == 0
+}
+
+test "an idle person above the fixed places stays at their desk under a visit" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    admit(mut people, break_test_members(23, 23), 7)
+    let overflow = slot_of(people, "t22")
+    assert people[overflow].break_slot == NO_BREAK
+    admit(mut people, break_test_members(23, 23), 8)
+    let b = building_of(people)
+    assert people[overflow].goal_kind == GOAL_DESK
+    assert at_spot(people[overflow].goal, own_desk(b, people[overflow]))
+    assert at_spot(people[overflow].spot, own_desk(b, people[overflow]))
+    assert people[overflow].seated == 1.0
+    let visitor = slot_of(people, "t0")
+    let errands = Errands {}
+    begin(mut errands, visitor.to_u32(), [overflow.to_u32()])
+    let beside = Spot { x: people[overflow].spot.x + 0.6, z: people[overflow].spot.z, heading: 0.0 }
+    people[visitor].spot = beside
+    people[visitor].goal = beside
+    people[visitor].corner = beside
+    people[visitor].has_corner = true
+    people[visitor].goal_kind = GOAL_BESIDE
+    people[visitor].errand = Goal.Beside { person: overflow.to_u32() }
+    people[visitor].seated = 0.0
+    people[visitor].gait = 0.0
+    let runner = test_step()
+    let reached = false
+    for _ in 0..10 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if visitor_beside(people, b, errands, overflow) is .Some(_) { reached = true }
+    }
+    assert reached
+    for _ in 0..20 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        assert visitor_beside(people, b, errands, overflow) is .Some(_)
+        assert people[overflow].goal_kind == GOAL_DESK
+        assert people[overflow].seated == 1.0
+        assert at_spot(people[overflow].spot, own_desk(b, people[overflow]))
+    }
+}
+
+test "stool and sofa keep their seat height and leg angle while standing up to work" {
+    let people = Vec.filled<Person>(20, enter(NOBODY, 0))
+    let base: Vec<Member> = []
+    for i in 0..6 { base.push(member("q$i", "q$i", "q$i", false)) }
+    admit(mut people, base, 7)
+    let b = building_of(people)
+    let sofa = slot_of(people, "q0")
+    let stool = slot_of(people, "q5")
+    assert people[sofa].break_slot == 0 && people[stool].break_slot == 5
+    let sofa_place = break_place(b, people[sofa].break_slot)
+    let stool_place = break_place(b, people[stool].break_slot)
+    let working: Vec<Member> = []
+    for i in 0..6 { working.push(member("q$i", "q$i", "q$i", i == 0 || i == 5)) }
+    admit(mut people, working, 8)
+    let b2 = building_of(people)
+    assert b2 == b
+    assert people[sofa].works && people[stool].works
+    assert people[sofa].seated == 1.0 && people[stool].seated == 1.0
+    let runner = test_step()
+    let sofa_steps = 0u64
+    let stool_steps = 0u64
+    for _ in 0..20 {
+        step_people_test(mut runner, mut people, b2, 0.05)
+        let s = people[sofa]
+        if s.seated > 0.0 {
+            let expected: Vec<Vertex> = []
+            let lift = (sofa_place.seat_height - BREAK_BASE_SEAT_HEIGHT) * UNIT * s.seated
+            put_person(mut expected, place_stance(b2, s.spot, s.seated, s.sits_backwards), s, lift, BREAK_SEAT_LEG_ANGLE)
+            assert break_test_same_draw(draw([s], b2), expected)
+            sofa_steps += 1
+        }
+        let t = people[stool]
+        if t.seated > 0.0 {
+            let expected: Vec<Vertex> = []
+            let lift = (stool_place.seat_height - BREAK_BASE_SEAT_HEIGHT) * UNIT * t.seated
+            put_person(mut expected, place_stance(b2, t.spot, t.seated, t.sits_backwards), t, lift, SEATED_LEG_ANGLE)
+            assert break_test_same_draw(draw([t], b2), expected)
+            stool_steps += 1
+        }
+    }
+    assert sofa_steps > 0 && stool_steps > 0
+}
+
+test "strollers do not choose the same point or a point someone occupies" {
+    let people = Vec.filled<Person>(12, enter(NOBODY, 0))
+    admit(mut people, break_test_members(2, 2), 7)
+    let b = building_of(people)
+    let first = slot_of(people, "t0")
+    let second = slot_of(people, "t1")
+    assert first == 0 && second == 1
+    people[first].seed = 1972
+    people[second].seed = 2217
+    people[first].seconds_until_move = 0.0
+    people[second].seconds_until_move = 0.0
+    let runner = test_step()
+    step_people_test(mut runner, mut people, b, 0.05)
+    assert people[first].goal_kind == GOAL_STROLL && people[second].goal_kind == GOAL_STROLL
+    assert std.f32.hypot(people[first].goal.x - people[second].goal.x, people[first].goal.z - people[second].goal.z) >= BESIDE_MIN
+
+    let many = Vec.filled<Person>(40, enter(NOBODY, 0))
+    admit(mut many, break_test_members(22, 22), 7)
+    let b2 = building_of(many)
+    let target = slot_of(many, "t0")
+    assert target == 0
+    let points: Vec<Spot> = []
+    for slot in 0..BREAK_PLACES {
+        let w = break_place(b2, slot).walkway_point
+        let found = false
+        for q in points {
+            if std.f32.hypot(w.x - q.x, w.z - q.z) < 0.01 { found = true }
+        }
+        if !found { points.push(w) }
+    }
+    assert points.len() <= 21
+    for i in 1..22 {
+        many[i].goal = points[(i - 1) % points.len()]
+        many[i].goal_kind = GOAL_BREAK
+    }
+    many[target].seconds_until_move = 0.0
+    step_people_test(mut runner, mut many, b2, 0.05)
+    assert many[target].goal_kind == GOAL_BREAK
+    assert at_spot(many[target].spot, break_place(b2, 0).spot)
+}
+
+test "a visitor refuses points within a body width of a break place" {
+    let b = building_for([Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }], 0)
+    let middle = break_place(b, 16).spot
+    let near = Spot { x: middle.x + 0.02, z: middle.z, heading: 0.0 }
+    assert on_break_place(b, middle)
+    assert on_break_place(b, near)
+    assert !on_break_place(b, break_place(b, 21).walkway_point)
+}
+
+test "every break place has a free stop within reach and standing people turn to visitors" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let members = break_test_resting_members(22)
+    members.push(member("visitor", "pv", "visitor", true))
+    admit(mut people, members.clone(), 7)
+    let b = building_of(people)
+    let w = ways(b)
+    let net = test_network(b)
+    for slot in 0..BREAK_PLACES {
+        let at = slot_of(people, "r$slot")
+        assert people[at].break_slot == slot
+        let target = people[at]
+        let stop = free_point(net, b, target, [])
+        let body = body_spot(target)
+        let near = std.f32.hypot(stop.x - body.x, stop.z - body.z)
+        assert near >= BESIDE_MIN && near <= BESIDE_REACH
+        assert on_network(w, stop)
+        assert room_at(b, stop) is .Some(BREAK_ROOM_NUMBER)
+        assert !break_test_in_furniture(b, stop)
+        assert break_test_furniture_dist(b, stop) >= 0.1
+        for place in 0..BREAK_PLACES {
+            let spot = break_place(b, place).spot
+            assert std.f32.hypot(stop.x - spot.x, stop.z - spot.z) >= BESIDE_MIN
+        }
+        if !break_spot(slot).seat {
+            let fresh = Vec.filled<Person>(40, enter(NOBODY, 0))
+            let fresh_members = break_test_resting_members(22)
+            fresh_members.push(member("visitor", "pv", "visitor", true))
+            admit(mut fresh, fresh_members, 8)
+            let fb = building_of(fresh)
+            let visitor = slot_of(fresh, "visitor")
+            let target_at = slot_of(fresh, "r$slot")
+            let stop = free_point(test_network(fb), fb, fresh[target_at], [])
+            let errands = Errands {}
+            begin(mut errands, visitor.to_u32(), [target_at.to_u32()])
+            fresh[visitor].spot = stop
+            fresh[visitor].goal = stop
+            fresh[visitor].corner = stop
+            fresh[visitor].has_corner = true
+            fresh[visitor].goal_kind = GOAL_BESIDE
+            fresh[visitor].errand = Goal.Beside { person: target_at.to_u32() }
+            fresh[visitor].seated = 0.0
+            fresh[visitor].gait = 0.0
+            let runner = test_step()
+            let reached = false
+            for _ in 0..10 {
+                step_errands_people_test(mut runner, mut fresh, fb, mut errands, 0.05)
+                if visitor_beside(fresh, fb, errands, target_at) is .Some(_) { reached = true }
+            }
+            assert reached
+            for _ in 0..30 {
+                step_errands_people_test(mut runner, mut fresh, fb, mut errands, 0.05)
+                assert at_spot(fresh[target_at].spot, break_place(fb, slot).spot)
+                assert fresh[target_at].seated == 0.0
+            }
+            let heading = std.f32.atan2(
+                stop.x - fresh[target_at].spot.x, stop.z - fresh[target_at].spot.z,
+            )
+            let diff = std.f32.abs(
+                std.f32.rem_euclid(fresh[target_at].spot.heading - heading + std.f32.PI, std.f32.TAU) - std.f32.PI,
+            )
+            assert diff < 0.05
+        }
+    }
+}
+
 test "plan changes never leave a resting person inside furniture or a closed room" {
     let people = Vec.filled<Person>(40, enter(NOBODY, 0))
     let base: Vec<Member> = []

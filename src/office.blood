@@ -589,14 +589,16 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
     let before_slots: Vec<u32> = []
     let before_goals: Vec<Spot> = []
     let before_kinds: Vec<u32> = []
-    let before_resting: Vec<bool> = []
+    let before_resting: Vec<u64> = []
     for p in people {
         before_spots.push(p.spot)
         before_places.push(p.place)
         before_slots.push(p.break_slot)
         before_goals.push(p.goal)
         before_kinds.push(p.goal_kind)
-        before_resting.push(p.thread != NOBODY && !p.gone && !p.place.office && !p.works && !p.leaving)
+        if p.thread != NOBODY && !p.gone && !p.place.office && !p.works && !p.leaving {
+            before_resting.push(p.thread)
+        }
     }
     for p in mut people {
         if p.gone { admit_clear(mut p) }
@@ -704,7 +706,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
             people[i].leaving || people[i].break_slot != NO_BREAK {
             continue
         }
-        if before_resting[i] { continue }
+        if before_resting.contains(people[i].thread) { continue }
         let slot = first_free(keep_slots)
         if slot < BREAK_PLACES {
             people[i].break_slot = slot
@@ -717,7 +719,8 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
     let building_changed = after != before
     let slot_changed = false
     for i in 0..people.len() {
-        if !people[i].gone && people[i].thread != NOBODY && before_slots[i] != people[i].break_slot {
+        if !people[i].gone && people[i].thread != NOBODY && !arrived.contains(i) &&
+            before_slots[i] != people[i].break_slot {
             slot_changed = true
         }
     }
@@ -876,6 +879,9 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
         } else if people[i].place.office || people[i].works {
             target_kind = GOAL_DESK
             target_spot = own_desk(after, people[i])
+        } else if people[i].break_slot == NO_BREAK {
+            target_kind = GOAL_DESK
+            target_spot = own_desk(after, people[i])
         } else if old_kind == GOAL_STROLL && break_same {
             target_kind = GOAL_STROLL
             target_spot = old_goal
@@ -902,13 +908,28 @@ priv fn at_spot(a: Spot, b: Spot) -> bool {
     std.f32.abs(a.x - b.x) < 0.0005 && std.f32.abs(a.z - b.z) < 0.0005
 }
 
-priv fn stroll_target(mut p: Person, b: Building) -> Spot {
-    let shift = 1 + (random(mut p) * (BREAK_PLACES - 1).to_f32()).to_u64()
-    let other = (p.break_slot.to_u64() + shift) % BREAK_PLACES.to_u64()
-    break_place(b, other.to_u32()).walkway_point
+priv fn stroll_point_free(point: Spot, p: Person, people: [Person]) -> bool {
+    for other in people {
+        if other.thread == NOBODY || other.gone || other.thread == p.thread { continue }
+        if std.f32.hypot(other.spot.x - point.x, other.spot.z - point.z) < BESIDE_MIN { return false }
+        if std.f32.hypot(other.goal.x - point.x, other.goal.z - point.z) < BESIDE_MIN { return false }
+    }
+    true
 }
 
-priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, visitor_heading: f32) {
+priv fn stroll_target(mut p: Person, b: Building, people: [Person]) -> Option<Spot> {
+    let resting = break_place(b, p.break_slot).spot
+    let shift = 1 + (random(mut p) * (BREAK_PLACES - 1).to_f32()).to_u64()
+    for step in 0..BREAK_PLACES - 1 {
+        let other = (p.break_slot.to_u64() + shift + step.to_u64()) % BREAK_PLACES.to_u64()
+        let to = break_place(b, other.to_u32()).walkway_point
+        if std.f32.abs(to.x - resting.x) <= 0.05 && std.f32.abs(to.z - resting.z) <= 0.05 { continue }
+        if stroll_point_free(to, p, people) { return .Some(to) }
+    }
+    .None
+}
+
+priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, visitor_heading: f32, people: [Person]) {
     if held && !p.leaving {
         if p.seated > 0.0 {
             if p.goal_kind == GOAL_STROLL { p.goal_kind = GOAL_BREAK }
@@ -962,14 +983,16 @@ priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, vi
         p.seconds_until_move -= dt
         if p.seconds_until_move <= 0.0 {
             if visited { return }
-            let to = stroll_target(mut p, b)
-            if std.f32.abs(to.x - resting.spot.x) > 0.05 || std.f32.abs(to.z - resting.spot.z) > 0.05 {
-                p.goal_kind = GOAL_STROLL
-                p.goal = to
-                p.has_corner = false
-                p.seconds_until_move = 0.7 + random(mut p) * 1.5
-            } else {
-                p.seconds_until_move = 0.5 + random(mut p) * 2.0
+            match stroll_target(mut p, b, people) {
+                .Some(to) => {
+                    p.goal_kind = GOAL_STROLL
+                    p.goal = to
+                    p.has_corner = false
+                    p.seconds_until_move = 0.7 + random(mut p) * 1.5
+                }
+                .None => {
+                    p.seconds_until_move = 0.5 + random(mut p) * 2.0
+                }
             }
         }
     }
@@ -1009,7 +1032,9 @@ pub fn step_network_with_errands(
                 .Some(v) => facing(people[i].spot, body_spot(people[v.to_u64()])),
                 .None => people[i].spot.heading,
             }
-            think(mut people[i], b, dt, targeted[i], held, visitor_heading)
+            let current = people[i]
+            think(mut current, b, dt, targeted[i], held, visitor_heading, people)
+            people[i] = current
         } else {
             let aim = errand_aim(people, b, errands, i, wish)
             people[i].errand = wish
@@ -1108,25 +1133,41 @@ pub fn drawn(p: Person) -> bool {
     p.thread != NOBODY && !p.gone && p.delay <= 0.0
 }
 
-priv fn break_seated(b: Building, p: Person) -> bool {
-    if p.break_slot == NO_BREAK || p.place.office || p.works || p.seated <= 0.0 { return false }
-    let place = break_place(b, p.break_slot)
-    place.seat && at_spot(p.spot, place.spot)
-}
-
-priv fn break_lift(b: Building, p: Person) -> f32 {
-    if !break_seated(b, p) { return 0.0 }
-    let place = break_place(b, p.break_slot)
-    (place.seat_height - BREAK_BASE_SEAT_HEIGHT) * UNIT * p.seated
+priv fn break_seat_place(b: Building, p: Person) -> Option<BreakPlace> {
+    if p.seated <= 0.0 { return .None }
+    if p.break_slot != NO_BREAK {
+        let place = break_place(b, p.break_slot)
+        if place.seat && at_spot(p.spot, place.spot) { return .Some(place) }
+        return .None
+    }
+    let in_break = match room_at(b, p.spot) {
+        .Some(number) => number == BREAK_ROOM_NUMBER,
+        .None => false,
+    }
+    if !in_break { return .None }
+    for slot in 0..BREAK_PLACES {
+        let place = break_place(b, slot)
+        if place.seat && at_spot(p.spot, place.spot) { return .Some(place) }
+    }
+    .None
 }
 
 pub fn draw(people: [Person], b: Building) -> Vec<Vertex> {
     let out: Vec<Vertex> = []
     for p in people {
         if !drawn(p) { continue }
-        let sloped = break_seated(b, p) && break_place(b, p.break_slot).seat_height <= BREAK_BASE_SEAT_HEIGHT + 0.001
-        let angle = if sloped { BREAK_SEAT_LEG_ANGLE } else { SEATED_LEG_ANGLE }
-        put_person(mut out, place_stance(b, p.spot, p.seated, p.sits_backwards), p, break_lift(b, p), angle)
+        let seat = break_seat_place(b, p)
+        let lift = match seat {
+            .Some(place) => (place.seat_height - BREAK_BASE_SEAT_HEIGHT) * UNIT * p.seated,
+            .None => 0.0,
+        }
+        let angle = match seat {
+            .Some(place) => {
+                if place.seat_height <= BREAK_BASE_SEAT_HEIGHT + 0.001 { BREAK_SEAT_LEG_ANGLE } else { SEATED_LEG_ANGLE }
+            }
+            .None => SEATED_LEG_ANGLE,
+        }
+        put_person(mut out, place_stance(b, p.spot, p.seated, p.sits_backwards), p, lift, angle)
     }
     out
 }

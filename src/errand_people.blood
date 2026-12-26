@@ -91,7 +91,7 @@ pub struct ErrandAim { pub kind: u32, pub goal: Spot, pub reset: bool, pub stop:
 
 pub struct BesideGoals { pub spots: [Spot; 256], pub put: [bool; 256] }
 
-priv const BESIDE_MIN: f32 = 0.45
+pub const BESIDE_MIN: f32 = 0.45
 pub const BESIDE_REACH: f32 = 0.9
 
 priv fn spot_same(a: Spot, b: Spot) -> bool {
@@ -207,7 +207,8 @@ priv fn same_room(target_room: Option<u32>, b: Building, point: Spot) -> bool {
 priv fn on_break_place(b: Building, point: Spot) -> bool {
     let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
     for slot in 0..r.break_places.to_u32() {
-        if spot_same(point, break_place(b, slot).spot) { return true }
+        let place = break_place(b, slot).spot
+        if std.f32.hypot(point.x - place.x, point.z - place.z) < BESIDE_MIN { return true }
     }
     false
 }
