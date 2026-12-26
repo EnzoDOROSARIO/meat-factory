@@ -16,7 +16,9 @@ pub fn decode_board_visits(reply: [u8]) -> Vec<BoardVisit> fails { std.json.Bad 
     while root.next_field()? is .Some(field) {
         if !std.slice.eq(field.key_raw, b"visits") { continue }
         let list = field.value
-        if list.kind()? != .Array { continue }
+        if list.kind()? != .Array {
+            fail std.json.Bad { at: 0, expected: "array", found: .Open }
+        }
         while list.next_elem()? is .Some(entry) {
             let thread: Option<str> = .None
             let change: Option<u64> = .None

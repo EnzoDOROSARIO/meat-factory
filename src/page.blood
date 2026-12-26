@@ -594,7 +594,7 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
     upload(quad, STATIC_DRAW)
     let b = building_of(office.people)
     move_to(mut office, b, [])
-    build_network(mut office.network, b, false)
+    build_network(mut office.network, b, has_columns(office.board))
     send(first_question())
 }
 
@@ -714,10 +714,13 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32, se
                 let board_came_or_went = if a.board is .Some(board) { show_board(mut office, board) } else { BoardCameOrWent(false) }
                 if after != before || board_came_or_went {
                     move_to(mut office, after, signs)
-                    build_network(mut office.network, after, false)
+                    build_network(mut office.network, after, has_columns(office.board))
                 } else if signs_key(signs) != office.signs {
                     move_to(mut office, after, signs)
                 }
+                round_whiteboard_visits(
+                    animated, has_columns(office.board), a.board_threads, office.people, mut office.errands,
+                )
                 send(next_round(next, animated))
             } else {
                 office.missed_seconds = missed

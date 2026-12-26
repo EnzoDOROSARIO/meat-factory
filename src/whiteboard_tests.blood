@@ -299,3 +299,46 @@ priv fn count_hue(vertices: Vec<Vertex>, channel: u32) -> u64 {
     }
     count
 }
+
+test "the whiteboard place is free for every covered building size" {
+    let pinned_counts: [u64; 5] = [0, 1, 2, 5, 12]
+    let island_counts: [u64; 4] = [1, 2, 6, 20]
+    for pinned in pinned_counts {
+        for islands in island_counts {
+            let places: Vec<Place> = []
+            for n in 0..pinned { places.push(wb_place(2 + n.to_u32(), 0, 0, true)) }
+            for island in 0..islands {
+                places.push(wb_place(OPEN_SPACE_ROOM_NUMBER, island.to_u32(), 0, false))
+            }
+            let b = building_for(places)
+            let w = ways_with_whiteboard(b)
+            let porch = porch_spot(b)
+            let start = w.ids.lookup(key_of(porch.x, porch.z)) ?? { assert false; 0 }
+            let seen = reached_from(w, start)
+            let open = b.rooms[0]
+            for n in 0..WHITEBOARD_PLACES {
+                let at = whiteboard_place(n)
+                assert at.x > WHITEBOARD_DEPTH && at.x < LEFT_MARGIN
+                assert at.z >= WHITEBOARD_Z_START && at.z <= WHITEBOARD_Z_END
+                assert at.heading == WHITEBOARD_HEADING
+                assert room_at(b, at) is .Some(OPEN_SPACE_ROOM_NUMBER)
+                for r in b.rooms {
+                    if r.number == OPEN_SPACE_ROOM_NUMBER { continue }
+                    let inside_x = at.x >= r.left.to_f32() - 0.001 &&
+                        at.x <= (r.left + r.width).to_f32() + 0.001
+                    let inside_z = at.z >= r.far.to_f32() - 0.001 &&
+                        at.z <= (r.far + r.depth).to_f32() + 0.001
+                    assert !(inside_x && inside_z)
+                }
+                assert !on_door(b, at) && !on_chair(b, at)
+                for island in 0..open.islands.len() {
+                    let corner = island_corner(open, island)
+                    assert at.x < corner.x
+                }
+                assert spot_on_ways(w, at)
+                let id = w.ids.lookup(key_of(at.x, at.z)) ?? { assert false; 0 }
+                assert seen[id] == 1
+            }
+        }
+    }
+}

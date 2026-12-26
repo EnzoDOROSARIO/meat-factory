@@ -176,7 +176,6 @@ pub const WHITEBOARD_HEADING: f32 = -std.f32.HALF_PI
 
 pub const WHITEBOARD_PLACES: u32 = 5
 
-/// Place `place` before the whiteboard: the middle first, then outward on each side.
 pub fn whiteboard_place(place: u32) -> Spot {
     let middle = (WHITEBOARD_Z_START + WHITEBOARD_Z_END) * 0.5
     let offset: f32 = match place {
@@ -190,7 +189,6 @@ pub fn whiteboard_place(place: u32) -> Spot {
     Spot { x: WHITEBOARD_STAND_X, z: middle + offset, heading: WHITEBOARD_HEADING }
 }
 
-/// Whether `spot` lies on one of the whiteboard's standing places.
 pub fn on_whiteboard_place(spot: Spot) -> bool {
     for place in 0..WHITEBOARD_PLACES {
         let at = whiteboard_place(place)
@@ -199,7 +197,6 @@ pub fn on_whiteboard_place(spot: Spot) -> bool {
     false
 }
 
-/// Whether `spot` lies on one of the whiteboard's short ways to the first aisle.
 pub fn on_whiteboard_way(spot: Spot) -> bool {
     let eps: f32 = 0.001
     for place in 0..WHITEBOARD_PLACES {

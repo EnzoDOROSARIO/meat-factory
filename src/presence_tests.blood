@@ -197,7 +197,7 @@ priv fn notes_through_json(notes: Notes) -> Notes fails { std.json.Bad } {
     std.json.decode<Notes>(std.json.encode(notes))?
 }
 
-priv fn whole_round(mut s: FakeServer, mut next: Question) -> (Vec<Member>, Option<Board>) fails { std.json.Bad, std.Malformed, std.Overflow } {
+priv fn whole_round(mut s: FakeServer, mut next: Question) -> (Vec<Member>, Option<Board>, Vec<str>) fails { std.json.Bad, std.Malformed, std.Overflow } {
     s.asked = 0
     s.operations = []
     loop {
@@ -205,15 +205,16 @@ priv fn whole_round(mut s: FakeServer, mut next: Question) -> (Vec<Member>, Opti
         s.operations.push(next.operation.clone())
         let notes = notes_through_json(next.notes)?
         let answered = answer(move notes, reply(s, next.operation, next.input)?, s.now)?
+        let threads = answered.board_threads.clone()
         next = answered.next
-        if answered.present is .Some(present) { return (present.clone(), answered.board) }
+        if answered.present is .Some(present) { return (present.clone(), answered.board, threads) }
         assert next.wait == 0
     }
 }
 
 /// Runs a round from the question in `next`, leaves the next round's there, and gives who is there.
 priv fn members(mut s: FakeServer, mut next: Question) -> Vec<Member> fails { std.json.Bad, std.Malformed, std.Overflow } {
-    let (present, _) = whole_round(mut s, mut next)?
+    let (present, _, _) = whole_round(mut s, mut next)?
     present
 }
 
@@ -1324,7 +1325,7 @@ test "a pinned lead waiting on a timer and its parent stay working" {
 test "the Board stage asks between Projects and Mail and reads its answer in state order" {
     let (s, next) = resting_executor()?
     s.board_reply = "{\"columns\":[{\"category\":\"todo\",\"cards\":3},{\"category\":\"doing\",\"cards\":2},{\"category\":\"backlog\",\"cards\":1},{\"category\":\"someday\",\"cards\":9},{\"category\":\"done\",\"cards\":50}],\"visits\":[{\"thread\":\"x\",\"change\":7,\"at\":1798300000000}]}"
-    let (present, board) = whole_round(mut s, mut next)?
+    let (present, board, _) = whole_round(mut s, mut next)?
     assert present.len() == 2
     assert operation_count(s.operations, "meat-factory.board") == 1
     assert std.text.join(s.operations, ",") == "runs.list,threads.counts,threads.facts,threads.many,meat-factory.board,agents.read"
@@ -1343,7 +1344,7 @@ test "a failed or unreadable Board answer goes on to Mail and keeps the people" 
         s.runs = ["t0"]
         s.board_reply = bad.clone()
         let next = first_question()
-        let (present, board) = whole_round(mut s, mut next)?
+        let (present, board, _) = whole_round(mut s, mut next)?
         assert present.len() == 1 && present[0].thread == "t0"
         assert board.is_none()
         assert operation_count(s.operations, "meat-factory.board") == 1
@@ -1355,11 +1356,75 @@ test "a failed or unreadable Board answer goes on to Mail and keeps the people" 
 test "a Board answer with no columns is known and empty, not unknown" {
     let s = server()
     let next = first_question()
-    let (present, board) = whole_round(mut s, mut next)?
+    let (present, board, _) = whole_round(mut s, mut next)?
     assert present.len() == 1
     assert board.is_some()
     let b = board ?? no_board()
     assert b.shown == 0
+}
+
+test "the first Board answer only marks its visits, and new changes come oldest first once each" {
+    let s = server()
+    let next = first_question()
+    s.board_reply = "{\"columns\":[],\"visits\":[{\"thread\":\"t1\",\"change\":7,\"at\":1},{\"thread\":\"t0\",\"change\":5,\"at\":1}]}"
+    let (_, _, first) = whole_round(mut s, mut next)?
+    assert first.is_empty() && next.notes.board_highest == .Some(7)
+    s.board_reply = "{\"columns\":[],\"visits\":[{\"thread\":\"t1\",\"change\":7,\"at\":1},{\"thread\":\"t0\",\"change\":5,\"at\":1}]}"
+    let (_, _, same) = whole_round(mut s, mut next)?
+    assert same.is_empty() && next.notes.board_highest == .Some(7)
+    s.board_reply = "{\"columns\":[],\"visits\":[{\"thread\":\"t2\",\"change\":9,\"at\":2},{\"thread\":\"t1\",\"change\":8,\"at\":2},{\"thread\":\"t0\",\"change\":7,\"at\":1}]}"
+    let (_, _, fresh) = whole_round(mut s, mut next)?
+    assert fresh.len() == 2 && fresh[0] == "t1" && fresh[1] == "t2"
+    assert next.notes.board_highest == .Some(9)
+    let (_, _, again) = whole_round(mut s, mut next)?
+    assert again.is_empty() && next.notes.board_highest == .Some(9)
+
+    let empty = server()
+    let next_empty = first_question()
+    let (_, _, none) = whole_round(mut empty, mut next_empty)?
+    assert none.is_empty() && next_empty.notes.board_highest == .Some(0)
+    empty.board_reply = "{\"columns\":[],\"visits\":[{\"thread\":\"t0\",\"change\":1,\"at\":1}]}"
+    let (_, _, one) = whole_round(mut empty, mut next_empty)?
+    assert one.len() == 1 && one[0] == "t0"
+}
+
+test "Board visits keep columns and highest when either half is unreadable, and highest travels" {
+    let s = server()
+    let next = first_question()
+    s.board_reply = "{\"columns\":[{\"category\":\"todo\",\"cards\":3}],\"visits\":[{\"thread\":\"t0\",\"change\":9,\"at\":1}]}"
+    let (_, board, first) = whole_round(mut s, mut next)?
+    assert first.is_empty() && board.is_some() && next.notes.board_highest == .Some(9)
+
+    s.board_reply = "{\"columns\":[{\"category\":\"doing\",\"cards\":4}],\"visits\":\"broken\"}"
+    let (_, board, none) = whole_round(mut s, mut next)?
+    assert none.is_empty() && next.notes.board_highest == .Some(9)
+    let shown = board ?? no_board()
+    assert shown.shown == 1 && shown.columns[0].state == .Doing && shown.columns[0].cards == 4
+
+    s.board_reply = "{\"columns\":\"broken\",\"visits\":[{\"thread\":\"t1\",\"change\":10,\"at\":2}]}"
+    let (_, board, visits) = whole_round(mut s, mut next)?
+    assert board.is_none() && visits.len() == 1 && visits[0] == "t1"
+    assert next.notes.board_highest == .Some(10)
+
+    s.board_reply = "{\"columns\":[],\"visits\":[]}"
+    let (_, board, none) = whole_round(mut s, mut next)?
+    assert board.is_some() && none.is_empty() && next.notes.board_highest == .Some(10)
+    let retry = unanswered(next.notes.clone())
+    assert retry.notes.board_highest == .Some(10)
+    assert retry.notes.board_threads.is_empty()
+}
+
+test "Board reply with no visits field is no visit and a bad entry is skipped" {
+    let s = server()
+    let next = first_question()
+    s.board_reply = "{\"columns\":[{\"category\":\"done\",\"cards\":2}]}"
+    let (_, board, threads) = whole_round(mut s, mut next)?
+    let shown = board ?? no_board()
+    assert shown.shown == 1 && shown.columns[0].state == .Done && threads.is_empty()
+    assert next.notes.board_highest == .Some(0)
+    s.board_reply = "{\"columns\":[],\"visits\":[{\"thread\":\"t0\",\"change\":1,\"at\":1},{\"change\":2,\"at\":1},{\"thread\":\"t1\",\"at\":1}]}"
+    let (_, _, fresh) = whole_round(mut s, mut next)?
+    assert fresh.len() == 1 && fresh[0] == "t0"
 }
 
 test "a Board reply cuts cards at COLUMN_ROOM + 1 and keeps 12 whole" {

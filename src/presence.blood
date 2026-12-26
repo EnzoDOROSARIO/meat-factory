@@ -69,6 +69,8 @@ pub struct Notes {
     active_subagents: Vec<Subagent>
     projects: Vec<Thread>
     board: Option<BoardNote>
+    board_highest: Option<u64> = .None
+    board_threads: Vec<str> = []
     /// Threads that are still to be asked about.
     unasked: Vec<str>
     asked: Vec<str>
@@ -91,6 +93,7 @@ pub struct Answer {
     present: Option<Vec<Member>>
     errands: Vec<Errand>
     board: Option<Board>
+    board_threads: Vec<str>
 }
 
 pub fn next_round(move next: Question, framed_since_round: bool) -> Question {
@@ -160,6 +163,7 @@ priv struct PageInput { limit: u64, @std.Json(omit_empty) cursor: Option<str> }
 priv fn round(
     move resting: Vec<str>, resting_count: u64, move executors: Vec<str>, move held: Vec<Hold>,
     move had_subagents: Vec<str>, scan_pending: bool, wait: u32, move mail: MailState,
+    board_highest: Option<u64>,
 ) -> Question {
     Question {
         operation: "runs.list",
@@ -183,6 +187,8 @@ priv fn round(
             active_subagents: [],
             projects: [],
             board: .None,
+            board_highest: board_highest,
+            board_threads: [],
             unasked: [],
             asked: [],
             cursor: .None,
@@ -192,14 +198,14 @@ priv fn round(
 }
 
 pub fn first_question() -> Question {
-    round([], 0, [], [], [], true, 0, MailState { seen: .None, open: [] })
+    round([], 0, [], [], [], true, 0, MailState { seen: .None, open: [] }, .None)
 }
 
 /// Starts over after a question the server did not answer (it restarts): until a round completes, everyone stays.
 pub fn unanswered(move notes: Notes) -> Question {
     round(
         notes.resting, notes.resting_count, notes.known_subagents, notes.held, notes.had_subagents, notes.scan_pending,
-        ROUND_WAIT, notes.mail,
+        ROUND_WAIT, notes.mail, notes.board_highest,
     )
 }
 
@@ -228,6 +234,7 @@ priv fn ask(operation: str, move input: str, move notes: Notes) -> Answer {
         present: .None,
         errands: [],
         board: .None,
+        board_threads: [],
     }
 }
 
@@ -460,13 +467,16 @@ priv fn complete(move notes: Notes, move errands: Vec<Errand>, now: u64) -> Answ
     }
     let held = next_holds(notes)
     let board: Option<Board> = if notes.board is .Some(note) { .Some(board_of(note)) } else { .None }
+    let board_threads = notes.board_threads.clone()
     Answer {
         next: round(
             notes.resting, notes.resting_count, executors, held, had_subagents, false, ROUND_WAIT, notes.mail,
+            notes.board_highest,
         ),
         present: .Some(members),
         errands: errands,
         board: board,
+        board_threads: board_threads,
     }
 }
 
@@ -642,6 +652,15 @@ pub fn answer(move notes: Notes, reply: [u8], now: u64) -> Answer fails { std.js
         }
         .Board => {
             notes.board = read_board_reply(reply).map { move board => note_of(board) }
+            let decoded = try decode_board_visits(reply)
+            match decoded {
+                .Ok(visits) => {
+                    let changes = take_board_visits(notes.board_highest, visits)
+                    notes.board_highest = changes.highest
+                    notes.board_threads = changes.threads
+                }
+                .Err(_) => notes.board_threads = [],
+            }
             ask_mail(move notes)
         }
         .Mail => {
