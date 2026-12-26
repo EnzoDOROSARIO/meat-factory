@@ -20,7 +20,7 @@ priv fn errand_recipients(people: [Person], sender: u32, threads: [str]) -> Vec<
 
 pub fn begin_round_errands(round: [Errand], people: [Person], mut errands: Errands) {
     let desks = desk_islands(people, building_of(people))
-    set_desks(mut errands, desks)
+    set_desks(mut errands, desks, home_islands(people))
     let postponed: Vec<(u32, u32)> = []
     for errand in round {
         let .Some(sender) = errand_slot(people, errand.sender) else { continue }
@@ -420,7 +420,7 @@ pub fn step_network_people_and_errands(
     }
     step_network_with_errands(mut people, b, mut net, seconds, errands)
     let desks = desk_islands(people, b)
-    set_desks(mut errands, desks)
+    set_desks(mut errands, desks, home_islands(people))
     let arrived = errand_arrivals(people, b, errands)
     let longest_walk = (b.width + b.depth).to_f32() / SPEED
     step_errands_waiting(mut errands, seconds, arrived, waiting, longest_walk)

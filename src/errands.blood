@@ -97,6 +97,7 @@ pub struct Errands {
     waiting: [Waiting; 16] = [Waiting {}; 16]
     waiting_count: u8 = 0
     desks: [u32; 256] = [NO_DESK; 256]
+    homes: [u32; 256] = [NO_DESK; 256]
     desk_talks: [DeskTalk; 2048] = [DeskTalk {}; 2048]
     desk_talk_count: u16 = 0
 }
@@ -105,8 +106,9 @@ priv fn clear_visit(mut errands: Errands, person: u64) {
     errands.visits[person] = Visit {}
 }
 
-pub fn set_desks(mut errands: Errands, desks: [u32; 256]) {
+pub fn set_desks(mut errands: Errands, desks: [u32; 256], homes: [u32; 256]) {
     errands.desks = desks
+    errands.homes = homes
     for i in 0..256 {
         if !free_at_desk(errands, i.to_u8()) { errands.desks[i] = NO_DESK }
     }
@@ -116,6 +118,11 @@ pub fn set_desks(mut errands: Errands, desks: [u32; 256]) {
 priv fn same_desk(desks: [u32; 256], a: u8, b: u8) -> bool {
     let island = desks[a.to_u64()]
     island != NO_DESK && island == desks[b.to_u64()]
+}
+
+priv fn same_home_island(errands: Errands, a: u8, b: u8) -> bool {
+    let island = errands.homes[a.to_u64()]
+    island != NO_DESK && island == errands.homes[b.to_u64()]
 }
 
 priv fn free_at_desk(errands: Errands, person: u8) -> bool {
@@ -387,6 +394,8 @@ priv fn start_one(mut errands: Errands) -> bool {
             let sender = waiting.people[0]
             let target = waiting.people[1]
             if !can_start_visit(errands, sender, target) { continue }
+            let home_mates = same_home_island(errands, sender, target)
+            if home_mates && !can_desk_talk(errands, sender.to_u32(), target.to_u32()) { continue }
             remove_waiting(mut errands, i)
             if can_desk_talk(errands, sender.to_u32(), target.to_u32()) {
                 start_desk_talk(mut errands, sender, target)
@@ -419,6 +428,10 @@ priv fn begin_visit(mut errands: Errands, sender: u8, target: u8) {
     if has_visit(errands, sender, target) { return }
     if can_desk_talk(errands, sender.to_u32(), target.to_u32()) {
         start_desk_talk(mut errands, sender, target)
+        return
+    }
+    if same_home_island(errands, sender, target) {
+        enqueue_visit(mut errands, sender, target)
         return
     }
     let reverse = errands.visits[target.to_u64()]

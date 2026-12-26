@@ -67,11 +67,23 @@ pub fn desk_islands(people: [Person], b: Building) -> [u32; 256] {
         let p = people[i]
         if p.thread == NOBODY || !p.entered || p.leaving || p.gone || p.delay > 0.0 || !p.works ||
             p.place.office || p.place.room != OPEN_SPACE_ROOM_NUMBER { continue }
-        if p.goal_kind != GOAL_DESK || p.gait > 0.0 { continue }
+        if p.goal_kind != GOAL_DESK || p.gait > 0.0 || p.seated < 0.999 { continue }
         if !at_spot(p.spot, own_desk(b, p)) || !at_spot(p.spot, p.goal) { continue }
         desks[i] = p.place.island
     }
     desks
+}
+
+pub fn home_islands(people: [Person]) -> [u32; 256] {
+    let homes: [u32; 256] = [NO_DESK; 256]
+    let count = std.num.min(people.len(), 256)
+    for i in 0..count {
+        let p = people[i]
+        if p.thread == NOBODY || p.gone || p.leaving || !p.works || p.place.office ||
+            p.place.room != OPEN_SPACE_ROOM_NUMBER { continue }
+        homes[i] = p.place.island
+    }
+    homes
 }
 
 priv fn can_talk(p: Person) -> bool {

@@ -265,7 +265,7 @@ test "one who left a cleared or reused slot starts with no talk time" {
 test "the 2049th desk talk replaces the shortest-lived one at the limit" {
     let errands = Errands {}
     let desks: [u32; 256] = [0; 256]
-    set_desks(mut errands, desks)
+    set_desks(mut errands, desks, desks)
     for k in 0..2048u64 {
         let lo = (k % 128).to_u8()
         let hi = (128 + k / 128).to_u8()
@@ -680,7 +680,7 @@ test "several desk talks share one bubble and leaving ends only those that invol
 test "a queued visit that starts with both at desks on one island becomes a desk talk" {
     let all_none: [u32; 256] = [NO_DESK; 256]
     let errands = Errands {}
-    set_desks(mut errands, all_none)
+    set_desks(mut errands, all_none, all_none)
     begin(mut errands, 1, [2, 3])
     begin(mut errands, 0, [1])
     assert errands.waiting_count == 1 && errands.waiting[0].kind == WAITING_VISIT
@@ -857,4 +857,117 @@ test "an earlier same-round message is not lost when a later one sends one side 
     assert goal_of(errands, sb.to_u32()) == Goal.Meeting { room: 0, place: 0 }
     assert errands.waiting_count == 1 && errands.waiting[0].kind == WAITING_VISIT
     assert errands.waiting[0].people[0] == sa.to_u8() && errands.waiting[0].people[1] == sb.to_u8()
+}
+
+priv fn talk_not_walking_between(errands: Errands, a: u64, c: u64) -> bool {
+    let va = errands.visits[a]
+    let vc = errands.visits[c]
+    let one = va.state == VISIT_WALKING && va.target.to_u64() == c
+    let other = vc.state == VISIT_WALKING && vc.target.to_u64() == a
+    !one && !other
+}
+
+test "a queued message between desk mates waits and becomes a desk talk after a visit" {
+    let runner = test_step()
+    let people = talk_people(16)
+    admit(mut people, [
+        member("a", "p", "lead", true), member("b", "p", "lead", true), member("c", "p", "c", true),
+    ], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    let sc = slot_of(people, "c")
+    let errands = Errands {}
+    begin_round_errands([errand_of("c", ["a"])], people, mut errands)
+    let arrived = false
+    for _ in 0..4000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[sc].state == VISIT_STAYING {
+            arrived = true
+            break
+        }
+    }
+    assert arrived && errands.visits[sc].target == sa.to_u8()
+    begin_round_errands([errand_of("a", ["b"]), errand_of("a", ["c"])], people, mut errands)
+    assert desk_talk_count(errands) == 0 && errands.waiting_count == 1
+    assert errands.waiting[0].kind == WAITING_VISIT
+    assert errands.waiting[0].people[0] == sa.to_u8() && errands.waiting[0].people[1] == sb.to_u8()
+    let started = false
+    let ended = false
+    for _ in 0..6000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        assert talk_not_walking_between(errands, sa, sb)
+        if !started && desk_talking_to(errands, sa, sb) {
+            started = true
+            let at_desks = desk_islands(people, b)
+            assert at_desks[sa] != NO_DESK && at_desks[sa] == at_desks[sb]
+            assert people[sa].seated >= 0.999 && people[sb].seated >= 0.999
+        }
+        if started && !desk_talking_to(errands, sa, sb) {
+            ended = true
+            assert people[sa].talk == 0.0 && people[sb].talk == 0.0
+            break
+        }
+    }
+    assert started && ended
+}
+
+test "a queued message between desk mates waits and becomes a desk talk after a meeting" {
+    let runner = test_step()
+    let people = talk_people(16)
+    admit(mut people, [
+        member("a", "p", "lead", true), member("b", "p", "lead", true),
+        member("d", "p", "d", true), member("e", "p", "e", true),
+    ], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a")
+    let sb = slot_of(people, "b")
+    let errands = Errands {}
+    begin_round_errands([errand_of("a", ["d", "e"])], people, mut errands)
+    assert errands.rooms[0].phase != ROOM_FREE
+    begin_round_errands([errand_of("a", ["b"])], people, mut errands)
+    assert desk_talk_count(errands) == 0 && errands.waiting_count == 1
+    assert errands.waiting[0].kind == WAITING_VISIT
+    assert errands.waiting[0].people[0] == sa.to_u8() && errands.waiting[0].people[1] == sb.to_u8()
+    let started = false
+    let ended = false
+    for _ in 0..6000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        assert talk_not_walking_between(errands, sa, sb)
+        if !started && desk_talking_to(errands, sa, sb) {
+            started = true
+            let at_desks = desk_islands(people, b)
+            assert at_desks[sa] != NO_DESK && at_desks[sa] == at_desks[sb]
+            assert people[sa].seated >= 0.999 && people[sb].seated >= 0.999
+        }
+        if started && !desk_talking_to(errands, sa, sb) {
+            ended = true
+            assert people[sa].talk == 0.0 && people[sb].talk == 0.0
+            break
+        }
+    }
+    assert started && ended
+}
+
+test "a queued visit across different islands still walks as before" {
+    let errands = Errands {}
+    let desks: [u32; 256] = [NO_DESK; 256]
+    desks[0] = 0
+    desks[1] = 1
+    let homes: [u32; 256] = [NO_DESK; 256]
+    homes[0] = 0
+    homes[1] = 1
+    set_desks(mut errands, desks, homes)
+    begin(mut errands, 1, [2, 3])
+    begin(mut errands, 0, [1])
+    assert errands.waiting_count == 1 && errands.waiting[0].kind == WAITING_VISIT
+    let arrived: [bool; 256] = [false; 256]
+    arrived[1] = true
+    arrived[2] = true
+    arrived[3] = true
+    step_errands_test(mut errands, 1.0, arrived)
+    let none: [bool; 256] = [false; 256]
+    for _ in 0..6 { step_errands_test(mut errands, 1.0, none) }
+    assert errands.waiting_count == 0 && errands.visits[0].state == VISIT_WALKING
+    assert errands.visits[0].target == 1
 }
