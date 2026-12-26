@@ -228,13 +228,14 @@ test "the cast shadow matrix keeps the floor and moves height along the light" {
 test "the whole floor and porch of small, wide and deep buildings are inside the shadow maps" {
     for places in [test_places(1, 0), test_places(12, 4), test_places(48, 0)] {
         let b = building_with_all_idle(places)
-        let all = size(b)
+        let from = corner_stance(b, 0, 0)
+        let to = corner_stance(b, b.width, b.depth)
+        let left = from.x - PORCH_DEPTH * UNIT
+        let right = to.x
         for cast in [false, true] {
             let m = shadow_matrix(b, cast)
-            for x in [-0.5f32, 0.5] {
-                for z in [-0.5f32, 0.5] {
-                    let px = all.x * x
-                    let pz = all.z * z
+            for px in [left, right] {
+                for pz in [from.z, to.z] {
                     let clip: Vec<f32> = []
                     for i in 0..4 { clip.push(m[i] * px + m[i + 8] * pz + m[i + 12]) }
                     assert clip[3] > 0.0

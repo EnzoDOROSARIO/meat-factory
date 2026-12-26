@@ -54,9 +54,7 @@ extern service WebGl {
     fn color_mask(r: u32, g: u32, b: u32, a: u32) = "gl_color_mask";
     fn depth_mask(flag: u32) = "gl_depth_mask";
     fn clear_color(r: f32, g: f32, b: f32, a: f32) = "gl_clear_color";
-    fn clear_color_part(part: u32) -> f32 = "gl_get_clear_color_part";
     fn viewport(x: u32, y: u32, width: u32, height: u32) = "gl_viewport";
-    fn viewport_part(part: u32) -> u32 = "gl_get_viewport_part";
     fn clear(buffers: u32) = "gl_clear";
     fn draw_arrays(mode: u32, first: u32, count: u32) = "gl_draw_arrays";
 }
@@ -334,14 +332,6 @@ priv fn quad_vertices() -> Vec<Vertex> {
 }
 
 priv fn bake_shadows(office: Office, b: Building, cast: u32) -> bool needs { WebGl } {
-    let vx = WebGl.viewport_part(0)
-    let vy = WebGl.viewport_part(1)
-    let vw = WebGl.viewport_part(2)
-    let vh = WebGl.viewport_part(3)
-    let cr = WebGl.clear_color_part(0)
-    let cg = WebGl.clear_color_part(1)
-    let cb = WebGl.clear_color_part(2)
-    let ca = WebGl.clear_color_part(3)
     let temp = WebGl.create_texture()
     let framebuffer = WebGl.create_framebuffer()
     let all = size(b)
@@ -423,19 +413,14 @@ priv fn bake_shadows(office: Office, b: Building, cast: u32) -> bool needs { Web
     WebGl.delete_texture(temp)
     WebGl.delete_framebuffer(framebuffer)
     WebGl.use_program(office.program)
-    WebGl.viewport(vx, vy, vw, vh)
-    WebGl.clear_color(cr, cg, cb, ca)
+    WebGl.clear_color(0.0, 0.0, 0.0, 0.0)
     WebGl.color_mask(1, 1, 1, 1)
     WebGl.depth_mask(1)
     WebGl.enable(DEPTH_TEST)
     WebGl.disable(BLEND)
     WebGl.blend_function(CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA)
     WebGl.active_texture(1)
-    if ok {
-        WebGl.bind_texture(TEXTURE_2D, office.shadow_map)
-    } else {
-        WebGl.unbind_texture()
-    }
+    WebGl.bind_texture(TEXTURE_2D, office.shadow_map)
     WebGl.active_texture(0)
     WebGl.bind_texture(TEXTURE_2D, office.characters)
     bind_vertices(office.furniture)
@@ -478,7 +463,6 @@ pub struct Office {
     people: [Person; 256]
     /// The `signs_key` of the signs above its islands.
     signs: u64
-    /// WebGL's numbers for the camera and for the two buffers of vertices.
     camera: u32
     furniture: u32
     crowd: u32
