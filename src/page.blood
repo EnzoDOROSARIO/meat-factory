@@ -353,7 +353,7 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32) ne
                 let slots = threads_by_slot(office.people)
                 let animated = office.frame_number != office.answered_frame
                 office.answered_frame = office.frame_number
-                admit_round(mut office.people, members, seed, animated)
+                admit(mut office.people, members, seed)
                 end_errands_of_changed_slots(slots, office.people, mut office.errands)
                 round_errands(animated, a.errands, office.people, mut office.errands)
                 let after = building_of(office.people)

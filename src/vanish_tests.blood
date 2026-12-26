@@ -1,0 +1,381 @@
+namespace meat_factory
+
+priv const RANDOM_THREADS: u64 = 300
+
+@derive(Copy)
+priv struct Rng { state: u64 }
+
+@overflow(wrap)
+priv fn rng_next(mut rng: Rng) -> u64 {
+    rng.state = rng.state * 6364136223846793005 + 1442695040888963407
+    rng.state
+}
+
+priv fn rng_pick(mut rng: Rng, count: u64) -> u64 {
+    (rng_next(mut rng) >> 33) % count
+}
+
+@derive(Copy)
+priv struct Run {
+    seed: u64
+    tick: u64
+    framed: bool
+    first_answer: bool
+}
+
+priv fn random_thread_name(index: u64) -> str { "v$index" }
+
+priv fn random_member(index: u64, pinned: [bool], working: [bool]) -> Member {
+    let lead = if index % 3 == 0 { index } else { index - index % 3 }
+    Member {
+        thread: random_thread_name(index),
+        project: "p${index % 4}",
+        lead: random_thread_name(lead),
+        pinned: pinned[index],
+        working: working[index],
+    }
+}
+
+priv fn random_members(active: [bool], pinned: [bool], working: [bool]) -> Vec<Member> {
+    let members: Vec<Member> = []
+    for i in 0..active.len() {
+        if active[i] { members.push(random_member(i, pinned, working)) }
+    }
+    members
+}
+
+priv fn pick_active(active: [bool], mut rng: Rng) -> Option<u64> {
+    let count = 0u64
+    for on in active { if on { count += 1 } }
+    if count == 0 { return .None }
+    let wanted = rng_pick(mut rng, count)
+    let seen = 0u64
+    for i in 0..active.len() {
+        if active[i] {
+            if seen == wanted { return .Some(i) }
+            seen += 1
+        }
+    }
+    .None
+}
+
+priv fn pick_inactive(active: [bool], mut rng: Rng) -> Option<u64> {
+    let count = 0u64
+    for on in active { if !on { count += 1 } }
+    if count == 0 { return .None }
+    let wanted = rng_pick(mut rng, count)
+    let seen = 0u64
+    for i in 0..active.len() {
+        if !active[i] {
+            if seen == wanted { return .Some(i) }
+            seen += 1
+        }
+    }
+    .None
+}
+
+priv fn pick_active_with(active: [bool], pinned: [bool], want_pinned: bool, mut rng: Rng) -> Option<u64> {
+    let count = 0u64
+    for i in 0..active.len() {
+        if active[i] && pinned[i] == want_pinned { count += 1 }
+    }
+    if count == 0 { return .None }
+    let wanted = rng_pick(mut rng, count)
+    let seen = 0u64
+    for i in 0..active.len() {
+        if active[i] && pinned[i] == want_pinned {
+            if seen == wanted { return .Some(i) }
+            seen += 1
+        }
+    }
+    .None
+}
+
+priv fn pinned_count(active: [bool], pinned: [bool]) -> u64 {
+    let count = 0u64
+    for i in 0..active.len() { if active[i] && pinned[i] { count += 1 } }
+    count
+}
+
+priv fn rejoin_leaving(mut active: Vec<bool>, people: [Person], mut rng: Rng) -> bool {
+    let count = 0u64
+    for p in people {
+        if p.thread != NOBODY && p.leaving && !p.gone { count += 1 }
+    }
+    if count == 0 { return false }
+    let wanted = rng_pick(mut rng, count)
+    let seen = 0u64
+    for p in people {
+        if p.thread != NOBODY && p.leaving && !p.gone {
+            if seen == wanted {
+                for i in 0..active.len() {
+                    if thread_key(random_thread_name(i)) == p.thread {
+                        active[i] = true
+                        return true
+                    }
+                }
+                return false
+            }
+            seen += 1
+        }
+    }
+    false
+}
+
+priv fn on_porch(b: Building, spot: Spot) -> bool {
+    let door = building_door_start(b)
+    spot.x <= 0.0005 && spot.x >= -PORCH_DEPTH - 0.002 &&
+        spot.z >= door - 0.002 && spot.z <= door + 1.002
+}
+
+priv fn step_checked(
+    mut runner: TestStep, mut people: [Person], b: Building, mut errands: Errands, dt: f32, mut run: Run,
+) needs { std.test.Asserts } {
+    let before_threads: [u64; 256] = [0; 256]
+    let before_spots: [Spot; 256] = [Spot { x: 0.0, z: 0.0, heading: 0.0 }; 256]
+    let before_drawn: [bool; 256] = [false; 256]
+    for i in 0..256 {
+        before_threads[i] = people[i].thread
+        before_spots[i] = people[i].spot
+        before_drawn[i] = drawn(people[i])
+    }
+    step_errands_people_test(mut runner, mut people, b, mut errands, dt)
+    for i in 0..256 {
+        if before_threads[i] == NOBODY { continue }
+        let p = people[i]
+        std.test.assert_msg(
+            p.thread == before_threads[i],
+            "seed ${run.seed} step ${run.tick}: a frame changed who stands in a place",
+        )
+        let moved = std.f32.hypot(p.spot.x - before_spots[i].x, p.spot.z - before_spots[i].z)
+        std.test.assert_msg(
+            moved <= SPEED * dt + 0.003,
+            "seed ${run.seed} step ${run.tick}: a frame moved somebody farther than they can walk",
+        )
+        let now_drawn = drawn(p)
+        if before_drawn[i] && !now_drawn {
+            std.test.assert_msg(
+                p.leaving && at_spot(p.spot, porch_spot(b)),
+                "seed ${run.seed} step ${run.tick}: somebody stopped being drawn away from the porch",
+            )
+        }
+        if !before_drawn[i] && now_drawn {
+            std.test.assert_msg(
+                on_porch(b, p.spot),
+                "seed ${run.seed} step ${run.tick}: somebody started being drawn away from the porch",
+            )
+        }
+    }
+}
+
+priv fn answer_checked(
+    mut people: [Person], members: [Member], seed: u32, mut errands: Errands, mut run: Run,
+) -> Building needs { std.test.Asserts } {
+    run.tick += 1
+    let before_threads: [u64; 256] = [0; 256]
+    let before_spots: [Spot; 256] = [Spot { x: 0.0, z: 0.0, heading: 0.0 }; 256]
+    let before_drawn: [bool; 256] = [false; 256]
+    for i in 0..256 {
+        before_threads[i] = people[i].thread
+        before_spots[i] = people[i].spot
+        before_drawn[i] = drawn(people[i])
+    }
+    let before_building = building_of(people)
+    let opening = run.first_answer
+    let slots = threads_by_slot(people)
+    admit(mut people, members, seed)
+    end_errands_of_changed_slots(slots, people, mut errands)
+    let empty_round: Vec<Errand> = []
+    round_errands(run.framed, empty_round, people, mut errands)
+    let after_building = building_of(people)
+    for i in 0..256 {
+        if !before_drawn[i] { continue }
+        let still = false
+        for j in 0..256 {
+            if people[j].thread == before_threads[i] && drawn(people[j]) { still = true }
+        }
+        std.test.assert_msg(
+            still,
+            "seed ${run.seed} step ${run.tick}: an answer dropped somebody who was drawn",
+        )
+    }
+    for j in 0..256 {
+        if !drawn(people[j]) { continue }
+        let was = false
+        for i in 0..256 {
+            if before_threads[i] == people[j].thread && before_drawn[i] { was = true }
+        }
+        if !was && !opening {
+            std.test.assert_msg(
+                on_porch(after_building, people[j].spot),
+                "seed ${run.seed} step ${run.tick}: somebody started being drawn away from the porch on an answer",
+            )
+        }
+    }
+    if after_building == before_building {
+        for i in 0..256 {
+            if before_threads[i] == NOBODY { continue }
+            for j in 0..256 {
+                if people[j].thread == before_threads[i] {
+                    std.test.assert_msg(
+                        at_spot(before_spots[i], people[j].spot),
+                        "seed ${run.seed} step ${run.tick}: an answer that kept the building moved place $i",
+                    )
+                }
+            }
+        }
+    }
+    run.first_answer = false
+    run.framed = false
+    after_building
+}
+
+priv fn start_random_errand(people: [Person], mut errands: Errands, mut rng: Rng) {
+    let slots: Vec<u32> = []
+    for i in 0..std.num.min(people.len(), 256) {
+        if people[i].entered && drawn(people[i]) && !people[i].leaving { slots.push(i.to_u32()) }
+    }
+    if slots.len() < 2 { return }
+    let sender = slots[rng_pick(mut rng, slots.len())]
+    let most = std.num.min(3, slots.len() - 1)
+    let wanted = 1 + rng_pick(mut rng, most)
+    let recipients: Vec<u32> = []
+    let tries = 0u64
+    while recipients.len() < wanted && tries < 12 {
+        let other = slots[rng_pick(mut rng, slots.len())]
+        if other != sender && !recipients.contains(other) { recipients.push(other) }
+        tries += 1
+    }
+    if !recipients.is_empty() { begin(mut errands, sender, recipients) }
+}
+
+priv fn errands_under_way(errands: Errands) -> (bool, bool) {
+    let visit = false
+    let meeting = false
+    for i in 0..MAX_PEOPLE {
+        if errands.visits[i].state != 0 { visit = true }
+    }
+    for r in 0..MEETING_ROOMS {
+        if errands.rooms[r].phase != 0 { meeting = true }
+    }
+    (visit, meeting)
+}
+
+test "nobody appears or disappears away from the porch over random rounds and frames" {
+    let seeds: [(u64, u64, u64); 4] = [(11, 750, 24), (29, 750, 32), (47, 750, 16), (83, 500, 268)]
+    for (seed, rounds, start_count) in seeds {
+        let rng = Rng { state: seed * 7919 + 17 }
+        let active = Vec.filled<bool>(RANDOM_THREADS, false)
+        let pinned = Vec.filled<bool>(RANDOM_THREADS, false)
+        let working = Vec.filled<bool>(RANDOM_THREADS, false)
+        for i in 0..RANDOM_THREADS { working[i] = rng_pick(mut rng, 2) == 0 }
+        for i in 0..start_count { active[i] = true }
+        pinned[0] = true
+        let pin_limit = if start_count > 100 { 2 } else { 4 }
+        let pins = 1u64
+        for i in 1..start_count {
+            if pins < pin_limit && rng_pick(mut rng, 7) == 0 {
+                pinned[i] = true
+                pins += 1
+            }
+        }
+        let people = Vec.filled<Person>(256, enter(NOBODY, 0))
+        let runner = test_step()
+        let errands = Errands {}
+        let run = Run { seed: seed, tick: 0, framed: true, first_answer: true }
+        let saw_visit = false
+        let saw_meeting = false
+        let opening_members = random_members(active, pinned, working)
+        let b = answer_checked(mut people, opening_members, seed.to_u32(), mut errands, mut run)
+        for _ in 0..rounds {
+            let roll = rng_pick(mut rng, 100)
+            if roll < 52 {
+                run.tick += 1
+                let dt = if rng_pick(mut rng, 5) == 0 { 0.1 } else { 0.05 }
+                if rng_pick(mut rng, 4) == 0 { start_random_errand(people, mut errands, mut rng) }
+                step_checked(mut runner, mut people, b, mut errands, dt, mut run)
+                run.framed = true
+                let (visit, meeting) = errands_under_way(errands)
+                if visit { saw_visit = true }
+                if meeting { saw_meeting = true }
+                continue
+            }
+            if roll < 64 {
+                if pick_inactive(active, mut rng) is .Some(i) { active[i] = true }
+            } else if roll < 76 {
+                if pick_active(active, mut rng) is .Some(i) {
+                    active[i] = false
+                    pinned[i] = false
+                }
+            } else if roll < 83 {
+                let leaving_side = rng_pick(mut rng, 2) == 0
+                let count = 2 + rng_pick(mut rng, 4)
+                for _ in 0..count {
+                    if leaving_side {
+                        if pick_active(active, mut rng) is .Some(i) {
+                            active[i] = false
+                            pinned[i] = false
+                        }
+                    } else {
+                        if pick_inactive(active, mut rng) is .Some(i) { active[i] = true }
+                    }
+                }
+            } else if roll < 88 {
+                if !rejoin_leaving(mut active, people, mut rng) {
+                    if pick_inactive(active, mut rng) is .Some(i) { active[i] = true }
+                }
+            } else if roll < 92 {
+                if pick_active(active, mut rng) is .Some(i) { working[i] = !working[i] }
+            } else if roll < 96 {
+                let now_pinned = pinned_count(active, pinned)
+                if now_pinned >= 4 {
+                    if pick_active_with(active, pinned, true, mut rng) is .Some(i) { pinned[i] = false }
+                } else if now_pinned == 0 || rng_pick(mut rng, 2) == 0 {
+                    if pick_active_with(active, pinned, false, mut rng) is .Some(i) { pinned[i] = true }
+                } else {
+                    if pick_active_with(active, pinned, true, mut rng) is .Some(i) { pinned[i] = false }
+                }
+            } else if roll < 99 {
+                let team = rng_pick(mut rng, RANDOM_THREADS / 3)
+                let any = active[team * 3] || active[team * 3 + 1] || active[team * 3 + 2]
+                for k in 0..3 {
+                    let index = team * 3 + k
+                    active[index] = !any
+                    if any { pinned[index] = false }
+                }
+            } else {
+                let burst = 2 + rng_pick(mut rng, 3)
+                if rng_pick(mut rng, 2) == 0 { start_random_errand(people, mut errands, mut rng) }
+                for _ in 0..burst {
+                    let choice = rng_pick(mut rng, 4)
+                    if choice == 0 {
+                        if pick_active(active, mut rng) is .Some(i) {
+                            active[i] = false
+                            pinned[i] = false
+                        }
+                    } else if choice == 1 {
+                        if pick_inactive(active, mut rng) is .Some(i) { active[i] = true }
+                    } else if choice == 2 {
+                        if pick_active(active, mut rng) is .Some(i) { working[i] = !working[i] }
+                    } else {
+                        if pick_active(active, mut rng) is .Some(i) { pinned[i] = !pinned[i] }
+                    }
+                    let members = random_members(active, pinned, working)
+                    let after = answer_checked(mut people, members, (seed + run.tick + 1).to_u32(), mut errands, mut run)
+                    let (visit, meeting) = errands_under_way(errands)
+                    if visit { saw_visit = true }
+                    if meeting { saw_meeting = true }
+                    b = after
+                }
+                continue
+            }
+            if rng_pick(mut rng, 3) == 0 { start_random_errand(people, mut errands, mut rng) }
+            let members = random_members(active, pinned, working)
+            b = answer_checked(mut people, members, (seed + run.tick + 1).to_u32(), mut errands, mut run)
+            let (visit, meeting) = errands_under_way(errands)
+            if visit { saw_visit = true }
+            if meeting { saw_meeting = true }
+        }
+        assert saw_visit && saw_meeting
+    }
+}
