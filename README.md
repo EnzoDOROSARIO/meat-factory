@@ -2,11 +2,12 @@
 
 A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every working agent is a
 person walking around, each a random character. An agent that starts a turn walks in, and leaves when the turn ends.
+The agents of the threads you pinned are always there, also when idle.
 
 | Path | What it is |
 | --- | --- |
 | `src/office.blood` | The office, in [Blood](https://github.com/anomalyco/blood): where people walk and the triangles to draw |
-| `web/office.js` | The page's half: the WebGL canvas and the list of running agents (`runs.list`, every 2 seconds) |
+| `web/office.js` | The page's half: the WebGL canvas and the list of agents, read every 2 seconds: the running ones and those of pinned threads |
 | `assets/blocky-characters/` | The 18 characters' textures, from Kenney's [Blocky Characters](https://kenney.nl/assets/blocky-characters) (CC0) |
 | `plugin/` | The NOTREcode plugin; `plugin/ui/office.js` is built |
 | `scripts/build.ts` | Blood → WebAssembly, put with the textures and `web/office.js` in one file |

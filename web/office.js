@@ -1,4 +1,4 @@
-// The page's half of the office: a canvas, a clock and the list of working agents. `scripts/build.ts` puts this after
+// The page's half of the office: a canvas, a clock and the list of agents. `scripts/build.ts` puts this after
 // `officeWasm`, the compiled `src/office.blood`, and `characterTextures`, the PNGs in `assets/blocky-characters`, all in
 // base64.
 
@@ -65,9 +65,9 @@ const makeCrowd = () => {
   return {
     pointer: () => people,
     count: () => agents.length,
-    /** People who still work stay where they are, the others leave, and new ones come in. */
-    update: working => {
-      const wanted = new Set(working)
+    /** People still in `present` stay where they are, the others leave, and new ones come in. */
+    update: present => {
+      const wanted = new Set(present)
       for (let index = agents.length - 1; index >= 0; index--) {
         if (wanted.delete(agents[index])) continue
         const last = agents.length - 1
@@ -196,6 +196,44 @@ const workingAgents = runs => [
   ),
 ]
 
+/**
+ * Reads the threads the viewer pinned. No operation lists them, and asking every thread for its facts is too much for
+ * every refresh, so it does that only when the number of pins changes or a pinned thread no longer is.
+ */
+const makePinnedThreads = ({ Effect, invoke }) => {
+  let pinned = []
+  let count = 0
+
+  const pinnedAmong = threads =>
+    Effect.gen(function* () {
+      const found = []
+      for (let from = 0; from < threads.length; from += 100) {
+        const { facts } = yield* invoke('threads.facts', { threads: threads.slice(from, from + 100) })
+        found.push(...facts.filter(fact => fact.pinned).map(fact => fact.thread))
+      }
+      return found
+    })
+
+  const allThreads = Effect.gen(function* () {
+    const ids = []
+    let cursor = null
+    do {
+      const page = yield* invoke('threads.list', { limit: 200, ...(cursor === null ? {} : { cursor }) })
+      ids.push(...page.threads.map(thread => thread.id))
+      cursor = page.next
+    } while (cursor !== null)
+    return ids
+  })
+
+  return Effect.gen(function* () {
+    const counts = yield* invoke('threads.counts', {})
+    if (counts.pinned === count && (yield* pinnedAmong(pinned)).length === pinned.length) return pinned
+    pinned = counts.pinned === 0 ? [] : yield* pinnedAmong(yield* allThreads)
+    count = counts.pinned
+    return pinned
+  })
+}
+
 export default ({ Effect, Schema, invoke, html, ui }) => {
   const Message = ui.UiSchema.TaggedEnum({ WebGlMissing: {} })
 
@@ -208,10 +246,11 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
         opened => Effect.sync(() => opened.close()),
       )
       // A read that fails (the server restarts) keeps everyone walking until the next one answers.
-      const refresh = invoke('runs.list', { states: ['running'], limit: 1000 }).pipe(
-        Effect.map(runs => office.update(workingAgents(runs))),
-        Effect.ignore,
-      )
+      const pinnedThreads = makePinnedThreads({ Effect, invoke })
+      const refresh = Effect.gen(function* () {
+        const runs = yield* invoke('runs.list', { states: ['running'], limit: 1000 })
+        office.update([...workingAgents(runs), ...(yield* pinnedThreads)])
+      }).pipe(Effect.ignore)
       return yield* refresh.pipe(Effect.andThen(Effect.sleep(refreshEvery)), Effect.forever)
     }),
   )
@@ -229,7 +268,7 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
       webGl
         ? h.canvas
             .attr('role', 'img')
-            .attr('aria-label', 'An office where every working agent is a person walking around')
+            .attr('aria-label', 'An office where every working or pinned agent is a person walking around')
             .style({ display: 'block', width: '100%', height: '100%' })
             .onMount(Office({}))
         : h.p
