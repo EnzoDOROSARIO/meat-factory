@@ -1,4 +1,9 @@
-/// The floor plan: where the desks are, the offices, and where one can walk.
+/// The floor plan: where the desks are, the offices, the break room, the walls, and where one can walk.
+///
+/// Everyone works in one open space. The desks stand in islands: a thread and its subagents sit together, two by two,
+/// facing each other. Only a pinned thread has a room, an office of its own behind glass. The break room stands in the
+/// far row, in front of the offices, and a hall runs along the left wall to every corridor. One door in that wall opens
+/// onto a small porch outside.
 ///
 /// Lengths are in the units of Kenney's Furniture Kit, `UNIT` metres each: a piece of wall is 1 wide.
 namespace meat_factory
@@ -17,13 +22,38 @@ priv const FAR_ROW: f32 = 0.78
 priv const SEAT_DEPTH: f32 = 0.4
 /// The width and the depth of a pinned thread's office.
 pub const OFFICE_SIZE: u64 = 3
-/// Between two rows of offices.
+/// Between two rows of rooms.
 priv const CORRIDOR: u64 = 1
 /// The open space is at least this wide.
 priv const LEAST_WIDTH: u64 = 6
 priv const COLUMN_STEP: u64 = 3
-/// The `number` of the open space.
+/// The `number` of the open space and of the break room.
 pub const OPEN_SPACE: u32 = 0
+pub const BREAK_ROOM: u32 = 1
+/// The hall along the left wall, from the far wall to the near side.
+priv const HALL: u64 = 1
+/// Where the porch ends outside the left wall, and where people appear and vanish inside it.
+pub const PORCH_DEPTH: f32 = 1.1
+pub const PORCH_X: f32 = -0.8
+
+/// The break room's furniture modules: eight places each, in rows of whole modules.
+pub const BREAK_PER_GROUP: u64 = 8
+pub const BREAK_MODULE_WIDTH: f32 = 3.25
+pub const BREAK_MODULE_DEPTH: f32 = 3.0
+pub const BREAK_ROW_START: f32 = 0.35
+pub const BREAK_GRID_LEFT: f32 = 1.25
+pub const BREAK_SEAT_X: [f32; 6] = [0.30, 0.82, 1.36, 1.88, 2.405, 2.925]
+pub const BREAK_STAND_X: [f32; 2] = [0.28, 0.80]
+pub const BREAK_SEAT_Z: f32 = 0.69
+pub const BREAK_STAND_Z: f32 = 1.55
+pub const BREAK_WALK_Z: f32 = 1.05
+/// The break room's door in its near wall.
+pub const BREAK_DOOR_X: f32 = 0.75
+pub const BREAK_DOOR_HALF: f32 = 0.5
+/// An office's door in its near wall.
+const OFFICE_DOOR_HALF: f32 = 0.36
+/// How far the building's door is from the open space's far wall.
+const DOOR_OFFSET: f32 = 1.5
 
 /// Whose desk it is: seat `seat` of island `island` in room `room`. Someone keeps it as long as they are there.
 @repr(C) @derive(Copy, Eq)
@@ -35,9 +65,21 @@ pub struct Place {
     office: bool
 }
 
-/// A place on a room's floor, from its far left corner, and the way one faces there, in radians: 0 looks along +z.
+/// A place on a floor, from the building's far left corner, and the way one faces there, in radians: 0 looks along +z.
 @repr(C) @derive(Copy)
 pub struct Spot { x: f32, z: f32, heading: f32 }
+
+/// A place at the break room: where one stands, how one sits, and the point on the walkway it links to.
+@derive(Copy)
+pub struct BreakPlace { pub spot: Spot, pub link: Spot, pub seat: bool, pub backwards: bool }
+
+/// The shape of the break room's grid of furniture modules.
+@derive(Copy, Eq)
+pub struct BreakLayout { pub columns: u64, pub rows: u64, pub groups: u64 }
+
+/// A segment of a wall, from its far left point, along x or along z. A door is a gap between two segments.
+@derive(Copy)
+pub struct Wall { pub x: f32, pub z: f32, pub length: f32, pub along_x: bool, pub glass: bool }
 
 @derive(Eq)
 pub struct Room {
@@ -53,15 +95,27 @@ pub struct Room {
     far: u64
     width: u64
     depth: u64
+    /// How many places the break room has; 0 in every other room.
+    break_places: u64
 }
 
 /// A free part of the floor beside a row of offices, as deep as they are.
 @derive(Copy, Eq)
 pub struct Nook { left: u64, far: u64, width: u64 }
 
-/// `rooms` starts with the open space, which takes the building's whole width in front of the offices.
+/// `rooms` starts with the open space, which takes the building's whole width in front of the rooms.
 @derive(Eq)
 pub struct Building { rooms: Vec<Room>, nooks: Vec<Nook>, width: u64, depth: u64 }
+
+/// A graph of walkways: points and straight links between them, all along x or z.
+pub struct Ways {
+    pub points: Vec<Spot>
+    pub links: Vec<(u32, u32)>
+    starts: Vec<u32>
+    around: Vec<u32>
+    costs: Vec<f32>
+    ids: Map<u64, u32>
+}
 
 /// The columns and the lines that `count` islands take. A new island never moves the others: the space gets a column,
 /// then a line, and so on.
@@ -113,6 +167,77 @@ pub fn free_island(taken: Vec<u32>, own: Vec<u32>) -> u32 {
     best
 }
 
+/// The smallest step of the break room's capacity that holds `needed` places: 8, 16, 32, 64, 128, 256.
+pub fn break_capacity(needed: u64) -> u64 {
+    let capacity: u64 = BREAK_PER_GROUP
+    while capacity < needed && capacity < 256 { capacity *= 2 }
+    capacity
+}
+
+/// How many furniture modules of the break room fit side by side in a room of `room_width`.
+fn break_columns(room_width: u64) -> u64 {
+    let room = room_width.to_f32() - BREAK_GRID_LEFT - 0.15
+    if room < BREAK_MODULE_WIDTH { 1 } else { (room / BREAK_MODULE_WIDTH).to_u64() }
+}
+
+/// The grid of the break room's furniture modules.
+pub fn break_layout(r: Room) -> BreakLayout {
+    let groups = std.num.max(r.break_places / BREAK_PER_GROUP, 1)
+    let columns = break_columns(r.width)
+    let rows = (groups + columns - 1) / columns
+    BreakLayout { columns: columns, rows: rows, groups: groups }
+}
+
+/// Where furniture module `group` starts, in the break room's own coordinates.
+pub fn break_module_origin(r: Room, group: u64) -> Spot {
+    let layout = break_layout(r)
+    let column = group % layout.columns
+    let row = group / layout.columns
+    Spot {
+        x: BREAK_GRID_LEFT + column.to_f32() * BREAK_MODULE_WIDTH,
+        z: BREAK_ROW_START + row.to_f32() * BREAK_MODULE_DEPTH,
+        heading: 0.0,
+    }
+}
+
+/// Break place `slot` on the break room's floor, in the break room's own coordinates.
+pub fn break_place_local(r: Room, slot: u32) -> BreakPlace {
+    let group = slot.to_u64() / BREAK_PER_GROUP
+    let at = slot.to_u64() % BREAK_PER_GROUP
+    let origin = break_module_origin(r, group)
+    let seat = at < 6
+    let x = origin.x + if seat { BREAK_SEAT_X[at] } else { BREAK_STAND_X[at - 6] }
+    let z = origin.z + if seat { BREAK_SEAT_Z } else { BREAK_STAND_Z }
+    let heading = 0.0
+    BreakPlace {
+        spot: Spot { x: x, z: z, heading: heading },
+        link: Spot { x: x, z: origin.z + BREAK_WALK_Z, heading: 0.0 },
+        seat: seat,
+        backwards: seat,
+    }
+}
+
+/// Break place `slot` in building coordinates.
+pub fn break_place(b: Building, slot: u32) -> BreakPlace {
+    let r = b.rooms[room_index(b, BREAK_ROOM)]
+    let place = break_place_local(r, slot)
+    let left = r.left.to_f32()
+    let far = r.far.to_f32()
+    let spot = Spot { x: left + place.spot.x, z: far + place.spot.z, heading: place.spot.heading }
+    let link = Spot { x: left + place.link.x, z: far + place.link.z, heading: 0.0 }
+    BreakPlace { spot: spot, link: link, seat: place.seat, backwards: place.backwards }
+}
+
+/// Where the building's door is: its centre on the left wall.
+pub fn building_door(b: Building) -> Spot {
+    Spot { x: 0.0, z: b.rooms[0].far.to_f32() + DOOR_OFFSET, heading: std.f32.HALF_PI }
+}
+
+/// Where people appear and vanish inside the porch.
+pub fn porch_spot(b: Building) -> Spot {
+    Spot { x: PORCH_X, z: b.rooms[0].far.to_f32() + DOOR_OFFSET, heading: std.f32.HALF_PI }
+}
+
 priv fn open_space(taken: Vec<u64>) -> Room {
     let (columns, count) = grid(taken.len())
     // Where the grid has room for more islands, desks are ready for who comes next.
@@ -127,35 +252,59 @@ priv fn open_space(taken: Vec<u64>) -> Room {
     for rows in lines { depth += rows + 1 }
     Room {
         number: OPEN_SPACE, office: false, islands: islands, columns: columns, lines: lines, left: 0, far: 0,
-        width: std.num.max(columns * COLUMN_STEP, LEAST_WIDTH), depth: depth,
+        width: std.num.max(columns * COLUMN_STEP, LEAST_WIDTH), depth: depth, break_places: 0,
     }
 }
 
-/// The building of this width: the offices from the far left, row by row, and the open space in front of them.
-priv fn arrange(offices: Vec<u32>, space: Room, width: u64) -> Building {
+priv fn break_depth(width: u64, places: u64) -> u64 {
+    let groups = std.num.max(places / BREAK_PER_GROUP, 1)
+    let columns = break_columns(width - HALL)
+    let rows = (groups + columns - 1) / columns
+    rows * 3
+}
+
+/// The building of this width: the break room at the far wall, the offices row by row behind it, the hall along the
+/// left wall, and the open space in front of them all.
+priv fn arrange(offices: Vec<u32>, space: Room, width: u64, break_places: u64) -> Building {
     let b = Building { rooms: [], nooks: [], width: width, depth: 0 }
     let open = space.clone()
     open.width = width
-    let across = width / OFFICE_SIZE
+    let across = std.num.max((width - HALL) / OFFICE_SIZE, 1)
     let rows = (offices.len() + across - 1) / across
-    if rows > 0 { open.far = rows * (OFFICE_SIZE + CORRIDOR) - CORRIDOR }
+    let capacity = break_capacity(break_places)
+    let far_of_break = break_depth(width, capacity)
+    if rows > 0 {
+        open.far = far_of_break + rows * (OFFICE_SIZE + CORRIDOR)
+    } else {
+        open.far = far_of_break
+    }
     b.depth = open.far + open.depth
     b.rooms.push(open)
+    b.rooms.push(Room {
+        number: BREAK_ROOM, office: false, islands: [], columns: 0, lines: [], left: HALL, far: 0,
+        width: width - HALL, depth: far_of_break, break_places: capacity,
+    })
     for i in 0..offices.len() {
         b.rooms.push(Room {
             number: offices[i], office: true, islands: [1], columns: 1, lines: [1],
-            left: i % across * OFFICE_SIZE, far: i / across * (OFFICE_SIZE + CORRIDOR), width: OFFICE_SIZE, depth: OFFICE_SIZE,
+            left: HALL + (i % across) * OFFICE_SIZE,
+            far: far_of_break + CORRIDOR + (i / across) * (OFFICE_SIZE + CORRIDOR),
+            width: OFFICE_SIZE, depth: OFFICE_SIZE, break_places: 0,
         })
     }
     for n in 0..rows {
-        let left = std.num.min(offices.len() - n * across, across) * OFFICE_SIZE
-        if left < width { b.nooks.push(Nook { left: left, far: n * (OFFICE_SIZE + CORRIDOR), width: width - left }) }
+        let left = HALL + std.num.min(offices.len() - n * across, across) * OFFICE_SIZE
+        if left < width {
+            b.nooks.push(Nook {
+                left: left, far: far_of_break + CORRIDOR + n * (OFFICE_SIZE + CORRIDOR), width: width - left,
+            })
+        }
     }
     b
 }
 
-/// The building with a desk for every place, in the shape that is best to look at.
-pub fn building(places: [Place]) -> Building {
+/// The building with a desk for every place and a break room for `break_needed` people.
+pub fn building_for(places: [Place], break_needed: u64) -> Building {
     let offices: Vec<u32> = []
     let islands: Vec<u64> = [0]
     for p in places {
@@ -168,12 +317,20 @@ pub fn building(places: [Place]) -> Building {
     }
     offices.sort()
     let space = open_space(islands)
-    let best = arrange(offices, space, space.width)
-    for width in space.width + 1..offices.len() * OFFICE_SIZE + 1 {
-        let other = arrange(offices, space, width)
+    let best = arrange(offices, space, space.width, break_needed)
+    let most = std.num.max(space.width, HALL + offices.len() * OFFICE_SIZE) + 1
+    for width in space.width + 1..most {
+        let other = arrange(offices, space, width, break_needed)
         if cost(other) < cost(best) { best = other }
     }
     best
+}
+
+/// The building with a desk for every place, in the shape that is best to look at.
+pub fn building(places: [Place]) -> Building {
+    let open = 0u64
+    for p in places { if !p.office { open += 1 } }
+    building_for(places, open)
 }
 
 /// The view is from a corner, so width and depth take the same space in it; and less floor is better.
@@ -185,8 +342,27 @@ pub fn room_index(b: Building, number: u32) -> u64 {
     0
 }
 
-/// The whole building, in metres.
-pub fn size(b: Building) -> Vec3 { vec3(b.width.to_f32() * UNIT, WALL_HEIGHT * UNIT, b.depth.to_f32() * UNIT) }
+/// Whether the building has room `number`.
+pub fn has_room(b: Building, number: u32) -> bool {
+    for r in b.rooms { if r.number == number { return true } }
+    false
+}
+
+/// The room whose floor holds `spot`, if any.
+pub fn room_at(b: Building, spot: Spot) -> Option<u32> {
+    let eps: f32 = 0.001
+    for r in b.rooms {
+        let inside_x = spot.x >= r.left.to_f32() - eps && spot.x <= (r.left + r.width).to_f32() + eps
+        let inside_z = spot.z >= r.far.to_f32() - eps && spot.z <= (r.far + r.depth).to_f32() + eps
+        if inside_x && inside_z { return .Some(r.number) }
+    }
+    .None
+}
+
+/// The whole building with its porch, as a box centred on the origin, in metres: width, height, depth.
+pub fn size(b: Building) -> Vec3 {
+    vec3((b.width.to_f32() + PORCH_DEPTH) * UNIT, WALL_HEIGHT * UNIT, b.depth.to_f32() * UNIT)
+}
 
 pub fn aisle(r: Room, n: u64) -> f32 {
     if r.office && n > 0 {
@@ -235,10 +411,17 @@ pub fn desk_spot(r: Room, island: u64, seat: u64) -> Spot {
     }
 }
 
+/// Where the person of `place` stands and faces, in building coordinates.
+pub fn desk_in_building(b: Building, place: Place) -> Spot {
+    let r = b.rooms[room_index(b, place.room)]
+    let spot = desk_spot(r, place.island.to_u64(), place.seat.to_u64())
+    Spot { x: r.left.to_f32() + spot.x, z: r.far.to_f32() + spot.z, heading: spot.heading }
+}
+
 /// Just inside the door.
 pub fn door_spot(r: Room) -> Spot { Spot { x: left_aisle(r, 0), z: row(r, r.lines.len()), heading: std.f32.PI } }
 
-/// The stance of someone at `spot`, who sits on the chair in front of them when `seated` is 1.
+/// The stance of someone at `spot` in `r`, who sits on the chair in front of them when `seated` is 1.
 pub fn stance(b: Building, r: Room, spot: Spot, seated: f32) -> Stance {
     let ahead = seated * SEAT_DEPTH
     let (sin, cos) = std.f32.sin_cos(spot.heading)
@@ -248,67 +431,430 @@ pub fn stance(b: Building, r: Room, spot: Spot, seated: f32) -> Stance {
     }
 }
 
-/// At the far left corner of a part of the building, `left` and `far` from the building's own.
+/// The stance of someone at a place in the building, who sits backwards onto a sofa or armchair.
+pub fn place_stance(b: Building, spot: Spot, seated: f32, backwards: bool) -> Stance {
+    let ahead = if backwards { -seated * SEAT_DEPTH } else { seated * SEAT_DEPTH }
+    let (sin, cos) = std.f32.sin_cos(spot.heading)
+    let corner = corner_stance(b, 0, 0)
+    Stance {
+        x: corner.x + (spot.x + sin * ahead) * UNIT, z: corner.z + (spot.z + cos * ahead) * UNIT, sin: sin, cos: cos,
+    }
+}
+
+/// At the far left corner of a part of the building, `left` and `far` from the building's own. The building and its
+/// porch are centred on the origin.
 pub fn corner_stance(b: Building, left: u64, far: u64) -> Stance {
     Stance {
-        x: (left.to_f32() - b.width.to_f32() * 0.5) * UNIT, z: (far.to_f32() - b.depth.to_f32() * 0.5) * UNIT, sin: 0.0, cos: 1.0,
+        x: (left.to_f32() - (b.width.to_f32() - PORCH_DEPTH) * 0.5) * UNIT,
+        z: (far.to_f32() - b.depth.to_f32() * 0.5) * UNIT,
+        sin: 0.0,
+        cos: 1.0,
     }
 }
 
-priv fn in_aisle(r: Room, x: f32) -> bool {
-    for column in 0..r.columns {
-        if x == left_aisle(r, column) || x == right_aisle(r, column) { return true }
+/// Every wall of the building, broken at its doors, in building coordinates.
+pub fn walls(b: Building) -> Vec<Wall> {
+    let out: Vec<Wall> = []
+    let open = b.rooms[0]
+    add_wall(mut out, 0.0, 0.0, b.width.to_f32(), true, false)
+    let door_z = open.far.to_f32() + 1.0
+    add_wall(mut out, 0.0, 0.0, door_z, false, false)
+    add_wall(mut out, 0.0, door_z + 1.0, b.depth.to_f32() - door_z - 1.0, false, false)
+    for r in b.rooms {
+        if r.number == OPEN_SPACE { continue }
+        let left = r.left.to_f32()
+        let far = r.far.to_f32()
+        let width = r.width.to_f32()
+        let depth = r.depth.to_f32()
+        if r.number == BREAK_ROOM {
+            add_wall(mut out, left, far, depth, false, true)
+            add_wall(mut out, left + width, far, depth, false, true)
+            let gap = left + BREAK_DOOR_X
+            add_wall(mut out, left, far + depth, gap - BREAK_DOOR_HALF - left, true, true)
+            add_wall(mut out, gap + BREAK_DOOR_HALF, far + depth, left + width - gap - BREAK_DOOR_HALF, true, true)
+            continue
+        }
+        if !r.office { continue }
+        add_wall(mut out, left, far, depth, false, true)
+        add_wall(mut out, left + width, far, depth, false, true)
+        if far > 0.0 { add_wall(mut out, left, far, width, true, true) }
+        let gap = left + LEFT_MARGIN
+        add_wall(mut out, left, far + depth, gap - OFFICE_DOOR_HALF - left, true, true)
+        add_wall(mut out, gap + OFFICE_DOOR_HALF, far + depth, left + width - gap - OFFICE_DOOR_HALF, true, true)
     }
-    false
+    let porch_z = open.far.to_f32() + 1.0
+    add_wall(mut out, -PORCH_DEPTH, porch_z, PORCH_DEPTH, true, false)
+    add_wall(mut out, -PORCH_DEPTH, porch_z + 1.0, PORCH_DEPTH, true, false)
+    add_wall(mut out, -PORCH_DEPTH, porch_z, 1.0, false, false)
+    out
 }
 
-priv fn in_row(r: Room, z: f32) -> bool {
-    for n in 0..r.lines.len() + 1 { if z == row(r, n) { return true } }
-    false
+priv fn add_wall(mut out: Vec<Wall>, x: f32, z: f32, length: f32, along_x: bool, glass: bool) {
+    if length <= 0.0001 { return }
+    for wall in out {
+        if wall.x == x && wall.z == z && wall.length == length && wall.along_x == along_x && wall.glass == glass {
+            return
+        }
+    }
+    out.push(Wall { x: x, z: z, length: length, along_x: along_x, glass: glass })
 }
 
-priv fn nearest_aisle(r: Room, x: f32) -> f32 {
-    let best = left_aisle(r, 0)
-    for column in 0..r.columns {
-        let left = left_aisle(r, column)
-        if std.f32.abs(left - x) < std.f32.abs(best - x) { best = left }
-        let right = right_aisle(r, column)
-        if std.f32.abs(right - x) < std.f32.abs(best - x) { best = right }
+/// The building's walkways: every aisle, row, hall, corridor, door, room and the porch, linked along x or z.
+pub fn ways(b: Building) -> Ways {
+    let lines: Vec<Line> = []
+    let extras: Vec<Spot> = []
+    let open = b.rooms[0]
+    let open_far = open.far.to_f32()
+    let open_row0 = open_far + row(open, 0)
+    let open_last = open_far + row(open, open.lines.len())
+    add_line(mut lines, false, LEFT_MARGIN, 0.5, open_last)
+    for n in 1..(open.columns * 2) {
+        add_line(mut lines, false, aisle(open, n), open_row0, open_last)
+    }
+    for n in 0..open.lines.len() + 1 {
+        let z = open_far + row(open, n)
+        let right = if n == 0 { b.width.to_f32() - RIGHT_MARGIN } else { right_aisle(open, open.columns - 1) }
+        add_line(mut lines, true, z, LEFT_MARGIN, right)
+    }
+    let width = b.width.to_f32()
+    let break_depth = b.rooms[room_index(b, BREAK_ROOM)].depth.to_f32()
+    let break_corridor = break_depth + FAR_ROW
+    if std.f32.abs(break_corridor - open_row0) > 0.001 {
+        add_line(mut lines, true, break_corridor, LEFT_MARGIN, width - RIGHT_MARGIN)
+    }
+    let row_fars: Vec<u64> = []
+    for r in b.rooms {
+        if !r.office { continue }
+        if !row_fars.contains(r.far) { row_fars.push(r.far) }
+    }
+    for far in row_fars {
+        let z = far.to_f32() + OFFICE_SIZE.to_f32() + FAR_ROW
+        if std.f32.abs(z - open_row0) > 0.001 {
+            add_line(mut lines, true, z, LEFT_MARGIN, width - RIGHT_MARGIN)
+        }
+    }
+    for r in b.rooms {
+        let left = r.left.to_f32()
+        let far = r.far.to_f32();
+        if r.number == OPEN_SPACE {
+            for island in 0..r.islands.len() {
+                let rows = std.num.max((r.islands[island] + 1) / 2, 1)
+                for seat in 0..rows * 2 {
+                    let local = desk_spot(r, island, seat)
+                    extras.push(Spot { x: left + local.x, z: far + local.z, heading: 0.0 })
+                }
+            }
+            continue
+        }
+        if r.number == BREAK_ROOM {
+            let door_x = left + BREAK_DOOR_X
+            let depth = far + r.depth.to_f32()
+            add_line(mut lines, false, door_x, far + 0.6, depth + FAR_ROW)
+            extras.push(Spot { x: door_x, z: depth, heading: 0.0 })
+            let layout = break_layout(r)
+            for n in 0..layout.rows {
+                let first = n * layout.columns
+                if first >= layout.groups { break }
+                let used = std.num.min(layout.columns, layout.groups - first)
+                let end = left + BREAK_GRID_LEFT + used.to_f32() * BREAK_MODULE_WIDTH
+                add_line(mut lines, true, far + BREAK_ROW_START + n.to_f32() * BREAK_MODULE_DEPTH + BREAK_WALK_Z, door_x, end)
+            }
+            for slot in 0..r.break_places.to_u32() {
+                let place = break_place_local(r, slot)
+                let spot = Spot { x: left + place.spot.x, z: far + place.spot.z, heading: 0.0 }
+                let link = Spot { x: left + place.link.x, z: far + place.link.z, heading: 0.0 }
+                let low = std.f32.min(spot.z, link.z)
+                let high = std.f32.max(spot.z, link.z)
+                add_line(mut lines, false, spot.x, low, high)
+            }
+            continue
+        }
+        if !r.office { continue }
+        let door_x = left + LEFT_MARGIN
+        let far_end = far + r.depth.to_f32()
+        add_line(mut lines, false, door_x, far + row(r, 0), far_end + FAR_ROW)
+        add_line(mut lines, false, left + r.width.to_f32() - RIGHT_MARGIN, far + row(r, 0), far + row(r, r.lines.len()))
+        add_line(mut lines, true, far + row(r, 0), door_x, left + r.width.to_f32() - RIGHT_MARGIN)
+        add_line(mut lines, true, far + row(r, r.lines.len()), door_x, left + r.width.to_f32() - RIGHT_MARGIN)
+        let desk = desk_spot(r, 0, 0)
+        extras.push(Spot { x: left + desk.x, z: far + desk.z, heading: 0.0 })
+        extras.push(Spot { x: door_x, z: far_end, heading: 0.0 })
+    }
+    let porch = porch_spot(b)
+    add_line(mut lines, true, porch.z, PORCH_X, LEFT_MARGIN)
+    extras.push(Spot { x: 0.0, z: porch.z, heading: 0.0 })
+    for point in extras { add_stop(mut lines, point) }
+    finish_ways(mut lines)
+}
+
+priv struct Line {
+    at: f32
+    from: f32
+    to: f32
+    along_x: bool
+    stops: Vec<f32>
+}
+
+priv fn add_line(mut lines: Vec<Line>, along_x: bool, at: f32, first: f32, second: f32) {
+    let from = std.f32.min(first, second)
+    let to = std.f32.max(first, second)
+    if to - from <= 0.0001 { return }
+    lines.push(Line { at: at, from: from, to: to, along_x: along_x, stops: [from, to] })
+}
+
+priv fn add_stop(mut lines: Vec<Line>, point: Spot) {
+    let eps: f32 = 0.0005
+    for line in mut lines {
+        if line.along_x {
+            if std.f32.abs(point.z - line.at) < eps && point.x >= line.from - eps && point.x <= line.to + eps {
+                line.stops.push(std.f32.clamp(point.x, line.from, line.to))
+            }
+        } else if std.f32.abs(point.x - line.at) < eps && point.z >= line.from - eps && point.z <= line.to + eps {
+            line.stops.push(std.f32.clamp(point.z, line.from, line.to))
+        }
+    }
+}
+
+@derive(Copy)
+priv struct HeapItem { d: f32, node: u32 }
+priv const NO_NODE: u32 = 0xFFFF_FFFF
+
+priv fn key_of(x: f32, z: f32) -> u64 {
+    let xi = (x * 1000.0).round().to_i32().to_u32().to_u64()
+    let zi = (z * 1000.0).round().to_i32().to_u32().to_u64()
+    (xi << 32) | zi
+}
+
+priv fn sort_stops(mut stops: Vec<f32>) {
+    for i in 1..stops.len() {
+        let value = stops[i]
+        let j = i
+        while j > 0 && stops[j - 1] > value {
+            stops[j] = stops[j - 1]
+            j -= 1
+        }
+        stops[j] = value
+    }
+}
+
+priv fn finish_ways(mut lines: Vec<Line>) -> Ways {
+    let eps: f32 = 0.0005
+    for i in 0..lines.len() {
+        for j in i + 1..lines.len() {
+            if lines[i].along_x == lines[j].along_x { continue }
+            let h = if lines[i].along_x { i } else { j }
+            let v = if lines[i].along_x { j } else { i }
+            let x = lines[v].at
+            let z = lines[h].at
+            if x >= lines[h].from - eps && x <= lines[h].to + eps &&
+                z >= lines[v].from - eps && z <= lines[v].to + eps {
+                lines[h].stops.push(std.f32.clamp(x, lines[h].from, lines[h].to))
+                lines[v].stops.push(std.f32.clamp(z, lines[v].from, lines[v].to))
+            }
+        }
+    }
+    let points: Vec<Spot> = []
+    let links: Vec<(u32, u32)> = []
+    let ids: Map<u64, u32> = Map.new()
+    for line in mut lines {
+        sort_stops(mut line.stops)
+        let previous: u32 = NO_NODE
+        let last: f32 = -100000.0
+        for coordinate in line.stops {
+            if coordinate - last < eps && previous != NO_NODE { continue }
+            let x = if line.along_x { coordinate } else { line.at }
+            let z = if line.along_x { line.at } else { coordinate }
+            let key = key_of(x, z)
+            let found = ids.lookup(key)
+            let id = if found is .Some(v) { v } else {
+                let fresh = points.len().to_u32()
+                points.push(Spot { x: x, z: z, heading: 0.0 })
+                ids.insert(key, fresh)
+                fresh
+            }
+            if previous != NO_NODE && previous != id { links.push((previous, id)) }
+            previous = id
+            last = coordinate
+        }
+    }
+    let n = points.len()
+    let degree = Vec.filled<u32>(n, 0)
+    for (a, b) in links {
+        degree[a] += 1
+        degree[b] += 1
+    }
+    let starts = Vec.with_capacity<u32>(n + 1)
+    let total = 0u32
+    for d in degree {
+        starts.push(total)
+        total += d
+    }
+    starts.push(total)
+    let cursor = starts.slice(0, n)
+    let around = Vec.filled<u32>(total.to_u64(), 0)
+    let costs = Vec.filled<f32>(total.to_u64(), 0.0)
+    for (a, b) in links {
+        let pa = points[a]
+        let pb = points[b]
+        let length = std.f32.hypot(pb.x - pa.x, pb.z - pa.z)
+        around[cursor[a]] = b
+        costs[cursor[a]] = length
+        cursor[a] += 1
+        around[cursor[b]] = a
+        costs[cursor[b]] = length
+        cursor[b] += 1
+    }
+    Ways { points: points, links: links, starts: starts, around: around, costs: costs, ids: ids }
+}
+
+/// A way with no points; the network is built only when a frame needs a new corner.
+pub fn no_ways() -> Ways {
+    Ways {
+        points: [], links: [], starts: [0], around: [], costs: [], ids: Map.new(),
+    }
+}
+
+fn heap_push(mut heap: Vec<HeapItem>, item: HeapItem) {
+    heap.push(item)
+    let i = heap.len() - 1
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if heap[parent].d <= heap[i].d { break }
+        let swap = heap[parent]
+        heap[parent] = heap[i]
+        heap[i] = swap
+        i = parent
+    }
+}
+
+priv fn heap_pop(mut heap: Vec<HeapItem>) -> Option<HeapItem> {
+    if heap.len() == 0 { return .None }
+    let top = heap[0]
+    let last = heap.len() - 1
+    if last == 0 {
+        heap.truncate(0)
+        return .Some(top)
+    }
+    heap[0] = heap[last]
+    heap.truncate(last)
+    let i = 0u64
+    while true {
+        let left = i * 2 + 1
+        let right = i * 2 + 2
+        let smallest = i
+        if left < heap.len() && heap[left].d < heap[smallest].d { smallest = left }
+        if right < heap.len() && heap[right].d < heap[smallest].d { smallest = right }
+        if smallest == i { break }
+        let swap = heap[i]
+        heap[i] = heap[smallest]
+        heap[smallest] = swap
+        i = smallest
+    }
+    .Some(top)
+}
+
+priv fn nearest_node(w: Ways, x: f32, z: f32) -> u32 {
+    let best = 0u32
+    let least = std.f32.INFINITY
+    for i in 0..w.points.len() {
+        let p = w.points[i]
+        let away = (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z)
+        if away < least {
+            least = away
+            best = i.to_u32()
+        }
     }
     best
 }
 
-/// The row with the shortest way from `from` to `to`, both a z.
-priv fn nearest_row(r: Room, from: f32, to: f32) -> f32 {
-    let best = row(r, 0)
-    for n in 1..r.lines.len() + 1 {
-        let other = row(r, n)
-        let way = std.f32.abs(other - from) + std.f32.abs(other - to)
-        if way < std.f32.abs(best - from) + std.f32.abs(best - to) { best = other }
+priv fn on_link_end(w: Ways, spot: Spot) -> Option<u32> {
+    let eps: f32 = 0.001
+    for link in w.links {
+        let a = w.points[link.0]
+        let b = w.points[link.1]
+        let on_x = std.f32.abs(a.x - b.x) < eps && std.f32.abs(spot.x - a.x) < eps &&
+            spot.z >= std.f32.min(a.z, b.z) - eps && spot.z <= std.f32.max(a.z, b.z) + eps
+        let on_z = std.f32.abs(a.z - b.z) < eps && std.f32.abs(spot.z - a.z) < eps &&
+            spot.x >= std.f32.min(a.x, b.x) - eps && spot.x <= std.f32.max(a.x, b.x) + eps
+        if on_x || on_z {
+            let da = std.f32.hypot(spot.x - a.x, spot.z - a.z)
+            let db = std.f32.hypot(spot.x - b.x, spot.z - b.z)
+            if da <= db { return .Some(link.0) } else { return .Some(link.1) }
+        }
+    }
+    .None
+}
+
+priv fn nearest_point(w: Ways, x: f32, z: f32) -> Spot {
+    if w.points.is_empty() { return Spot { x: 0.0, z: 0.0, heading: 0.0 } }
+    let best = w.points[0]
+    let least = std.f32.INFINITY
+    for link in w.links {
+        let a = w.points[link.0]
+        let b = w.points[link.1]
+        let dx = b.x - a.x
+        let dz = b.z - a.z
+        let length2 = dx * dx + dz * dz
+        let t = if length2 < 0.000001 { 0.0 } else {
+            std.f32.clamp(((x - a.x) * dx + (z - a.z) * dz) / length2, 0.0, 1.0)
+        }
+        let px = a.x + dx * t
+        let pz = a.z + dz * t
+        let away = (px - x) * (px - x) + (pz - z) * (pz - z)
+        if away < least {
+            least = away
+            best = Spot { x: px, z: pz, heading: 0.0 }
+        }
     }
     best
 }
 
-/// The next corner on the way from `from` to `to`, along the aisles and the rows; both are in one.
-pub fn corner_to(r: Room, from: Spot, to: Spot) -> Spot {
-    if from.x == to.x && in_aisle(r, to.x) || from.z == to.z && in_row(r, to.z) { return to }
-    if in_row(r, from.z) && in_aisle(r, to.x) { return Spot { x: to.x, z: from.z, heading: 0.0 } }
-    if !in_aisle(r, from.x) { return Spot { x: nearest_aisle(r, from.x), z: from.z, heading: 0.0 } }
-    let z = if in_aisle(r, to.x) { nearest_row(r, from.z, to.z) } else { to.z }
-    Spot { x: from.x, z: z, heading: 0.0 }
-}
-
-/// Moves `spot` to the nearest place where one can walk, for when the room has changed.
-pub fn refit(r: Room, mut spot: Spot) {
-    let x = nearest_aisle(r, spot.x)
-    let z = nearest_row(r, spot.z, spot.z)
-    if std.f32.abs(x - spot.x) <= std.f32.abs(z - spot.z) {
-        spot.x = x
-        spot.z = std.f32.clamp(spot.z, row(r, 0), row(r, r.lines.len()))
-    } else {
-        spot.x = std.f32.clamp(spot.x, left_aisle(r, 0), right_aisle(r, r.columns - 1))
-        spot.z = z
+/// The next corner from `from` to `to`, over the network; when `from` is off it, the nearest point first.
+pub fn next_corner(w: Ways, from: Spot, to: Spot) -> Option<Spot> {
+    let eps: f32 = 0.001
+    if std.f32.abs(from.x - to.x) < eps && std.f32.abs(from.z - to.z) < eps { return .Some(to) }
+    if w.points.is_empty() { return .None }
+    let target = w.ids.lookup(key_of(to.x, to.z)) ?? nearest_node(w, to.x, to.z)
+    let source_lookup = w.ids.lookup(key_of(from.x, from.z))
+    if source_lookup is .None {
+        if on_link_end(w, from) is .Some(end) {
+            let p = w.points[end]
+            return .Some(Spot { x: p.x, z: p.z, heading: 0.0 })
+        }
+        return .Some(nearest_point(w, from.x, from.z))
     }
+    let source = source_lookup ?? 0
+    if source == target {
+        let p = w.points[target]
+        return .Some(Spot { x: p.x, z: p.z, heading: 0.0 })
+    }
+    let n = w.points.len()
+    let dist = Vec.filled<f32>(n, std.f32.INFINITY)
+    let previous = Vec.filled<u32>(n, NO_NODE)
+    dist[source] = 0.0
+    let heap: Vec<HeapItem> = []
+    heap_push(mut heap, HeapItem { d: 0.0, node: source })
+    while heap_pop(mut heap) is .Some(item) {
+        if item.d > dist[item.node] + 0.0001 { continue }
+        if item.node == target { break }
+        let start = w.starts[item.node]
+        let end = w.starts[item.node + 1]
+        for k in start..end {
+            let next = w.around[k]
+            let nd = item.d + w.costs[k]
+            if nd < dist[next] {
+                dist[next] = nd
+                previous[next] = item.node
+                heap_push(mut heap, HeapItem { d: nd, node: next })
+            }
+        }
+    }
+    if previous[target] == NO_NODE { return .None }
+    let cur = target
+    while previous[cur] != source && previous[cur] != NO_NODE { cur = previous[cur] }
+    if previous[cur] != source { return .None }
+    let p = w.points[cur]
+    .Some(Spot { x: p.x, z: p.z, heading: 0.0 })
 }
 
 test "islands stay where they are when the open space gets more" {
@@ -334,9 +880,9 @@ test "a project's islands are near each other, and free places are taken before 
     assert free_island([], []) == 0
 }
 
-test "the offices, the nooks and the open space fill the building and do not overlap" {
+test "the offices, the nooks, the break room and the open space fill the building and do not overlap" {
     let places: Vec<Place> = [place(OPEN_SPACE, 4, 5, false)]
-    for number in 1..14u32 {
+    for number in 2..15u32 {
         places.push(place(number, 0, 0, true))
         let b = building(places)
         assert b.rooms.len() == number.to_u64() + 1 && b.rooms[0].number == OPEN_SPACE && b.rooms[0].width == b.width
@@ -346,16 +892,20 @@ test "the offices, the nooks and the open space fill the building and do not ove
             assert r.left + r.width <= b.width && r.far + r.depth <= b.depth
             covered += r.width * r.depth
             if r.office && !rows.contains(r.far) { rows.push(r.far) }
+            if r.number != OPEN_SPACE { assert r.left >= HALL }
             for other in b.rooms {
                 let apart = r.left >= other.left + other.width || other.left >= r.left + r.width
                 assert r.number == other.number || apart || r.far >= other.far + other.depth || other.far >= r.far + r.depth
             }
         }
+        // The hall beside the rooms of the far rows is not covered by a room or a nook.
+        let far_rooms = b.rooms[0].far
+        covered += HALL * far_rooms
         for nook in b.nooks {
             assert nook.left + nook.width == b.width && rows.contains(nook.far)
             covered += nook.width * OFFICE_SIZE
         }
-        assert covered + (rows.len() - 1) * CORRIDOR * b.width == b.width * b.depth
+        assert covered + rows.len() * CORRIDOR * (b.width - HALL) == b.width * b.depth
     }
 }
 
@@ -365,11 +915,184 @@ test "every desk of the open space is somewhere else, beside an aisle" {
     for island in 0..6 {
         for seat in 0..r.islands[island] {
             let spot = desk_spot(r, island, seat)
-            assert in_aisle(r, spot.x) && spot.z > row(r, 0) && spot.z < row(r, r.lines.len())
+            let on_aisle = false
+            for n in 0..(r.columns * 2) {
+                if spot.x == aisle(r, n) { on_aisle = true }
+            }
+            assert on_aisle && spot.z > row(r, 0) && spot.z < row(r, r.lines.len())
             let side: f32 = if seat % 2 == 0 { 0.4 } else { -0.4 }
             let at = (((spot.x + side) * 100.0).to_u64(), (spot.z * 100.0).to_u64())
             assert !taken.contains(at)
             taken.push(at)
         }
     }
+}
+
+test "break places come in steps of eight, are spaced apart and keep their places" {
+    let b = building_for([place(OPEN_SPACE, 0, 0, false)], 9)
+    let r = b.rooms[room_index(b, BREAK_ROOM)]
+    assert r.break_places == 16
+    let places: Vec<Spot> = []
+    for slot in 0..16u32 {
+        let p = break_place(b, slot)
+        for other in places {
+            assert std.f32.hypot(p.spot.x - other.x, p.spot.z - other.z) >= 0.5
+        }
+        places.push(p.spot)
+    }
+    let first = break_place(b, 0)
+    assert first.seat && first.backwards
+    let small = building_for([place(OPEN_SPACE, 0, 0, false)], 1)
+    let r2 = small.rooms[room_index(small, BREAK_ROOM)]
+    let origin_small = break_place(small, 0)
+    let origin_big = break_place(b, 0)
+    let a = break_place_local(r2, 0).spot
+    let c = break_place_local(r, 0).spot
+    assert a.x == c.x && a.z == c.z
+    assert origin_small.spot.x == origin_big.spot.x && origin_small.spot.z == origin_big.spot.z
+}
+
+test "break places are enough for every step, apart from each other, and off the walkways" {
+    for needed in [1u64, 8, 9, 16, 17, 32, 64, 128, 256] {
+        let capacity = break_capacity(needed)
+        assert capacity >= needed && capacity % BREAK_PER_GROUP == 0
+        let b = building_for([place(OPEN_SPACE, 0, 0, false)], needed)
+        let r = b.rooms[room_index(b, BREAK_ROOM)]
+        assert r.break_places == capacity && r.left >= HALL && r.width == b.width - HALL
+        if capacity == 16 {
+            let w = ways(b)
+            for slot in 0..capacity.to_u32() {
+                let p = break_place(b, slot)
+                assert p.seat == (slot % 8 < 6)
+                assert p.spot.z != p.link.z && p.spot.x == p.link.x
+                // Its only network link goes straight to its walkway point.
+                for link in w.links {
+                    let a = w.points[link.0]
+                    let c = w.points[link.1]
+                    let at_spot_a = std.f32.abs(a.x - p.spot.x) < 0.001 && std.f32.abs(a.z - p.spot.z) < 0.001
+                    let at_spot_c = std.f32.abs(c.x - p.spot.x) < 0.001 && std.f32.abs(c.z - p.spot.z) < 0.001
+                    if at_spot_a || at_spot_c {
+                        let other = if at_spot_a { c } else { a }
+                        assert std.f32.abs(other.x - p.link.x) < 0.001 && std.f32.abs(other.z - p.link.z) < 0.001
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "walls leave a way through every door and enclose the rooms" {
+    let places: Vec<Place> = []
+    for number in 2..8u32 { places.push(place(number, 0, 0, true)) }
+    let b = building(places)
+    let all = walls(b)
+    let doors = 0u64
+    let left = open_walls_left(b, all)
+    assert left > 0.0 && left < b.depth.to_f32()
+    for r in b.rooms {
+        if !r.office && r.number != BREAK_ROOM { continue }
+        let near = r.far.to_f32() + r.depth.to_f32()
+        let gap = if r.number == BREAK_ROOM { BREAK_DOOR_HALF * 2.0 } else { OFFICE_DOOR_HALF * 2.0 }
+        let crossed: f32 = 0.0
+        for w in all {
+            if w.along_x && w.z == near && w.x < r.left.to_f32() + r.width.to_f32() &&
+                w.x + w.length > r.left.to_f32() {
+                crossed += w.length
+            }
+        }
+        assert std.f32.abs(crossed - (r.width.to_f32() - gap)) < 0.001
+        doors += 1
+    }
+    assert doors == 7
+}
+
+priv fn open_walls_left(b: Building, all: Vec<Wall>) -> f32 {
+    let total: f32 = 0.0
+    for w in all {
+        if !w.glass && !w.along_x && w.x == 0.0 { total += w.length }
+    }
+    total
+}
+
+priv fn reached_from(w: Ways, start: u32) -> Vec<u64> {
+    let seen = Vec.filled<u64>(w.points.len(), 0)
+    let stack: Vec<u32> = [start]
+    seen[start] = 1
+    while stack.len() > 0 {
+        let node = stack.pop() ?? 0
+        for k in w.starts[node]..w.starts[node + 1] {
+            let next = w.around[k]
+            if seen[next] == 0 {
+                seen[next] = 1
+                stack.push(next)
+            }
+        }
+    }
+    seen
+}
+
+priv fn check_ways(b: Building) {
+    let w = ways(b)
+    let all = walls(b)
+    for link in w.links {
+        let a = w.points[link.0]
+        let c = w.points[link.1]
+        assert std.f32.abs(a.x - c.x) < 0.001 || std.f32.abs(a.z - c.z) < 0.001
+        assert !link_crosses_wall(a, c, all)
+    }
+    let porch = porch_spot(b)
+    let start = w.ids.lookup(key_of(porch.x, porch.z)) ?? { assert false; 0 }
+    let seen = reached_from(w, start)
+    for r in b.rooms {
+        if r.office {
+            let left = r.left.to_f32()
+            let far = r.far.to_f32()
+            let desk = desk_spot(r, 0, 0)
+            check_reached(w, seen, Spot { x: left + desk.x, z: far + desk.z, heading: 0.0 })
+            check_reached(w, seen, Spot { x: left + LEFT_MARGIN, z: far + r.depth.to_f32(), heading: 0.0 })
+        }
+        if r.number == BREAK_ROOM {
+            for slot in 0..r.break_places.to_u32() {
+                let place = break_place(b, slot)
+                check_reached(w, seen, place.spot)
+                check_reached(w, seen, place.link)
+            }
+            check_reached(w, seen, Spot { x: r.left.to_f32() + BREAK_DOOR_X, z: r.depth.to_f32(), heading: 0.0 })
+        }
+    }
+    let door = building_door(b)
+    check_reached(w, seen, door)
+    let open = b.rooms[0]
+    for island in 0..open.islands.len() {
+        let rows = std.num.max((open.islands[island] + 1) / 2, 1)
+        for seat in 0..rows * 2 {
+            let spot = desk_spot(open, island, seat)
+            check_reached(w, seen, Spot { x: open.left.to_f32() + spot.x, z: open.far.to_f32() + spot.z, heading: 0.0 })
+        }
+    }
+}
+
+priv fn check_reached(w: Ways, seen: Vec<u64>, spot: Spot) {
+    let id = w.ids.lookup(key_of(spot.x, spot.z)) ?? { assert false; 0 }
+    assert seen[id] == 1
+}
+
+test "the ways cross no wall and reach every desk, room, break place and the porch" {
+    let shapes: Vec<Building> = []
+    shapes.push(building_for([place(OPEN_SPACE, 0, 0, false)], 1))
+    shapes.push(building_for([place(OPEN_SPACE, 0, 0, false), place(2, 0, 0, true)], 4))
+    shapes.push(building_for([
+        place(OPEN_SPACE, 0, 0, false), place(OPEN_SPACE, 0, 1, false), place(OPEN_SPACE, 1, 0, false),
+        place(2, 0, 0, true), place(3, 0, 0, true), place(4, 0, 0, true),
+    ], 5))
+    let many: Vec<Place> = []
+    for number in 10..17u32 { many.push(place(number, 0, 0, true)) }
+    for island in 0..8u32 { many.push(place(OPEN_SPACE, island, 0, false)); many.push(place(OPEN_SPACE, island, 1, false)) }
+    shapes.push(building_for(many, 40))
+    let forty: Vec<Place> = []
+    for number in 20..27u32 { forty.push(place(number, 0, 0, true)) }
+    for island in 0..16u32 { forty.push(place(OPEN_SPACE, island, 0, false)); forty.push(place(OPEN_SPACE, island, 1, false)) }
+    shapes.push(building_for(forty, 40))
+    shapes.push(building_for([place(OPEN_SPACE, 0, 0, false)], 256))
+    for b in shapes { check_ways(b) }
 }

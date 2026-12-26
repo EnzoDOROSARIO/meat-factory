@@ -175,6 +175,33 @@ priv fn inside_building(b: Building, p: Vec3) -> bool {
         p.z >= -all.z * 0.5 - 1e-3 && p.z <= all.z * 0.5 + 1e-3
 }
 
+test "the whole building with its porch fits, and its door and break room can be zoomed to" {
+    let b = building(test_places(8, 1))
+    let aspect: f32 = 1.6
+    let origin = corner_stance(b, 0, 0)
+    let v = no_view()
+    let porch = porch_spot(b)
+    let at_porch = vec3(origin.x + porch.x * UNIT, 0.0, origin.z + porch.z * UNIT)
+    let (px, py) = projected(b, v, aspect, at_porch)
+    assert std.f32.abs(px) < 1.0 && std.f32.abs(py) < 1.0
+    let door = building_door(b)
+    let at_door = vec3(origin.x + door.x * UNIT, 0.0, origin.z + door.z * UNIT)
+    let (dx, dy) = projected(b, v, aspect, at_door)
+    assert std.f32.abs(dx) < 1.0 && std.f32.abs(dy) < 1.0
+    let door_view = no_view()
+    for _ in 0..60 { view_wheel(mut door_view, b, aspect, dx, dy, -1000.0, 0, false) }
+    assert close_to(view_eye(door_view, b, aspect).y, LEAST_HEIGHT)
+    assert same_place(view_floor(door_view, b, aspect, dx, dy), at_door)
+    let rest = break_place(b, 0)
+    let at_break = vec3(origin.x + rest.spot.x * UNIT, 0.0, origin.z + rest.spot.z * UNIT)
+    let (bx, by) = projected(b, v, aspect, at_break)
+    assert std.f32.abs(bx) < 1.0 && std.f32.abs(by) < 1.0
+    let break_view = no_view()
+    for _ in 0..60 { view_wheel(mut break_view, b, aspect, bx, by, -1000.0, 0, false) }
+    assert close_to(view_eye(break_view, b, aspect).y, LEAST_HEIGHT)
+    assert same_place(view_floor(break_view, b, aspect, bx, by), at_break)
+}
+
 test "a zoom keeps the floor point under the pointer, and a drag keeps the held one" {
     let b = building(test_places(12, 2))
     for aspect in [0.4f32, 1.0, 1.6, 3.0] {

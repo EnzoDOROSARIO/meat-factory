@@ -257,7 +257,7 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
       webGl
         ? h.canvas
             .attr('role', 'img')
-            .attr('aria-label', 'An open-space office where working agents are people at their desks, and idle ones walk around')
+            .attr('aria-label', 'An office where working agents are people at their desks, pinned agents sit in glass offices, and idle agents rest in the break room; drag to move over the plan, zoom with the wheel or a pinch, and double-click to see the whole office again')
             .style({ display: 'block', width: '100%', height: '100%' })
             .onMount(Office({}))
         : h.p

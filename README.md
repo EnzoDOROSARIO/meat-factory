@@ -1,8 +1,10 @@
 # meat-factory
 
 A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
-random character. Everyone has a desk: who works sits at it, who is idle walks around. Drag the plan to move over
-it, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.
+random character. Everyone has a desk: who works sits at it, who is idle and not pinned rests in the break room, and who
+is pinned and idle stays at their office desk. People come in and go out through the door onto the porch. Drag the plan
+to move over it, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the
+whole office again.
 
 - The office is one open space, without walls between the projects.
 - A thread leads an island of desks in the open space when it has a direct subagent in the office, or when it has no
@@ -12,6 +14,9 @@ it, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and 
   its left and on its right; islands of one project stand near each other when there is space.
 - A pinned thread sits in its own office behind glass walls, without a sign. Its direct subagents that lead no island of
   their own share an island in the open space when they are of the same project.
+- A hall runs along the left wall from the far wall to the one door, tying it to every corridor. The break room at the
+  far wall has sofas, armchairs, rugs, small tables, counters and a coffee corner, with a place of one's own for
+  everyone who is not pinned.
 
 Who works sits at their desk and who rests walks around. A thread works while its agent works, and while a thread
 below it, at any depth, works or waits; a subagent counts as working while it waits, and the threads above it work too.
@@ -24,8 +29,8 @@ offices come and go with the pinned threads, for up to 256 people.
 
 | Path | What it is |
 | --- | --- |
-| `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, who walks where, and how they look doing it |
-| `src/plan.blood` | The floor plan: the open space with its islands, the offices, and where one can walk |
+| `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, who rests where, how they walk over the ways, and how they look doing it |
+| `src/plan.blood` | The floor plan: the open space with its islands, the break room, the offices, the walls, and the ways between them |
 | `src/furniture.blood` | The walls, the desks, the signs and the other furniture |
 | `src/model.blood` | Reads Kenney's furniture models (`.glb`) |
 | `src/geometry.blood` | Points, light, the camera's eye and matrix, and the floor point under a place of the view |

@@ -1,6 +1,5 @@
-/// The people in the office: who they are, how they look at work at their desk, and how they walk around when they have
-/// nothing to do. `src/presence.blood` says who comes in, `src/plan.blood` where the rooms and the desks are, and
-/// `src/page.blood` shows it all.
+/// The people in the office: who they are, how they look, and how they walk over the building's ways. `src/presence.blood`
+/// says who comes in, `src/plan.blood` where the rooms, the desks and the ways are, and `src/page.blood` shows it all.
 namespace meat_factory
 
 /// One of the office's places for an agent. Lengths are in the units of `src/plan.blood`.
@@ -14,11 +13,31 @@ pub struct Person {
     character: u32
     /// Their desk, also while they do not work.
     place: Place
+    /// Their place in the break room, or `NO_BREAK`.
+    break_slot: u32
     works: bool
-    /// Where they stand in their room; when they sit, where they stand up.
+    /// No longer a member, walking out through the porch.
+    leaving: bool
+    /// Reached the porch and is not drawn any more; kept until the next `admit` removes them.
+    gone: bool
+    /// Crossed the building's door into the office at least once since coming in.
+    entered: bool
+    /// This slot has been part of a round; tells the opening round from later ones.
+    used: bool
+    /// Where they head: `GOAL_DESK`, `GOAL_BREAK`, `GOAL_PORCH` or `GOAL_STROLL`.
+    goal_kind: u32
+    /// Sitting backwards onto a sofa or armchair.
+    backwards: bool
+    /// Where they stand in the building, from its far left corner; when they sit, where they stand up.
     spot: Spot
-    /// Where they walk to without work, and how many seconds they stay there.
+    /// Where they head, in the building.
     goal: Spot
+    /// The next corner on their way.
+    corner: Spot
+    has_corner: bool
+    /// Seconds before someone still waiting outside comes in.
+    delay: f32
+    /// Seconds before an idle person moves on, or back from a few steps.
     rest: f32
     /// From 0, standing, to 1, sitting; and from 0, still, to 1, walking.
     seated: f32
@@ -42,9 +61,13 @@ priv struct Net { sides: Texel, top: Texel, bottom: Texel, width: f32, height: f
 /// Radians of `beat` per second.
 priv const PACE: f32 = 0.4
 /// Units per second.
-priv const SPEED: f32 = 0.5
+priv const SPEED: f32 = 1.0
 /// Radians per second.
 priv const TURN_SPEED: f32 = 6.0
+/// Seconds between two people coming in through the porch.
+priv const ENTER_GAP: f32 = 0.8
+/// How far someone sits back from the front of a sofa.
+priv const SEAT_REST: f32 = 0.55
 
 /// How many characters there are to look like. The texture is a grid of cells, `CELLS_ACROSS` by `CELLS_DOWN`,
 /// with character `n` in cell `n` and plain white in the last one.
@@ -62,6 +85,13 @@ priv const BOXES_PER_PERSON: u64 = 6
 priv const NOBODY: u64 = 0
 /// The index of who is not inside.
 priv const NOWHERE: u64 = 0xFFFF_FFFF
+/// A person with no place in the break room.
+pub const NO_BREAK: u32 = 0xFFFF_FFFF
+
+priv const GOAL_DESK: u32 = 0
+priv const GOAL_BREAK: u32 = 1
+priv const GOAL_PORCH: u32 = 2
+priv const GOAL_STROLL: u32 = 3
 
 /// A number that stands for a thread's id (FNV-1a).
 @overflow(wrap)
@@ -86,36 +116,48 @@ priv fn random(mut p: Person) -> f32 {
 priv fn enter(thread: u64, seed: u32) -> Person {
     let nowhere = Spot { x: 0.0, z: 0.0, heading: 0.0 }
     let p = Person {
-        thread: thread, home: 0, lead: 0, character: 0, place: Place { room: 0, island: 0, seat: 0, office: false },
-        works: false, spot: nowhere, goal: nowhere, rest: 0.0, seated: 0.0, gait: 0.0, beat: 0.0, seed: seed,
+        thread: thread, home: 0, lead: 0, character: 0,
+        place: Place { room: 0, island: 0, seat: 0, office: false }, break_slot: NO_BREAK, works: false,
+        leaving: false, gone: false, entered: thread != NOBODY, used: thread != NOBODY, goal_kind: GOAL_DESK,
+        backwards: false, spot: nowhere, goal: nowhere, corner: nowhere, has_corner: false, delay: 0.0, rest: 0.0,
+        seated: 0.0, gait: 0.0, beat: 0.0, seed: seed,
     }
     p.character = (random(mut p) * CHARACTERS.to_f32()).to_u32()
     p.beat = random(mut p) * std.f32.TAU
     p
 }
 
-/// Somewhere in one of the room's aisles, to stay there for some seconds.
-priv fn pick_goal(mut p: Person, r: Room) {
-    let aisles = r.columns * 2
-    let n = (random(mut p) * aisles.to_f32()).to_u64()
-    p.goal.x = if n % 2 == 0 { left_aisle(r, n / 2) } else { right_aisle(r, n / 2) }
-    p.goal.z = std.f32.lerp(row(r, 0), row(r, r.lines.len()), random(mut p))
-    p.rest = 1.0 + random(mut p) * 5.0
+/// Where `p` stands and faces at their desk.
+priv fn own_desk(b: Building, p: Person) -> Spot { desk_in_building(b, p.place) }
+
+/// Whether `p` has a seat or a standing place in the break room.
+priv fn owns_break(p: Person) -> bool { !p.place.office && p.break_slot != NO_BREAK }
+
+/// Where `p` rests: their desk for a pinned thread or someone working, or their place in the break room.
+priv fn rest_spot(b: Building, p: Person) -> (Spot, bool) {
+    if p.place.office || p.works { return (own_desk(b, p), true) }
+    let place = break_place(b, p.break_slot)
+    (place.spot, place.seat)
 }
 
-priv fn own_desk(p: Person, r: Room) -> Spot { desk_spot(r, p.place.island.to_u64(), p.place.seat.to_u64()) }
-
-/// Puts someone new where they would be by now: at work, or on a walk.
-priv fn settle(mut p: Person, r: Room) {
-    pick_goal(mut p, r)
-    if p.works {
-        p.spot = own_desk(p, r)
-        p.seated = 1.0
+/// Puts someone new where they would be on the opening round: at work, or resting.
+priv fn settle(mut p: Person, b: Building) {
+    let (to, sits) = rest_spot(b, p)
+    p.spot = to
+    p.goal = to
+    p.corner = to
+    p.has_corner = true
+    p.seated = if sits { 1.0 } else { 0.0 }
+    p.gait = 0.0
+    if p.place.office || p.works {
+        p.goal_kind = GOAL_DESK
+        p.backwards = false
     } else {
-        p.spot = p.goal
-        p.spot.heading = random(mut p) * std.f32.TAU
-        pick_goal(mut p, r)
+        p.goal_kind = GOAL_BREAK
+        let place = break_place(b, p.break_slot)
+        p.backwards = place.backwards
     }
+    p.rest = 1.0 + random(mut p) * 5.0
 }
 
 /// The two triangles of a face, as signs along its two edges.
@@ -243,7 +285,7 @@ priv fn limb(x: f32, y: f32, height: f32) -> Net {
     }
 }
 
-/// Someone who sits and types, now and then stopping to think, or who walks or stands. Kenney's Blocky Characters all
+/// Someone who sits, with arms at rest or typing at a desk, or who walks or stands. Kenney's Blocky Characters all
 /// share these six boxes and nets; only their texture differs.
 priv fn put_person(mut out: Vec<Vertex>, s: Stance, p: Person) {
     let head = Net {
@@ -263,36 +305,52 @@ priv fn put_person(mut out: Vec<Vertex>, s: Stance, p: Person) {
         depth: 96.0,
     }
     let who = p.character
-    let typing = std.f32.clamp(std.f32.sin(p.beat * 3.0) * 3.0 + 2.0, 0.0, 1.0)
+    let typing = if p.works && p.goal_kind == GOAL_DESK {
+        std.f32.clamp(std.f32.sin(p.beat * 3.0) * 3.0 + 2.0, 0.0, 1.0)
+    } else {
+        0.0
+    }
     let tap = std.f32.sin(p.beat * 45.0) * 0.07 * typing
     let nod = std.f32.sin(p.beat * 4.0) * 0.05 + 0.08 * typing * p.seated
-    let swing = std.f32.sin(p.beat * 18.0) * 0.55 * p.gait
-    // Sitting, the legs are straight out over the seat and the hands on the keyboard.
+    let swing = std.f32.sin(p.beat * 32.0) * 0.65 * p.gait
+    // Sitting, the legs are straight out over the seat; the arms rest or reach to the keyboard.
     let right_leg = std.f32.lerp(swing, -std.f32.HALF_PI, p.seated)
     let left_leg = std.f32.lerp(-swing, -std.f32.HALF_PI, p.seated)
-    let right_arm = std.f32.lerp(-swing, -1.12 + tap, p.seated)
-    let left_arm = std.f32.lerp(swing, -1.12 - tap, p.seated)
+    let arm = std.f32.lerp(-SEAT_REST, -1.12, typing)
+    let right_arm = std.f32.lerp(-swing, arm + tap, p.seated)
+    let left_arm = std.f32.lerp(swing, arm - tap, p.seated)
     let leg = vec3(0.4, 1.0, 0.4)
-    let arm = vec3(0.4, 1.1, 0.4)
+    let arm_size = vec3(0.4, 1.1, 0.4)
     put_part(mut out, s, who, vec3(0.2, 0.5, 0.0), leg, 1.0, limb(768.0, 800.0, 160.0), right_leg)
     put_part(mut out, s, who, vec3(-0.2, 0.5, 0.0), leg, 1.0, limb(480.0, 800.0, 160.0), left_leg)
-    put_part(mut out, s, who, vec3(0.6, 1.35, -0.1), arm, 1.8, limb(768.0, 534.0, 170.0), right_arm)
-    put_part(mut out, s, who, vec3(-0.6, 1.35, -0.1), arm, 1.8, limb(480.0, 534.0, 170.0), left_arm)
+    put_part(mut out, s, who, vec3(0.6, 1.35, -0.1), arm_size, 1.8, limb(768.0, 534.0, 170.0), right_arm)
+    put_part(mut out, s, who, vec3(-0.6, 1.35, -0.1), arm_size, 1.8, limb(480.0, 534.0, 170.0), left_arm)
     put_part(mut out, s, who, vec3(0.0, 1.45, 0.0), vec3(0.8, 0.9, 0.6), 1.45, torso, 0.0)
     put_part(mut out, s, who, vec3(0.0, 2.3, 0.0), vec3(0.8, 0.8, 0.8), 1.9, head, nod)
+}
+
+/// How many break places the people who have one use at most.
+priv fn break_needed(people: [Person]) -> u64 {
+    let needed = 0u64
+    for p in people {
+        if p.thread != NOBODY && owns_break(p) {
+            needed = std.num.max(needed, p.break_slot.to_u64() + 1)
+        }
+    }
+    needed
 }
 
 /// The building these people are in.
 pub fn building_of(people: [Person]) -> Building {
     let places: Vec<Place> = []
     for p in people { if p.thread != NOBODY { places.push(p.place) } }
-    building(places)
+    building_for(places, break_needed(people))
 }
 
 priv fn free_place(p: Person, seated: [Person], office: bool) -> Place {
     if office {
-        let rooms: Vec<u32> = [OPEN_SPACE]
-        for other in seated { rooms.push(other.place.room) }
+        let rooms: Vec<u32> = [OPEN_SPACE, BREAK_ROOM]
+        for other in seated { if other.place.office { rooms.push(other.place.room) } }
         return Place { room: first_free(rooms), island: 0, seat: 0, office: true }
     }
     let (islands, own, seats): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
@@ -374,18 +432,49 @@ pub fn signs_of(b: Building, people: [Person], members: [Member]) -> Vec<Sign> {
     signs
 }
 
+/// Lets in who is new, while there is room, and sends out who is not in `members`. The opening round settles everybody
+/// at their place at once; later newcomers come in through the porch one after the other. The building only changes
+/// here: whoever is in a room that still exists keeps their place inside it.
 pub fn admit(mut people: [Person], members: [Member], seed: u32) {
+    let opening = true
+    for p in people { if p.used { opening = false } }
+    let before = building_of(people)
+    let before_spots: Vec<Spot> = []
+    for p in people { before_spots.push(p.spot) }
+    for p in mut people {
+        if p.gone {
+            p.thread = NOBODY
+            p.leaving = false
+            p.gone = false
+            p.entered = false
+            p.used = true
+            p.break_slot = NO_BREAK
+            p.place = Place { room: 0, island: 0, seat: 0, office: false }
+        }
+        p.used = true
+    }
     let threads: Vec<u64> = []
     for m in members { threads.push(thread_key(m.thread)) }
-    let inside: Vec<u64> = []
     for p in mut people {
-        if !threads.contains(p.thread) { p.thread = NOBODY }
-        inside.push(p.thread)
+        if p.thread == NOBODY { continue }
+        if !threads.contains(p.thread) {
+            if !p.entered && !p.leaving {
+                p.thread = NOBODY
+                p.break_slot = NO_BREAK
+                p.place = Place { room: 0, island: 0, seat: 0, office: false }
+                continue
+            }
+            p.leaving = true
+        }
     }
+    let inside: Vec<u64> = []
+    for p in people { inside.push(p.thread) }
     let s = seed
     let arrived: Vec<u64> = []
     let used: Vec<u32> = []
-    for p in people { if p.thread != NOBODY && !p.place.office && !used.contains(p.place.island) { used.push(p.place.island) } }
+    for p in people {
+        if p.thread != NOBODY && !p.place.office && !used.contains(p.place.island) { used.push(p.place.island) }
+    }
     let too_far = used.len().to_u32() * 2 + 2
     let projects = island_projects(members)
     // The heads of the islands choose first.
@@ -393,21 +482,26 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
     let others: Vec<u64> = []
     for i in 0..members.len() {
         let found = inside.index_of(threads[i]) ?? NOWHERE
+        let at: u64 = found
         if found == NOWHERE {
-            found = inside.index_of(NOBODY) ?? { break }
+            let free = inside.index_of(NOBODY) ?? { continue }
             s = next_random(s)
-            people[found] = enter(threads[i], s)
-            inside[found] = threads[i]
-            arrived.push(found)
+            people[free] = enter(threads[i], s)
+            inside[free] = threads[i]
+            arrived.push(free)
+            at = free
         }
         let m = members[i]
         let home = if m.pinned { threads[i] } else { thread_key(projects[i]) }
         let lead = thread_key(m.lead)
-        people[found].works = m.working
-        let near = people[found].place.island < too_far
-        if people[found].home == home && people[found].lead == lead && near { continue }
-        people[found].home = home
-        people[found].lead = lead
+        people[at].works = m.working
+        people[at].leaving = false
+        let near = people[at].place.island < too_far
+        if people[at].home == home && people[at].lead == lead && people[at].place.office == m.pinned && near {
+            continue
+        }
+        people[at].home = home
+        people[at].lead = lead
         if lead == threads[i] { heads.push(i) } else { others.push(i) }
     }
     let moving: Vec<u64> = []
@@ -417,51 +511,58 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
     for i in moving { waiting.push(threads[i]) }
     let seated: Vec<Person> = []
     for p in people { if p.thread != NOBODY && !waiting.contains(p.thread) { seated.push(p) } }
-    let before: Vec<Place> = []
-    for p in people { before.push(p.place) }
     for i in moving {
         let at = inside.index_of(threads[i]) ?? { continue }
         people[at].place = free_place(people[at], seated, members[i].pinned)
         seated.push(people[at])
     }
-
-    let b = building_of(people)
+    for p in mut people { if p.thread != NOBODY && p.place.office { p.break_slot = NO_BREAK } }
+    for i in 0..people.len() {
+        if people[i].thread == NOBODY || people[i].place.office || people[i].break_slot != NO_BREAK { continue }
+        let taken: Vec<u32> = []
+        for q in people { if q.thread != NOBODY && q.break_slot != NO_BREAK { taken.push(q.break_slot) } }
+        people[i].break_slot = first_free(taken)
+    }
+    let after = building_of(people)
     for i in 0..people.len() {
         if people[i].thread == NOBODY { continue }
-        let r = b.rooms[room_index(b, people[i].place.room)]
         if arrived.contains(i) {
-            settle(mut people[i], r)
-        } else if people[i].place.room != before[i].room {
-            people[i].spot = door_spot(r)
-            people[i].seated = 0.0
-            pick_goal(mut people[i], r)
-        } else {
-            if people[i].place == before[i] {
-                if people[i].seated > 0.0 {
-                    let heading = people[i].spot.heading
-                    people[i].spot = own_desk(people[i], r)
-                    people[i].spot.heading = heading
-                } else {
-                    refit(r, mut people[i].spot)
-                }
+            if opening {
+                settle(mut people[i], after)
             } else {
-                let first_aisle = left_aisle(r, 0)
-                let last_aisle = right_aisle(r, r.columns - 1)
-                let first_row = row(r, 0)
-                let last_row = row(r, r.lines.len())
-                let inside_bounds = people[i].spot.x >= first_aisle && people[i].spot.x <= last_aisle &&
-                    people[i].spot.z >= first_row && people[i].spot.z <= last_row
-                let inside = inside_bounds && (in_aisle(r, people[i].spot.x) || in_row(r, people[i].spot.z))
-                if !inside {
-                    if inside_bounds {
-                        refit(r, mut people[i].spot)
-                    } else {
-                        people[i].spot.x = std.f32.clamp(people[i].spot.x, first_aisle, last_aisle)
-                        people[i].spot.z = std.f32.clamp(people[i].spot.z, first_row, last_row)
-                    }
-                }
+                let porch = porch_spot(after)
+                people[i].spot = porch
+                people[i].goal = porch
+                people[i].corner = porch
+                people[i].has_corner = false
+                people[i].seated = 0.0
+                people[i].gait = 0.0
+                people[i].backwards = false
+                people[i].entered = false
+                people[i].leaving = false
+                people[i].gone = false
+                let order = arrived.index_of(i) ?? 0
+                people[i].delay = order.to_f32() * ENTER_GAP
+                people[i].rest = 1.0 + random(mut people[i]) * 5.0
             }
-            refit(r, mut people[i].goal)
+            continue
+        }
+        let old_spot = before_spots[i]
+        let old_room = room_at(before, old_spot)
+        let moved = old_spot
+        if old_room is .Some(number) {
+            if has_room(after, number) {
+                let old_r = before.rooms[room_index(before, number)]
+                let new_r = after.rooms[room_index(after, number)]
+                moved.x += new_r.left.to_f32() - old_r.left.to_f32()
+                moved.z += new_r.far.to_f32() - old_r.far.to_f32()
+            }
+        }
+        people[i].spot = moved
+        people[i].has_corner = false
+        if people[i].delay <= 0.0 {
+            people[i].delay = 0.0
+            if people[i].goal_kind == GOAL_STROLL { people[i].goal_kind = GOAL_BREAK }
         }
     }
 }
@@ -472,51 +573,167 @@ priv fn turn_to(mut p: Person, heading: f32, dt: f32) {
     p.spot.heading += std.f32.clamp(left, -most, most)
 }
 
-priv fn walk(mut p: Person, to: Spot, r: Room, dt: f32) {
-    let corner = corner_to(r, p.spot, to)
-    let dx = corner.x - p.spot.x
-    let dz = corner.z - p.spot.z
-    let left = std.f32.hypot(dx, dz)
-    let reach = SPEED * dt
-    if left <= reach {
-        p.spot.x = corner.x
-        p.spot.z = corner.z
-    } else {
-        p.spot.x += dx / left * reach
-        p.spot.z += dz / left * reach
-        turn_to(mut p, std.f32.atan2(dx, dz), dt)
-    }
+priv fn at_spot(a: Spot, b: Spot) -> bool {
+    std.f32.abs(a.x - b.x) < 0.0005 && std.f32.abs(a.z - b.z) < 0.0005
 }
 
-/// Lets everyone go on for `dt` seconds: who has work goes to their desk, the others walk around in their room.
-pub fn step(mut people: [Person], b: Building, dt: f32) {
-    for p in mut people {
-        if p.thread == NOBODY { continue }
-        p.beat = std.f32.rem_euclid(p.beat + dt * PACE, std.f32.TAU)
-        let r = b.rooms[room_index(b, p.place.room)]
-        let to = if p.works { own_desk(p, r) } else { p.goal }
-        let there = p.spot.x == to.x && p.spot.z == to.z
-        let sits = p.works && there
-        let walks = !there && p.seated == 0.0
-        p.seated = std.f32.clamp(p.seated + (if sits { 2.0 } else { -2.0 }) * dt, 0.0, 1.0)
-        p.gait = std.f32.clamp(p.gait + (if walks { 5.0 } else { -5.0 }) * dt, 0.0, 1.0)
-        if walks {
-            walk(mut p, to, r, dt)
-        } else if sits {
-            turn_to(mut p, to.heading, dt)
-        } else if there {
+/// Picks a walkway point of the same furniture group as `p`'s break place, a few steps away.
+priv fn stroll_target(mut p: Person, b: Building) -> Spot {
+    let group = p.break_slot.to_u64() / BREAK_PER_GROUP
+    let at = p.break_slot.to_u64() % BREAK_PER_GROUP
+    let shift = 1 + (random(mut p) * 7.0).to_u64()
+    let other = (group * BREAK_PER_GROUP + (at + shift) % BREAK_PER_GROUP).to_u32()
+    break_place(b, other).link
+}
+
+/// Turns idle people's timers: a few steps near their break place and back, not all at once.
+priv fn think(mut p: Person, b: Building, dt: f32) {
+    p.beat = std.f32.rem_euclid(p.beat + dt * PACE, std.f32.TAU)
+    let target_kind = p.goal_kind
+    let target_spot = p.goal
+    if p.leaving {
+        let porch = porch_spot(b)
+        if p.goal_kind != GOAL_PORCH || p.goal.x != porch.x || p.goal.z != porch.z {
+            p.goal_kind = GOAL_PORCH
+            p.goal = porch
+            p.has_corner = false
+        }
+        return
+    }
+    if p.place.office || p.works {
+        p.goal_kind = GOAL_DESK
+        p.goal = own_desk(b, p)
+        if p.seated == 0.0 { p.backwards = false }
+        if p.goal.x != target_spot.x || p.goal.z != target_spot.z || target_kind != GOAL_DESK {
+            p.has_corner = false
+        }
+        return
+    }
+    let resting = break_place(b, p.break_slot)
+    if p.goal_kind == GOAL_STROLL {
+        if at_spot(p.spot, p.goal) {
             p.rest -= dt
-            if p.rest <= 0.0 { pick_goal(mut p, r) }
+            if p.rest <= 0.0 {
+                p.goal_kind = GOAL_BREAK
+                p.goal = resting.spot
+                if p.seated == 0.0 { p.backwards = resting.backwards }
+                p.has_corner = false
+                p.rest = 1.0 + random(mut p) * 5.0
+            }
+        }
+        return
+    }
+    p.goal_kind = GOAL_BREAK
+    p.goal = resting.spot
+    if p.seated == 0.0 { p.backwards = resting.backwards }
+    if at_spot(p.spot, resting.spot) {
+        p.rest -= dt
+        if p.rest <= 0.0 {
+            let to = stroll_target(mut p, b)
+            if std.f32.abs(to.x - resting.spot.x) > 0.05 || std.f32.abs(to.z - resting.spot.z) > 0.05 {
+                p.goal_kind = GOAL_STROLL
+                p.goal = to
+                p.has_corner = false
+                p.rest = 0.7 + random(mut p) * 1.5
+            } else {
+                p.rest = 0.5 + random(mut p) * 2.0
+            }
         }
     }
 }
 
-/// The triangles of everyone.
+/// Lets everyone go on for `dt` seconds. The network of ways is built only when a frame needs a new corner.
+pub fn step(mut people: [Person], b: Building, dt: f32) {
+    for p in mut people {
+        if p.thread == NOBODY || p.gone { continue }
+        if p.delay > 0.0 {
+            p.delay -= dt
+            if p.delay > 0.0 { continue }
+            p.delay = 0.0
+            p.spot = porch_spot(b)
+            p.seated = 0.0
+            p.gait = 0.0
+            p.entered = false
+            p.backwards = false
+            p.has_corner = false
+        }
+        think(mut p, b, dt)
+    }
+    let needs_network = false
+    for p in people {
+        if p.thread == NOBODY || p.gone || p.delay > 0.0 { continue }
+        if at_spot(p.spot, p.goal) || p.seated > 0.0 { continue }
+        if !p.has_corner {
+            needs_network = true
+            continue
+        }
+        if !at_spot(p.corner, p.goal) {
+            let d = std.f32.hypot(p.corner.x - p.spot.x, p.corner.z - p.spot.z)
+            if d <= SPEED * dt + 0.0001 { needs_network = true }
+        }
+    }
+    let ways = if needs_network { ways(b) } else { no_ways() }
+    for p in mut people {
+        if p.thread == NOBODY || p.gone || p.delay > 0.0 { continue }
+        let there = at_spot(p.spot, p.goal)
+        let sits = there && (p.goal_kind == GOAL_DESK ||
+            (p.goal_kind == GOAL_BREAK && break_place(b, p.break_slot).seat))
+        let walks = !there && p.seated == 0.0
+        let q = p
+        q.seated = std.f32.clamp(q.seated + (if sits { 2.0 } else { -2.0 }) * dt, 0.0, 1.0)
+        q.gait = std.f32.clamp(q.gait + (if walks { 5.0 } else { -5.0 }) * dt, 0.0, 1.0)
+        if there {
+            if q.leaving && q.goal_kind == GOAL_PORCH {
+                q.gone = true
+                q.seated = 0.0
+                q.gait = 0.0
+                p = q
+                continue
+            }
+            turn_to(mut q, q.goal.heading, dt)
+        } else if q.seated == 0.0 {
+            if !q.has_corner {
+                if next_corner(ways, q.spot, q.goal) is .Some(c) {
+                    q.corner = c
+                    q.has_corner = true
+                }
+            }
+            if q.has_corner {
+                let dx = q.corner.x - q.spot.x
+                let dz = q.corner.z - q.spot.z
+                let left = std.f32.hypot(dx, dz)
+                let reach = SPEED * dt
+                if left <= reach {
+                    q.spot.x = q.corner.x
+                    q.spot.z = q.corner.z
+                    if at_spot(q.spot, q.goal) {
+                        q.corner = q.goal
+                        q.has_corner = true
+                        if q.leaving && q.goal_kind == GOAL_PORCH { q.gone = true }
+                    } else if next_corner(ways, q.spot, q.goal) is .Some(c) {
+                        q.corner = c
+                        q.has_corner = true
+                    } else {
+                        q.has_corner = false
+                    }
+                } else {
+                    q.spot.x += dx / left * reach
+                    q.spot.z += dz / left * reach
+                    turn_to(mut q, std.f32.atan2(dx, dz), dt)
+                }
+            }
+        }
+        if q.spot.x >= 0.0 { q.entered = true }
+        p = q
+    }
+}
+
+/// The triangles of everyone who is in sight.
 pub fn draw(people: [Person], b: Building) -> Vec<Vertex> {
     let out: Vec<Vertex> = []
     for p in people {
-        if p.thread == NOBODY { continue }
-        put_person(mut out, stance(b, b.rooms[room_index(b, p.place.room)], p.spot, p.seated), p)
+        if p.thread == NOBODY || p.gone || p.delay > 0.0 { continue }
+        put_person(mut out, place_stance(b, p.spot, p.seated, p.backwards), p)
     }
     out
 }
@@ -535,12 +752,31 @@ priv fn person(people: [Person], thread: str) -> Person {
     enter(NOBODY, 0)
 }
 
-/// Whether `p` is where one can walk, not among the desks.
-priv fn on_the_way(p: Person, r: Room) -> bool {
-    let last = r.lines.len()
-    let inside = p.spot.z >= row(r, 0) && p.spot.z <= row(r, last) &&
-        p.spot.x >= left_aisle(r, 0) && p.spot.x <= right_aisle(r, r.columns - 1)
-    inside && (in_aisle(r, p.spot.x) || in_row(r, p.spot.z))
+/// Whether a link from `a` to `b` crosses any wall in `all`.
+pub fn link_crosses_wall(a: Spot, b: Spot, all: Vec<Wall>) -> bool {
+    let eps: f32 = 0.002
+    if std.f32.abs(a.z - b.z) < eps {
+        let low = std.f32.min(a.x, b.x)
+        let high = std.f32.max(a.x, b.x)
+        for w in all {
+            if w.along_x && std.f32.abs(w.z - a.z) < eps {
+                if 0.0f32 < std.f32.min(high, w.x + w.length) - std.f32.max(low, w.x) - eps { return true }
+            } else if !w.along_x {
+                if w.x > low + eps && w.x < high - eps && a.z > w.z + eps && a.z < w.z + w.length - eps { return true }
+            }
+        }
+    } else if std.f32.abs(a.x - b.x) < eps {
+        let low = std.f32.min(a.z, b.z)
+        let high = std.f32.max(a.z, b.z)
+        for w in all {
+            if !w.along_x && std.f32.abs(w.x - a.x) < eps {
+                if 0.0f32 < std.f32.min(high, w.z + w.length) - std.f32.max(low, w.z) - eps { return true }
+            } else if w.along_x {
+                if w.z > low + eps && w.z < high - eps && a.x > w.x + eps && a.x < w.x + w.length - eps { return true }
+            }
+        }
+    }
+    false
 }
 
 test "an island for every team, near its project's others, and an office for every pinned thread" {
@@ -561,20 +797,32 @@ test "an island for every team, near its project's others, and an office for eve
     }
     let (boss, second) = (person(people, "boss").place, person(people, "b2").place)
     assert boss.office && second.office && boss.room != second.room && boss.room != OPEN_SPACE && second.room != OPEN_SPACE
-    assert building_of(people).rooms.len() == 3
+    assert building_of(people).rooms.len() == 4
+    // The opening round puts everyone at once, including the idle pinned person at their office desk.
+    assert person(people, "parent").seated == 1.0 && person(people, "boss").seated == 1.0
+    assert person(people, "other").seated == 1.0
 
-    // Pinning someone gives them an office, which they enter by the door; nobody else gets another desk.
+    // Pinning someone gives them an office; they walk there from where they are.
     let before = people.clone()
     members[1] = pinned("other", true)
     admit(mut people, members, 8)
     assert person(people, "other").place.office && person(people, "other").place.room != boss.room
     let after = building_of(people)
-    let door = door_spot(after.rooms[room_index(after, person(people, "other").place.room)])
-    assert person(people, "other").spot.x == door.x && person(people, "other").spot.z == door.z
-    for m in members { assert m.thread == "other" || person(before, m.thread).place == person(people, m.thread).place }
+    let desk = desk_in_building(after, person(people, "other").place)
+    let was = person(before, "other").spot
+    let now = person(people, "other").spot
+    let before_b = building_of(before)
+    assert now.x == was.x && now.z == was.z + after.rooms[0].far.to_f32() - before_b.rooms[0].far.to_f32()
+    for _ in 0..1200 { step(mut people, after, 0.05) }
+    let other = person(people, "other")
+    assert at_spot(other.spot, desk) && other.seated == 1.0
+    for m in members {
+        if m.thread == "other" || m.thread == "boss" || m.thread == "b2" { continue }
+        assert person(before, m.thread).place == person(people, m.thread).place
+    }
 }
 
-test "the last ones move together when the open space is nearly empty" {
+test "the last one moves to the first island once the others are gone" {
     let people = Vec.filled<Person>(20, enter(NOBODY, 0))
     let members: Vec<Member> = []
     for i in 0..12 { members.push(member("t$i", "x", "t$i", true)) }
@@ -582,77 +830,581 @@ test "the last ones move together when the open space is nearly empty" {
     let last = members[0].clone()
     for m in members { if person(people, m.thread).place.island == 11 { last = m.clone() } }
     admit(mut people, [last.clone()], 8)
-    assert person(people, last.thread).place.island == 0 && person(people, last.thread).seated == 1.0
+    // Leavers keep their desks while they walk to the porch.
+    assert person(people, last.thread).place.island == 11
+    let old = building_of(people)
+    for _ in 0..4000 { step(mut people, old, 0.05) }
+    admit(mut people, [last.clone()], 9)
+    assert person(people, last.thread).place.island == 0
     let b = building_of(people)
-    for _ in 0..600 { step(mut people, b, 0.05) }
+    for _ in 0..1000 { step(mut people, b, 0.05) }
     let p = person(people, last.thread)
-    assert p.seated == 1.0 && p.spot.x == own_desk(p, b.rooms[0]).x && p.spot.z == own_desk(p, b.rooms[0]).z
+    assert p.seated == 1.0 && at_spot(p.spot, own_desk(b, p))
 }
 
-test "who works sits at their desk, and the others walk around in their room" {
+test "idle unpinned people rest in the break room; idle pinned stay at their desk" {
     let people = Vec.filled<Person>(40, enter(NOBODY, 0))
-    // Every round more or fewer work, so rooms grow, shrink, come and go around the ones who walk.
-    for (working, resting, leads) in [(3u64, 3u64, 2u64), (2, 4, 2), (4, 4, 3), (12, 28, 9), (1, 9, 4), (0, 5, 1), (5, 5, 7)] {
+    let members = [
+        member("w1", "p", "w1", true), member("w2", "p", "w2", true), member("r1", "p", "w1", false),
+        member("r2", "p", "w2", false), pinned("boss", false), pinned("chief", true),
+    ]
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let boss_desk = own_desk(b, person(people, "boss"))
+    assert person(people, "boss").seated == 1.0 && at_spot(person(people, "boss").spot, boss_desk)
+    assert person(people, "boss").break_slot == NO_BREAK && person(people, "chief").break_slot == NO_BREAK
+    assert person(people, "r1").goal_kind == GOAL_BREAK && person(people, "r2").seated == 1.0
+    for _ in 0..4000 {
+        step(mut people, b, 0.05)
+        let boss = person(people, "boss")
+        assert boss.seated == 1.0 && at_spot(boss.spot, boss_desk)
+        let r1 = person(people, "r1")
+        let r2 = person(people, "r2")
+        assert !r1.place.office && !r2.place.office
+    }
+    let break_room = b.rooms[room_index(b, BREAK_ROOM)]
+    let r1 = person(people, "r1")
+    assert room_at(b, r1.spot) is .Some(BREAK_ROOM)
+    assert r1.break_slot != NO_BREAK && break_room.break_places >= 8
+}
+
+test "pinned while in the break room walks to the new office; unpinned while idle walks back" {
+    let people = Vec.filled<Person>(20, enter(NOBODY, 0))
+    admit(mut people, [member("a", "x", "a", false)], 7)
+    let b = building_of(people)
+    for _ in 0..400 { step(mut people, b, 0.05) }
+    assert room_at(b, people[0].spot) is .Some(BREAK_ROOM)
+    admit(mut people, [pinned("a", false)], 8)
+    let pinned_b = building_of(people)
+    assert people[0].place.office
+    assert room_at(pinned_b, people[0].spot) is .Some(BREAK_ROOM)
+    for _ in 0..4000 { step(mut people, pinned_b, 0.05) }
+    assert at_spot(people[0].spot, own_desk(pinned_b, people[0])) && people[0].seated == 1.0
+    admit(mut people, [member("a", "x", "a", false)], 9)
+    let again = building_of(people)
+    assert !people[0].place.office && people[0].break_slot != NO_BREAK
+    for _ in 0..4000 { step(mut people, again, 0.05) }
+    assert room_at(again, people[0].spot) is .Some(BREAK_ROOM)
+}
+
+priv const PERSON_VERTICES: u64 = 216
+
+priv fn on_network(w: Ways, spot: Spot) -> bool {
+    let eps: f32 = 0.003
+    for link in w.links {
+        let a = w.points[link.0]
+        let b = w.points[link.1]
+        if std.f32.abs(a.x - b.x) < eps {
+            let low = std.f32.min(a.z, b.z)
+            let high = std.f32.max(a.z, b.z)
+            if std.f32.abs(spot.x - a.x) < eps && spot.z >= low - eps && spot.z <= high + eps { return true }
+        } else if std.f32.abs(a.z - b.z) < eps {
+            let low = std.f32.min(a.x, b.x)
+            let high = std.f32.max(a.x, b.x)
+            if std.f32.abs(spot.z - a.z) < eps && spot.x >= low - eps && spot.x <= high + eps { return true }
+        }
+    }
+    for p in w.points {
+        if std.f32.abs(spot.x - p.x) < eps && std.f32.abs(spot.z - p.z) < eps { return true }
+    }
+    false
+}
+
+priv fn slot_of(people: [Person], thread: str) -> u64 {
+    for i in 0..people.len() { if people[i].thread == thread_key(thread) { return i } }
+    0
+}
+
+test "a person walks from the door to a desk, to the break room, to an office and out" {
+    let people = Vec.filled<Person>(12, enter(NOBODY, 0))
+    let w1 = member("w1", "x", "w1", true)
+    let rest = member("i", "x", "i", false)
+    let boss = pinned("boss", true)
+    admit(mut people, [w1.clone(), rest.clone(), boss.clone()], 7)
+    let newcomer = member("new", "y", "new", true)
+    admit(mut people, [w1.clone(), rest.clone(), boss.clone(), newcomer.clone()], 8)
+    let b = building_of(people)
+    let net = ways(b)
+    let at = slot_of(people, "new")
+    let p = people[at]
+    assert at_spot(p.spot, porch_spot(b)) && p.delay == 0.0
+    assert on_network(net, p.spot)
+
+    // Through the door and up to the desk.
+    for _ in 0..6000 {
+        let before = people[at].spot
+        step(mut people, b, 0.02)
+        let after = people[at].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.02 + 0.002
+        assert on_network(net, after)
+        if people[at].goal_kind == GOAL_DESK && at_spot(after, people[at].goal) && people[at].seated >= 1.0 { break }
+    }
+    assert people[at].goal_kind == GOAL_DESK && at_spot(people[at].spot, own_desk(b, people[at]))
+    assert people[at].seated == 1.0
+
+    // Idle, to the break room.
+    let idle_new = member("new", "y", "new", false)
+    admit(mut people, [w1.clone(), rest.clone(), boss.clone(), idle_new.clone()], 9)
+    let b2 = building_of(people)
+    let net2 = ways(b2)
+    assert on_network(net2, people[at].spot)
+    for _ in 0..6000 {
+        let before = people[at].spot
+        step(mut people, b2, 0.02)
+        let after = people[at].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.02 + 0.002
+        assert on_network(net2, after)
+        if people[at].goal_kind == GOAL_BREAK && at_spot(after, people[at].goal) && people[at].seated >= 1.0 { break }
+    }
+    assert room_at(b2, people[at].spot) is .Some(BREAK_ROOM) && people[at].seated == 1.0
+
+    // Pinned, to their own office.
+    let pinned_new = pinned("new", false)
+    admit(mut people, [w1.clone(), rest.clone(), boss.clone(), pinned_new.clone()], 10)
+    let b3 = building_of(people)
+    let net3 = ways(b3)
+    assert on_network(net3, people[at].spot)
+    for _ in 0..6000 {
+        let before = people[at].spot
+        step(mut people, b3, 0.02)
+        let after = people[at].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.02 + 0.002
+        assert on_network(net3, after)
+        if people[at].goal_kind == GOAL_DESK && at_spot(after, people[at].goal) && people[at].seated >= 1.0 { break }
+    }
+    assert at_spot(people[at].spot, own_desk(b3, people[at])) && people[at].seated == 1.0
+
+    // Gone, out through the porch.
+    admit(mut people, [w1.clone(), rest.clone(), boss.clone()], 11)
+    let b4 = building_of(people)
+    let net4 = ways(b4)
+    for _ in 0..6000 {
+        let before = people[at].spot
+        step(mut people, b4, 0.02)
+        let after = people[at].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= SPEED * 0.02 + 0.002
+        if people[at].gone { break }
+        assert on_network(net4, after)
+    }
+    assert people[at].gone && at_spot(people[at].spot, porch_spot(b4))
+    assert people[at].leaving
+}
+
+test "the first round settles; later newcomers come in one after the other and wait out of sight" {
+    let people = Vec.filled<Person>(20, enter(NOBODY, 0))
+    let members: Vec<Member> = []
+    for i in 0..12 {
+        let works = i % 2 == 0
+        if i % 4 == 3 { members.push(pinned("t$i", works)) } else { members.push(member("t$i", "p", "t${i % 3}", works)) }
+    }
+    admit(mut people, members.clone(), 7)
+    let b = building_of(people)
+    let mut_count: u64 = 0
+    for p in people {
+        if p.thread == NOBODY { continue }
+        mut_count += 1
+        assert p.delay == 0.0 && !p.gone
+        if p.place.office {
+            assert at_spot(p.spot, own_desk(b, p)) && p.seated == 1.0
+        } else if p.works {
+            assert at_spot(p.spot, own_desk(b, p)) && p.seated == 1.0
+        } else {
+            assert room_at(b, p.spot) is .Some(BREAK_ROOM)
+            let place = break_place(b, p.break_slot)
+            assert at_spot(p.spot, place.spot) && p.seated == (if place.seat { 1.0 } else { 0.0 })
+        }
+        assert p.break_slot == NO_BREAK || p.break_slot < b.rooms[room_index(b, BREAK_ROOM)].break_places.to_u32()
+    }
+    assert mut_count == 12 && draw(people, b).len() == 12 * PERSON_VERTICES
+    assert b.rooms[room_index(b, BREAK_ROOM)].break_places >= 8
+
+    // One later newcomer comes in at once from the porch.
+    let one = member("late", "p", "late", true)
+    let with_one = members.clone()
+    with_one.push(one.clone())
+    admit(mut people, with_one, 8)
+    let b2 = building_of(people)
+    let late = slot_of(people, "late")
+    assert at_spot(people[late].spot, porch_spot(b2)) && people[late].delay == 0.0
+    assert draw(people, b2).len() == 13 * PERSON_VERTICES
+    for _ in 0..20 { step(mut people, b2, 0.05) }
+    assert people[late].spot.x > porch_spot(b2).x
+
+    // Four at once: 0.8 seconds apart, and those still outside are not drawn.
+    let crowd = with_one.clone()
+    for i in 0..4 { crowd.push(member("c$i", "p", "c$i", true)) }
+    admit(mut people, crowd, 9)
+    let b3 = building_of(people)
+    let waits: Vec<f32> = []
+    for i in 0..4 {
+        let at = slot_of(people, "c$i")
+        waits.push(people[at].delay)
+        assert people[at].leaving == false && !people[at].gone
+    }
+    waits.sort()
+    assert waits[0] == 0.0 && std.f32.abs(waits[1] - 0.8) < 0.001
+    assert std.f32.abs(waits[2] - 1.6) < 0.001 && std.f32.abs(waits[3] - 2.4) < 0.001
+    assert draw(people, b3).len() == 14 * PERSON_VERTICES
+    for _ in 0..16 { step(mut people, b3, 0.05) }
+    // c0 is in, c1 comes in at about 0.8 seconds, c2 and c3 still wait.
+    assert people[slot_of(people, "c0")].delay == 0.0
+    assert people[slot_of(people, "c1")].delay <= 0.001
+    assert people[slot_of(people, "c2")].delay > 0.5 && people[slot_of(people, "c3")].delay > 1.3
+    assert draw(people, b3).len() == 15 * PERSON_VERTICES
+}
+
+test "leavers stay until the porch, one who comes back turns round, and the building holds between admits" {
+    let people = Vec.filled<Person>(12, enter(NOBODY, 0))
+    let a = member("a", "x", "a", true)
+    let b = member("b", "x", "a", true)
+    let c = member("c", "x", "c", false)
+    admit(mut people, [a.clone(), b.clone(), c.clone()], 7)
+    let opening = building_of(people)
+    let kb = slot_of(people, "b")
+    let kc = slot_of(people, "c")
+    let b_before = people[kb]
+    let c_before = people[kc]
+
+    admit(mut people, [a.clone()], 8)
+    let after_leave = building_of(people)
+    assert after_leave == opening
+    assert people[kb].leaving && !people[kb].gone && people[kb].place == b_before.place
+    assert people[kc].leaving && people[kc].place == c_before.place
+    assert draw(people, after_leave).len() == 3 * PERSON_VERTICES
+    let start_b = people[kb].spot
+    for _ in 0..12 { step(mut people, after_leave, 0.05) }
+    assert !people[kb].gone && !at_spot(people[kb].spot, start_b)
+    // b comes back while walking out: same character and desk, turns around.
+    admit(mut people, [a.clone(), b.clone()], 9)
+    assert people[kb].thread == thread_key("b") && !people[kb].leaving
+    assert people[kb].character == b_before.character && people[kb].place == b_before.place
+    let back = building_of(people)
+    for _ in 0..6000 {
+        step(mut people, back, 0.05)
+        if at_spot(people[kb].spot, own_desk(back, people[kb])) && people[kb].seated == 1.0 { break }
+    }
+    assert at_spot(people[kb].spot, own_desk(back, people[kb])) && people[kb].seated == 1.0
+    // c keeps leaving and is gone at the porch, still holding a place until the next admit.
+    for _ in 0..6000 {
+        step(mut people, back, 0.05)
+        if people[kc].gone { break }
+    }
+    assert people[kc].gone && at_spot(people[kc].spot, porch_spot(back))
+    assert building_of(people) == back
+    assert room_at(back, people[kc].spot) is .None
+    // Before c leaves for good, d arrives and waits outside, then leaves before coming in: forgotten.
+    let d = member("d", "x", "d", true)
+    let e = member("e", "x", "e", true)
+    admit(mut people, [a.clone(), b.clone(), d.clone(), e.clone()], 10)
+    let kd = slot_of(people, "d")
+    let ke = slot_of(people, "e")
+    assert people[ke].delay > 0.0
+    admit(mut people, [a.clone(), b.clone(), d.clone()], 11)
+    assert people[ke].thread != thread_key("e")
+    let b_after = building_of(people)
+    for _ in 0..2000 { step(mut people, b_after, 0.05) }
+    assert building_of(people) == b_after
+    assert people[kd].thread == thread_key("d")
+}
+
+priv fn spots_by_thread(people: [Person]) -> Vec<(u64, Spot)> {
+    let out: Vec<(u64, Spot)> = []
+    for p in people { if p.thread != NOBODY { out.push((p.thread, p.spot)) } }
+    out
+}
+
+priv fn check_kept(people: [Person], old: Vec<(u64, Spot)>, before: Building, after: Building) {
+    for p in people {
+        if p.thread == NOBODY { continue }
+        let old_spot = old_spot_of(old, p.thread)
+        if old_spot is .None { continue }
+        let was = old_spot ?? p.spot
+        let old_room = room_at(before, was)
+        if old_room is .Some(number) && has_room(after, number) {
+            let old_r = before.rooms[room_index(before, number)]
+            let new_r = after.rooms[room_index(after, number)]
+            let old_x = was.x - old_r.left.to_f32()
+            let old_z = was.z - old_r.far.to_f32()
+            let new_x = p.spot.x - new_r.left.to_f32()
+            let new_z = p.spot.z - new_r.far.to_f32()
+            assert std.f32.abs(old_x - new_x) < 0.002 && std.f32.abs(old_z - new_z) < 0.002
+        } else {
+            assert at_spot(p.spot, was)
+        }
+    }
+}
+
+priv fn old_spot_of(old: Vec<(u64, Spot)>, thread: u64) -> Option<Spot> {
+    for pair in old { if pair.0 == thread { return .Some(pair.1) } }
+    .None
+}
+
+priv fn check_limited_steps(people: Vec<Person>, b: Building, count: u64, dt: f32) {
+    let copy = people.clone()
+    for _ in 0..count {
+        let before: Vec<Spot> = []
+        for p in copy { before.push(p.spot) }
+        step(mut copy, b, dt)
+        for i in 0..copy.len() {
+            if copy[i].thread == NOBODY { continue }
+            let moved = std.f32.hypot(copy[i].spot.x - before[i].x, copy[i].spot.z - before[i].z)
+            assert moved <= SPEED * dt + 0.003
+        }
+    }
+}
+
+test "idle people take a few steps nearby now and then, and come back" {
+    let people = Vec.filled<Person>(12, enter(NOBODY, 0))
+    let members: Vec<Member> = []
+    for i in 0..4 { members.push(member("i$i", "p$i", "i$i", false)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let homes: Vec<Spot> = []
+    for p in people {
+        if p.thread != NOBODY { homes.push(break_place(b, p.break_slot).spot) }
+    }
+    let left = Vec.filled<u64>(4, 0)
+    let came_back = Vec.filled<u64>(4, 0)
+    let first_move = Vec.filled<u64>(4, 0)
+    let most_away: f32 = 0.0
+    let most_moving = 0u64
+    for tick in 0..3000 {
+        step(mut people, b, 0.05)
+        let moving = 0u64
+        for i in 0..4 {
+            let p = people[i]
+            if p.thread == NOBODY { continue }
+            let away = std.f32.hypot(p.spot.x - homes[i].x, p.spot.z - homes[i].z)
+            if away > 0.05 {
+                if left[i] == 0 {
+                    left[i] = 1
+                    first_move[i] = tick
+                }
+                if away > most_away { most_away = away }
+                if p.gait > 0.0 || p.seated < 1.0 { moving += 1 }
+            } else if left[i] == 1 {
+                came_back[i] = 1
+            }
+        }
+        if moving > most_moving { most_moving = moving }
+    }
+    for i in 0..4 { assert left[i] == 1 && came_back[i] == 1 }
+    assert most_away < 4.5
+    let together = first_move[0] == first_move[1] && first_move[1] == first_move[2] && first_move[2] == first_move[3]
+    assert !together
+    assert most_moving > 0
+}
+
+test "when all places are taken a newcomer waits until someone has gone" {
+    let people = Vec.filled<Person>(2, enter(NOBODY, 0))
+    let a = member("a", "x", "a", true)
+    let b = member("b", "x", "b", true)
+    let c = member("c", "x", "c", true)
+    admit(mut people, [a.clone(), b.clone()], 7)
+    admit(mut people, [a.clone(), b.clone(), c.clone()], 8)
+    for p in people { assert p.thread != thread_key("c") }
+    admit(mut people, [a.clone()], 9)
+    // b is still leaving, so c still waits.
+    admit(mut people, [a.clone(), c.clone()], 10)
+    for p in people { assert p.thread != thread_key("c") }
+    let b_room = building_of(people)
+    for _ in 0..4000 { step(mut people, b_room, 0.05) }
+    admit(mut people, [a.clone(), c.clone()], 11)
+    let c_now = person(people, "c")
+    assert c_now.thread == thread_key("c") && c_now.delay == 0.0
+}
+
+test "a change of building moves people with their room, never jumps" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let a = member("a", "x", "a", true)
+    let i = member("i", "x", "i", false)
+    let boss = pinned("boss", true)
+    admit(mut people, [a.clone(), i.clone(), boss.clone()], 7)
+    let b0 = building_of(people)
+    for _ in 0..20 { step(mut people, b0, 0.05) }
+    // An island appears while people walk: everyone keeps their place in their room.
+    let b1 = member("b1", "y", "b1", true)
+    let old = spots_by_thread(people)
+    admit(mut people, [a.clone(), i.clone(), boss.clone(), b1.clone()], 8)
+    let b1_building = building_of(people)
+    check_kept(people, old, b0, b1_building)
+    // Pin an idle person while they walk to the break room.
+    let i_work = member("i", "x", "i", true)
+    admit(mut people, [a.clone(), i_work.clone(), boss.clone(), b1.clone()], 9)
+    let b2 = building_of(people)
+    for _ in 0..8 { step(mut people, b2, 0.05) }
+    let old2 = spots_by_thread(people)
+    admit(mut people, [a.clone(), pinned("i", true), boss.clone(), b1.clone()], 10)
+    let b3 = building_of(people)
+    check_kept(people, old2, b2, b3)
+    check_limited_steps(people, b3, 10, 0.05)
+    // Unpin a pinned newcomer while they walk in from the porch: they stay on the floor where they are.
+    let wp = pinned("wp", true)
+    admit(mut people, [a.clone(), pinned("i", true), boss.clone(), b1.clone(), wp.clone()], 11)
+    let b4 = building_of(people)
+    for _ in 0..12 { step(mut people, b4, 0.05) }
+    let old3 = spots_by_thread(people)
+    admit(mut people, [a.clone(), member("i", "x", "i", true), boss.clone(), b1.clone(), member("wp", "x", "wp", true)], 12)
+    let b5 = building_of(people)
+    check_kept(people, old3, b4, b5)
+    check_limited_steps(people, b5, 10, 0.05)
+    // A larger break room appears while people walk and rest: its old places stay where they were.
+    let old4 = spots_by_thread(people)
+    let crowd: Vec<Member> = [a.clone(), member("i", "x", "i", true), boss.clone(), b1.clone(), member("wp", "x", "wp", true)]
+    for n in 0..12 { crowd.push(member("m$n", "z", "m$n", false)) }
+    admit(mut people, crowd, 13)
+    let b6 = building_of(people)
+    assert b6.rooms[room_index(b6, BREAK_ROOM)].break_places >= 16
+    check_kept(people, old4, b5, b6)
+    check_limited_steps(people, b6, 20, 0.05)
+    // Another office appears.
+    let old5 = spots_by_thread(people)
+    let more = crowd.clone()
+    more.push(pinned("new_boss", false))
+    admit(mut people, more, 14)
+    let b7 = building_of(people)
+    assert b7.rooms.len() > b6.rooms.len()
+    check_kept(people, old5, b6, b7)
+    check_limited_steps(people, b7, 10, 0.05)
+}
+
+test "256 idle people rest in the break room, all places different" {
+    let people = Vec.filled<Person>(256, enter(NOBODY, 0))
+    let members: Vec<Member> = []
+    for i in 0..256 { members.push(member("i$i", "p$i", "i$i", false)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let br = b.rooms[room_index(b, BREAK_ROOM)]
+    assert br.break_places >= 256 && br.break_places == 256
+    let slots: Vec<u32> = []
+    let places: Vec<Spot> = []
+    let net = ways(b)
+    for p in people {
+        assert p.thread != NOBODY && p.delay == 0.0 && !p.gone
+        assert p.break_slot != NO_BREAK && !slots.contains(p.break_slot)
+        slots.push(p.break_slot)
+        assert room_at(b, p.spot) is .Some(BREAK_ROOM)
+        assert on_network(net, p.spot)
+        for other in places {
+            assert std.f32.hypot(p.spot.x - other.x, p.spot.z - other.z) >= 0.5
+        }
+        places.push(p.spot)
+    }
+    assert draw(people, b).len() == 256 * PERSON_VERTICES
+    for _ in 0..2000 { step(mut people, b, 0.05) }
+    let net_after = ways(b)
+    for p in people {
+        assert p.thread != NOBODY && !p.gone
+        assert room_at(b, p.spot) is .Some(BREAK_ROOM)
+        assert on_network(net_after, p.spot)
+    }
+}
+
+test "256 working people settle at their desks" {
+    let people = Vec.filled<Person>(256, enter(NOBODY, 0))
+    let members: Vec<Member> = []
+    for i in 0..256 { members.push(member("w$i", "p$i", "w$i", true)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let places: Vec<Place> = []
+    for p in people {
+        assert p.thread != NOBODY && p.seated == 1.0 && p.delay == 0.0
+        assert !places.contains(p.place)
+        places.push(p.place)
+        assert at_spot(p.spot, own_desk(b, p))
+    }
+    assert draw(people, b).len() == 256 * PERSON_VERTICES
+    for _ in 0..100 { step(mut people, b, 0.05) }
+    for p in people { assert p.seated == 1.0 && at_spot(p.spot, own_desk(b, p)) }
+}
+
+test "256 pinned people sit at their own office desks" {
+    let people = Vec.filled<Person>(256, enter(NOBODY, 0))
+    let members: Vec<Member> = []
+    for i in 0..256 { members.push(pinned("p$i", false)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    assert b.rooms.len() == 258
+    let spots: Vec<Spot> = []
+    for p in people {
+        assert p.thread != NOBODY && p.place.office && p.break_slot == NO_BREAK && p.seated == 1.0
+        assert at_spot(p.spot, own_desk(b, p))
+        assert room_at(b, p.spot) is .Some(number) && number == p.place.room
+        for other in spots {
+            assert std.f32.abs(p.spot.x - other.x) > 0.01 || std.f32.abs(p.spot.z - other.z) > 0.01
+        }
+        spots.push(p.spot)
+    }
+    assert draw(people, b).len() == 256 * PERSON_VERTICES
+    for _ in 0..1000 { step(mut people, b, 0.05) }
+    for p in people { assert p.seated == 1.0 && at_spot(p.spot, own_desk(b, p)) }
+}
+
+test "256 later newcomers all come in and reach their break places" {
+    let people = Vec.filled<Person>(256, enter(NOBODY, 0))
+    admit(mut people, [], 6)
+    let members: Vec<Member> = []
+    for i in 0..256 { members.push(member("l$i", "p", "l$i", false)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let net = ways(b)
+    let last_delay = 255.0 * ENTER_GAP
+    for _ in 0..2200 { step(mut people, b, 0.2) }
+    let arrived = 0u64
+    for p in people {
+        assert p.thread != NOBODY && !p.gone && p.delay == 0.0
+        assert room_at(b, p.spot) is .Some(BREAK_ROOM)
+        assert on_network(net, p.spot)
+        arrived += 1
+    }
+    assert arrived == 256 && last_delay > 200.0
+}
+
+test "who works sits at their desk, idle people rest, and nobody shares a place" {
+    for round in [(3u64, 3u64, 2u64), (2, 4, 2), (4, 4, 3), (12, 28, 9), (1, 9, 4), (0, 5, 1), (5, 5, 7)] {
+        let (working, resting, leads) = round
+        let people = Vec.filled<Person>(40, enter(NOBODY, 0))
         let members: Vec<Member> = []
         for i in 0..working + resting {
             let works = i < working
-            if i % 5 == 4 { members.push(pinned("t$i", works)) } else { members.push(member("t$i", "p${i % 3}", "t${i % leads}", works)) }
+            if i % 5 == 4 {
+                members.push(pinned("t$i", works))
+            } else {
+                members.push(member("t$i", "p${i % 3}", "t${i % leads}", works))
+            }
         }
         admit(mut people, members, 7)
         let b = building_of(people)
         let all = size(b)
-        for second in 0..60 {
+        let net = ways(b)
+        for _ in 0..30 {
             for _ in 0..20 { step(mut people, b, 0.05) }
-            for p in people { assert p.thread == NOBODY || on_the_way(p, b.rooms[room_index(b, p.place.room)]) }
             for v in draw(people, b) {
                 assert std.f32.abs(v.x) < all.x * 0.5 && std.f32.abs(v.z) < all.z * 0.5
                 assert v.y > -0.1 && v.y < all.y
             }
         }
-        let sitting: u64 = 0
         let places: Vec<Place> = []
+        let slots: Vec<u32> = []
         for p in people {
             if p.thread == NOBODY { continue }
             assert !places.contains(p.place)
             places.push(p.place)
-            if p.seated == 1.0 { sitting += 1 }
+            assert on_network(net, p.spot)
+            if p.place.office || p.works {
+                assert at_spot(p.spot, own_desk(b, p)) && p.seated == 1.0
+            }
+            if p.place.office {
+                assert p.break_slot == NO_BREAK
+            } else {
+                assert p.break_slot != NO_BREAK && !slots.contains(p.break_slot)
+                slots.push(p.break_slot)
+                assert p.break_slot < b.rooms[room_index(b, BREAK_ROOM)].break_places.to_u32()
+                if !p.works { assert room_at(b, p.spot) is .Some(BREAK_ROOM) }
+            }
         }
-        assert sitting == working && places.len() == working + resting
+        assert places.len() == working + resting
     }
-}
-
-test "someone without work gets around" {
-    let people = Vec.filled<Person>(1, enter(NOBODY, 0))
-    admit(mut people, [member("a", "x", "a", false)], 7)
-    let b = building_of(people)
-    let seen: Vec<f32> = []
-    for _ in 0..4000 {
-        step(mut people, b, 0.05)
-        if people[0].gait == 0.0 && !seen.contains(people[0].spot.z) { seen.push(people[0].spot.z) }
-    }
-    assert seen.len() > 5
-}
-
-test "people stay, leave and come in" {
-    let people = Vec.filled<Person>(3, enter(NOBODY, 0))
-    let a = member("a", "x", "a", true)
-    let b = member("b", "x", "a", true)
-    admit(mut people, [a, b], 7)
-    let room = building_of(people)
-    step(mut people, room, 0.1)
-    let known = people[1]
-    assert people[0].thread == thread_key("a") && known.thread == thread_key("b") && people[2].thread == NOBODY
-
-    // "a" leaves, "b" stops working but keeps their desk, "c" gets the first free one, and there is no room for "e".
-    let away = member("b", "x", "a", false)
-    admit(mut people, [member("c", "x", "a", true), away, member("d", "x", "a", false), member("e", "x", "a", true)], 8)
-    assert people[0].thread == thread_key("c") && people[2].thread == thread_key("d")
-    assert people[0].place.seat == 0 && people[1].place == known.place && people[2].place.seat == 2
-    assert people[1].thread == known.thread && people[1].character == known.character
-    assert people[0].works && !people[1].works && people[1].seated == 1.0 && people[2].seated == 0.0
-
-    admit(mut people, [], 9)
-    for p in people { assert p.thread == NOBODY }
 }
 
 test "every lead sits with its own executors on its own island" {
@@ -707,31 +1459,11 @@ test "an executor that starts a subagent gets a new island and walks there" {
     assert exec.spot.x == spot.x && exec.spot.z == spot.z
     assert person(people, "sub").place.island == exec.place.island
     let b = building_of(people)
-    let desk = own_desk(exec, b.rooms[0])
+    let desk = own_desk(b, exec)
     assert exec.spot.x != desk.x || exec.spot.z != desk.z
     for _ in 0..1000 { step(mut people, b, 0.05) }
     let there = person(people, "exec")
     assert there.spot.x == desk.x && there.spot.z == desk.z && there.seated == 1.0
-}
-
-test "a mover whose spot is outside a smaller room moves the shortest way inside" {
-    let people = Vec.filled<Person>(12, enter(NOBODY, 0))
-    admit(mut people, [
-        member("a", "p", "a", true), member("b", "p", "b", true), member("c", "p", "c", true),
-        member("d", "p", "d", true), pinned("p", true), member("e", "p", "p", true),
-    ], 7)
-    let before = person(people, "e")
-    assert before.place.island == 4
-    assert std.f32.abs(before.spot.x - 6.62) < 1e-4 && std.f32.abs(before.spot.z - 1.5) < 1e-4
-    admit(mut people, [
-        member("a", "p", "a", true), member("c", "p", "c", true), member("d", "p", "d", true), pinned("p", true),
-        member("e", "p", "e", true), member("s", "p", "e", true),
-    ], 8)
-    let r = building_of(people).rooms[0]
-    let e = person(people, "e")
-    assert r.columns == 2
-    assert e.place.island == 1
-    assert std.f32.abs(e.spot.x - 5.62) < 1e-4 && std.f32.abs(e.spot.z - 1.5) < 1e-4
 }
 
 test "a lead whose last executor leaves keeps its island" {
@@ -742,7 +1474,8 @@ test "a lead whose last executor leaves keeps its island" {
     let lead = person(people, "lead")
     assert lead.place == before
     assert lead.place.island == before.island && lead.place.seat == before.seat
-    assert person(people, "exec").thread == NOBODY
+    let exec = person(people, "exec")
+    assert exec.thread != NOBODY && exec.leaving
 }
 
 test "a pinned thread's subagent that leads a team sits on its own island" {

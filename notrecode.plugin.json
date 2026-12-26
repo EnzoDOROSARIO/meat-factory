@@ -1,7 +1,7 @@
 {
   "id": "meat-factory",
   "name": "Meat factory",
-  "description": "Every working or pinned agent, as a person walking around an office.",
+  "description": "Every working or pinned agent, as a person at their desk, in an office or in the break room, drawn in an office.",
   "version": "0.1.0",
   "entry": "plugin/meat-factory.plugin.ts",
   "capabilities": {
