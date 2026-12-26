@@ -504,24 +504,39 @@ priv fn admit_gaps(b: Building, x: f32) -> Vec<AdmitGap> {
     out
 }
 
-priv fn admit_gap_index(b: Building, x: f32, z: f32) -> Option<u64> {
-    let spans = admit_gaps(b, x)
-    let eps = 0.001
-    for i in 0..spans.len() {
-        if z >= spans[i].low - eps && z <= spans[i].high + eps { return .Some(i) }
+priv fn admit_meeting_rows(b: Building) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for r in b.rooms {
+        if is_meeting_room(r.number) && !rows.contains(r.far) { rows.push(r.far) }
     }
-    .None
+    rows.sort()
+    rows
 }
 
 priv fn admit_shifted_open(before: Building, after: Building, spot: Spot) -> Spot {
-    let x = std.f32.clamp(spot.x, 0.0, after.width.to_f32())
-    if admit_gap_index(before, x, spot.z) is .Some(index) {
-        let old_spans = admit_gaps(before, x)
-        let new_spans = admit_gaps(after, x)
-        if index < new_spans.len() {
-            let dz = new_spans[index].low - old_spans[index].low
-            return admit_moved(spot, spot.x, spot.z + dz)
+    admit_shifted_open_ways(before, after, ways(after), spot)
+}
+
+priv fn admit_shifted_open_ways(before: Building, after: Building, after_ways: Ways, spot: Spot) -> Spot {
+    if spot_on_ways(after_ways, spot) { return spot }
+    let eps: f32 = 0.005
+    let old_rows = admit_meeting_rows(before)
+    let new_rows = admit_meeting_rows(after)
+    for i in 0..old_rows.len() {
+        let line = old_rows[i].to_f32() + MEETING_DEPTH.to_f32() + FAR_ROW
+        if std.f32.abs(spot.z - line) < eps && i < new_rows.len() {
+            let at = new_rows[i].to_f32() + MEETING_DEPTH.to_f32() + FAR_ROW
+            return admit_moved(spot, spot.x, at)
         }
+    }
+    let old_break = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
+    let new_break = after.rooms[room_index(after, BREAK_ROOM_NUMBER)]
+    let old_break_line = old_break.far.to_f32() + old_break.depth.to_f32() + FAR_ROW
+    let new_break_line = new_break.far.to_f32() + new_break.depth.to_f32() + FAR_ROW
+    let under_break = spot.x >= old_break.left.to_f32() - 0.001 &&
+        spot.x <= (old_break.left + old_break.width).to_f32() + 0.001
+    if std.f32.abs(spot.z - old_break_line) < eps && (old_break.depth > OFFICE_SIZE || under_break) {
+        return admit_moved(spot, spot.x, new_break_line)
     }
     spot
 }
@@ -822,8 +837,19 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                     if people[i].seated > 0.0 && !at_spot(moved, old_spot) { people[i].seated = 0.0 }
                 }
             } else {
-                let hit = nearest_way_point(after, after_ways, old_spot, .None)
-                moved = admit_moved(old_spot, hit.x, hit.z)
+                let old_r = before.rooms[room_index(before, number)]
+                if old_r.office {
+                    let door = Spot {
+                        x: old_r.left.to_f32() + LEFT_MARGIN,
+                        z: old_r.far.to_f32() + old_r.depth.to_f32() + FAR_ROW,
+                        heading: old_spot.heading,
+                    }
+                    let hit = nearest_way_point(after, after_ways, door, .None)
+                    moved = admit_moved(old_spot, hit.x, hit.z)
+                } else {
+                    let hit = nearest_way_point(after, after_ways, old_spot, .None)
+                    moved = admit_moved(old_spot, hit.x, hit.z)
+                }
                 if people[i].seated > 0.0 && !at_spot(moved, old_spot) { people[i].seated = 0.0 }
             }
         } else if building_changed {
@@ -832,7 +858,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                 let new_door = building_door(after)
                 moved = Spot { x: old_spot.x, z: old_spot.z + new_door.z - old_door.z, heading: old_spot.heading }
             } else {
-                let shifted = admit_shifted_open(before, after, old_spot)
+                let shifted = admit_shifted_open_ways(before, after, after_ways, old_spot)
                 if spot_on_ways(after_ways, shifted) {
                     moved = admit_moved(old_spot, shifted.x, shifted.z)
                 } else {

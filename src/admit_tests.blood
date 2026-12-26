@@ -229,7 +229,7 @@ test "people standing in the break room stay near when the columns change" {
     assert std.f32.hypot(now.spot.x - old_spot.x, now.spot.z - old_spot.z) < 1.5
 }
 
-test "an unpinned person put out of an office stands on the way nearest to where they were" {
+test "an unpinned person put out of an office stands on the way nearest to its old door" {
     let people = admit_people(12)
     let a = pinned("a", true)
     let b = pinned("b", true)
@@ -237,17 +237,22 @@ test "an unpinned person put out of an office stands on the way nearest to where
     let before = building_of(people)
     let pa = person(people, "a")
     let old_spot = pa.spot
+    let old_room = before.rooms[room_index(before, pa.place.room)]
+    let old_door = Spot {
+        x: old_room.left.to_f32() + LEFT_MARGIN,
+        z: old_room.far.to_f32() + old_room.depth.to_f32() + FAR_ROW,
+        heading: 0.0,
+    }
     admit(mut people, [member("a", "p", "a", true), pinned("b", true)], 8)
     let after = building_of(people)
     let now = person(people, "a")
     let pb = person(people, "b")
     assert !now.place.office
-    let expected = nearest_way_point(after, ways(after), old_spot, .None)
+    let expected = nearest_way_point(after, ways(after), old_door, .None)
     assert at_spot(now.spot, expected)
     assert !at_spot(now.spot, old_spot)
     assert spot_on_ways(ways(after), now.spot)
     assert std.f32.hypot(now.spot.x - own_desk(after, pb).x, now.spot.z - own_desk(after, pb).z) > 0.1
-    let _ = before
 }
 
 test "visitors and their errands survive a round where nothing changes for them" {

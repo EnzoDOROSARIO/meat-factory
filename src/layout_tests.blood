@@ -633,3 +633,89 @@ test "people whose seat only shifts with the break area stay seated when a secon
     }
     assert checked == 6
 }
+
+test "pin of a second and of a third office with a person in the corridor below the break area: they do not move" {
+    let people = Vec.filled<Person>(100, enter(NOBODY, 0))
+    let base: Vec<Member> = [pinned("p0", true)]
+    for k in 0..60u32 { base.push(member("i$k", "p", "team", false)) }
+    admit(mut people, base.clone(), 7)
+    let walker = slot_of(people, "i0")
+    let before = building_of(people)
+    assert before.rooms[room_index(before, BREAK_ROOM_NUMBER)].depth == 12
+    let at = Spot { x: 5.0, z: 12.78, heading: 0.0 }
+    people[walker].spot = at
+    people[walker].seated = 0.0
+    people[walker].goal = at
+    people[walker].corner = at
+    people[walker].has_corner = false
+    people[walker].goal_kind = GOAL_STROLL
+    people[walker].errand = Goal.Own
+    assert room_at(before, at) is .None
+    assert spot_on_ways(ways(before), at)
+    let second = base.clone()
+    second.push(pinned("p1", true))
+    admit(mut people, second, 8)
+    let b2 = building_of(people)
+    assert layout_near_spot(people[walker].spot, at)
+    assert spot_on_ways(ways(b2), people[walker].spot)
+    let third = second.clone()
+    third.push(pinned("p2", true))
+    admit(mut people, third, 9)
+    let b3 = building_of(people)
+    assert layout_near_spot(people[walker].spot, at)
+    assert spot_on_ways(ways(b3), people[walker].spot)
+}
+
+test "unpin of the third office with a person in the meeting corridor: they stand in the meeting corridor of the new building" {
+    let people = Vec.filled<Person>(100, enter(NOBODY, 0))
+    let base: Vec<Member> = [pinned("p0", true), pinned("p1", true), pinned("p2", true)]
+    for k in 0..60u32 { base.push(member("i$k", "p", "team", false)) }
+    admit(mut people, base, 7)
+    let walker = slot_of(people, "i0")
+    let before = building_of(people)
+    assert before.rooms[room_index(before, BREAK_ROOM_NUMBER)].depth == 12
+    let at = Spot { x: 2.0, z: 7.78, heading: 0.0 }
+    people[walker].spot = at
+    people[walker].seated = 0.0
+    people[walker].goal = at
+    people[walker].corner = at
+    people[walker].has_corner = false
+    people[walker].goal_kind = GOAL_STROLL
+    people[walker].errand = Goal.Own
+    assert room_at(before, at) is .None
+    assert spot_on_ways(ways(before), at)
+    let after_members: Vec<Member> = [pinned("p0", true), pinned("p1", true), member("p2", "p", "team", false)]
+    for k in 0..60u32 { after_members.push(member("i$k", "p", "team", false)) }
+    admit(mut people, after_members, 8)
+    let after = building_of(people)
+    let expected = Spot { x: 2.0, z: 16.78, heading: 0.0 }
+    assert layout_near_spot(people[walker].spot, expected)
+    assert spot_on_ways(ways(after), people[walker].spot)
+}
+
+test "unpin of the only office with its person at the desk: they end within 1 unit of the old door" {
+    let people = Vec.filled<Person>(80, enter(NOBODY, 0))
+    let base: Vec<Member> = [pinned("p0", true)]
+    for k in 0..40u32 { base.push(member("i$k", "p", "team", false)) }
+    admit(mut people, base, 7)
+    let idx = slot_of(people, "p0")
+    let before = building_of(people)
+    assert before.rooms[room_index(before, BREAK_ROOM_NUMBER)].depth == 12
+    let old_place = people[idx].place
+    assert old_place.office
+    assert layout_near_spot(people[idx].spot, desk_in_building(before, old_place))
+    let old_room = before.rooms[room_index(before, old_place.room)]
+    let old_door = Spot {
+        x: old_room.left.to_f32() + LEFT_MARGIN,
+        z: old_room.far.to_f32() + old_room.depth.to_f32() + FAR_ROW,
+        heading: 0.0,
+    }
+    let after_members: Vec<Member> = [member("p0", "p", "team", false)]
+    for k in 0..40u32 { after_members.push(member("i$k", "p", "team", false)) }
+    admit(mut people, after_members, 8)
+    let after = building_of(people)
+    let now = people[idx]
+    let away = std.f32.hypot(now.spot.x - old_door.x, now.spot.z - old_door.z)
+    assert away < 1.0
+    assert spot_on_ways(ways(after), now.spot)
+}
