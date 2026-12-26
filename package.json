@@ -5,7 +5,8 @@
   "description": "A NOTREcode plugin: every agent is a little person in an office with desks, glass offices against the far wall and an open break area, drawn with WebGL from Blood.",
   "type": "module",
   "scripts": {
-    "build": "node scripts/build.ts"
+    "build": "node scripts/build.ts",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=24"
