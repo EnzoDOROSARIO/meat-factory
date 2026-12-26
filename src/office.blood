@@ -359,9 +359,10 @@ priv fn island_projects(members: [Member]) -> Vec<str> {
     projects
 }
 
-/// A project's name and its colour, one of `COLORS`, for the signs above its islands and the rugs below them.
+/// The islands of one project, or those without a project: the project's name, if any, and the colour, below `COLORS`,
+/// of their signs and rugs.
 @derive(Eq)
-pub struct Sign { text: str, color: u64, islands: Vec<u32> }
+pub struct Sign { text: Option<str>, color: u64, islands: Vec<u32> }
 
 pub const COLORS: u64 = 8
 
@@ -369,7 +370,6 @@ pub const COLORS: u64 = 8
 /// `projects` has the same.
 priv fn project_name(project: str, projects: Vec<str>) -> str {
     let parts = path_parts(project)
-    if parts.is_empty() { return "No project" }
     let name = parts[parts.len() - 1].clone()
     for other in projects {
         let its = path_parts(other)
@@ -380,13 +380,19 @@ priv fn project_name(project: str, projects: Vec<str>) -> str {
     name
 }
 
+priv fn project_text(project: str, projects: Vec<str>) -> Option<str> {
+    if path_parts(project).is_empty() { return .None }
+    .Some(project_name(project, projects))
+}
+
 priv fn path_parts(path: str) -> Vec<str> {
     let parts: Vec<str> = []
     for part in path.split("/") { if part != "" { parts.push(part.clone()) } }
     parts
 }
 
-/// The signs of the open space, one for every project.
+/// One `Sign` for every project with an island in the open space, and one without `text` for the islands without a
+/// project.
 pub fn signs_of(b: Building, people: [Person], members: [Member]) -> Vec<Sign> {
     let projects = island_projects(members)
     let homes: Vec<u64> = []
@@ -405,12 +411,26 @@ pub fn signs_of(b: Building, people: [Person], members: [Member]) -> Vec<Sign> {
             while colors.len() < COLORS && colors.contains(color) { color = (color + 1) % COLORS }
             shown.push(home)
             colors.push(color)
-            signs.push(Sign { text: project_name(projects[member], projects), color: color, islands: [island] })
+            signs.push(Sign { text: project_text(projects[member], projects), color: color, islands: [island] })
         } else {
             signs[sign].islands.push(island)
         }
     }
     signs
+}
+
+priv fn sign_places(signs: [Sign]) -> Vec<Option<u64>> {
+    let places: Vec<Option<u64>> = []
+    let place = 0u64
+    for sign in signs {
+        if sign.text.is_some() && place < SIGNS {
+            places.push(.Some(place))
+            place += 1
+        } else {
+            places.push(.None)
+        }
+    }
+    places
 }
 
 pub fn admit(mut people: [Person], members: [Member], seed: u32) {
@@ -1580,7 +1600,7 @@ test "who works sits at their desk, idle people rest, and nobody shares a place"
     }
 }
 
-test "every island has a sign with its project's name, and the offices have none" {
+test "islands with a project have a sign with its name, one without has no name, and the offices have none" {
     let people = Vec.filled<Person>(9, enter(NOBODY, 0))
     let members = [
         member("a", "/home/me/shop", "a", true), member("b", "/home/me/shop", "a", true), pinned("c", true),
@@ -1588,18 +1608,41 @@ test "every island has a sign with its project's name, and the offices have none
     ]
     admit(mut people, members, 7)
     let texts: Vec<str> = []
+    let unnamed: Vec<u64> = []
     let islands: Vec<u32> = []
     let colors: Vec<u64> = []
     for sign in signs_of(building_of(people), people, members) {
-        texts.push(sign.text.clone())
+        if sign.text is .Some(text) {
+            texts.push(text.clone())
+        } else {
+            unnamed.push(sign.color)
+        }
         assert !colors.contains(sign.color) && sign.color < COLORS
         colors.push(sign.color)
         for island in sign.islands { islands.push(island) }
     }
     texts.sort()
     islands.sort()
-    assert std.text.join(texts, ", ") == "No project, me/shop, work/shop"
+    assert std.text.join(texts, ", ") == "me/shop, work/shop"
+    assert unnamed.len() == 1
+    assert colors.len() == 3
     assert islands.len() == 4
+}
+
+test "a group without a name takes no place in the sign texture" {
+    let signs: Vec<Sign> = [Sign { text: .None, color: 0, islands: [0] }]
+    for n in 0..SIGNS {
+        signs.push(Sign { text: .Some("p$n"), color: (n + 1) % COLORS, islands: [(n + 1).to_u32()] })
+    }
+    let places = sign_places(signs)
+    assert places.len() == SIGNS + 1
+    assert places[0] is .None
+    for n in 0..SIGNS {
+        match places[n + 1] {
+            .Some(place) => assert place == n,
+            .None => assert false,
+        }
+    }
 }
 
 test "signs are beside each other in the texture, not on the characters or the white cell" {

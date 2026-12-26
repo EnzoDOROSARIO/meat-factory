@@ -168,17 +168,23 @@ priv fn load_kit() -> Kit needs { Page } {
     }
 }
 
-/// Writes the signs in the characters' texture, where `sign_corner` says. Gives how many texels each one's text takes.
-priv fn upload_signs(signs: [Sign]) -> Vec<f32> needs { WebGl } {
+priv fn upload_signs_and_measure_texts(signs: [Sign]) -> Vec<f32> needs { WebGl } {
     let written: Vec<f32> = []
+    let places = sign_places(signs)
     let pixels = CELL_PIXELS.to_f32() / CELL_SIZE
-    for n in 0..std.num.min(signs.len(), SIGNS) {
-        let at = sign_corner(n)
-        let width = WebGl.texture_text(
-            TEXTURE_2D, (at.x * pixels).to_u32(), (at.y * pixels).to_u32(), (SIGN_WIDTH * pixels).to_u32(),
-            (SIGN_HEIGHT * pixels).to_u32(), signs[n].text,
-        )
-        written.push(width.to_f32() / pixels)
+    for n in 0..signs.len() {
+        let width: f32 = 0.0
+        if places[n] is .Some(place) {
+            if signs[n].text is .Some(text) {
+                let at = sign_corner(place)
+                let written_width = WebGl.texture_text(
+                    TEXTURE_2D, (at.x * pixels).to_u32(), (at.y * pixels).to_u32(), (SIGN_WIDTH * pixels).to_u32(),
+                    (SIGN_HEIGHT * pixels).to_u32(), text,
+                )
+                width = written_width.to_f32() / pixels
+            }
+        }
+        written.push(width)
     }
     WebGl.generate_mipmap(TEXTURE_2D)
     written
@@ -188,7 +194,11 @@ priv fn upload_signs(signs: [Sign]) -> Vec<f32> needs { WebGl } {
 priv fn signs_key(signs: [Sign]) -> u64 {
     let texts: Vec<str> = []
     for sign in signs {
-        texts.push("${sign.color} ${sign.text}")
+        if sign.text is .Some(text) {
+            texts.push("${sign.color} $text")
+        } else {
+            texts.push("${sign.color}")
+        }
         for island in sign.islands { texts.push("$island") }
     }
     thread_key(std.text.join(texts, "\n"))
@@ -196,7 +206,7 @@ priv fn signs_key(signs: [Sign]) -> u64 {
 
 /// Furnishes the building; that stays in the GPU's memory until the desks, the offices or the signs change.
 priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, Page } {
-    let written = upload_signs(signs)
+    let written = upload_signs_and_measure_texts(signs)
     office.signs = signs_key(signs)
     let furniture = furnish(load_kit(), b, signs, written)
     office.solid_vertices = furniture.solid.len().to_u32()

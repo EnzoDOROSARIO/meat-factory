@@ -12,8 +12,8 @@ whole office again.
   parent without a project counts as another project); otherwise it sits at its direct parent's, and a thread without a
   project stays with its parent. One that has started subagents keeps its own island while it stays in the office,
   unless it gets pinned. The rug under an island has the project's colour, in one of two shades so that neighbours
-  differ, and a sign above it says the project's name. Every island has an aisle on its left and on its right; islands
-  of one project stand near each other when there is space.
+  differ, and a sign above it says the project's name when it has one; an island without a project has no sign. Every
+  island has an aisle on its left and on its right; islands of one project stand near each other when there is space.
 - A pinned thread sits in its own office behind glass walls, without a sign. Its direct subagents that lead no island of
   their own share an island in the open space when they are of the same project.
 - A hall runs along the left wall from the far wall to the one door, tying it to every corridor. The break room stands

@@ -292,7 +292,7 @@ priv fn put_sign(mut out: Vec<Vertex>, b: Building, island: u64, n: u64, written
     put_block(mut out, Stance { x: s.x, z: s.z, sin: 0.0, cos: 1.0 }, -0.006, -0.006, top * UNIT, vec3(0.012, (WALL_HEIGHT - top) * UNIT, 0.012), FRAME_COLOR)
 }
 
-/// The building without its people. Sign `n` of the texture is `signs[n]`, and its text takes `written[n]` texels.
+/// The building without its people. The text of `signs[n]` takes `written[n]` texels.
 pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furniture {
     let out = Furniture { solid: [], glass: [] }
     let all = size(b)
@@ -323,12 +323,46 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
     for nook in b.nooks { put_nook(mut out.solid, kit, b, nook) }
     put_open_space(mut out.solid, kit, b, signs)
     put_porch(mut out.solid, b)
-    for n in 0..written.len() {
-        for island in signs[n].islands {
-            put_sign(mut out.solid, b, island.to_u64(), n, written[n], PROJECT_COLORS[signs[n].color])
+    let places = sign_places(signs)
+    for n in 0..signs.len() {
+        if places[n] is .Some(place) {
+            for island in signs[n].islands {
+                put_sign(mut out.solid, b, island.to_u64(), place, written[n], PROJECT_COLORS[signs[n].color])
+            }
         }
     }
     out
+}
+
+priv fn one_corner_model(corner: Corner) -> Model {
+    let corners: Vec<Corner> = [corner]
+    Model { corners: corners }
+}
+
+test "an island without a project keeps its rug and desks, with no plate and no post" {
+    let corner = Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(1.0, 1.0, 1.0),
+    }
+    let kit = Kit {
+        desk: one_corner_model(corner), chair: one_corner_model(corner), screen: one_corner_model(corner),
+        keyboard: one_corner_model(corner), mouse: one_corner_model(corner), wall: one_corner_model(corner),
+        window: one_corner_model(corner), doorway: one_corner_model(corner), open_bookcase: one_corner_model(corner),
+        closed_bookcase: one_corner_model(corner), books: one_corner_model(corner), plant: one_corner_model(corner),
+        cabinet: one_corner_model(corner), coffee_machine: one_corner_model(corner), low_bookcase: one_corner_model(corner),
+        laptop: one_corner_model(corner), lamp: one_corner_model(corner), rug: one_corner_model(corner),
+        sofa: one_corner_model(corner), armchair: one_corner_model(corner),
+    }
+    let people = Vec.filled<Person>(4, enter(NOBODY, 0))
+    let members = [member("a", "/home/me/shop", "a", true)]
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    assert b.rooms[0].islands.len() == 1
+    let bare = furnish(kit, b, [], [])
+    let unnamed = furnish(kit, b, [Sign { text: .None, color: 0, islands: [0] }], [0.0])
+    let named = furnish(kit, b, [Sign { text: .Some("me/shop"), color: 0, islands: [0] }], [100.0])
+    assert unnamed.solid.len() == bare.solid.len() + VERTICES_PER_BOX
+    assert named.solid.len() == unnamed.solid.len() + 6 + VERTICES_PER_BOX
+    assert unnamed.glass.len() == bare.glass.len() && named.glass.len() == bare.glass.len()
 }
 
 test "islands next to each other never share a rug shade" {
