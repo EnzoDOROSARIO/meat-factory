@@ -1,7 +1,7 @@
 export default api => {
   const Message = api.ui.UiSchema.TaggedEnum({
-    Read: { whiteboard: api.Schema.Boolean, boardOn: api.Schema.Boolean },
-    Failed: { source: api.Schema.Literals(['read', 'save']), message: api.Schema.String },
+    Read: { whiteboard: api.Schema.Boolean, boardOn: api.Schema.Boolean, generation: api.Schema.Number },
+    Failed: { source: api.Schema.Literals(['read', 'save']), message: api.Schema.String, generation: api.Schema.Number },
     Refresh: {},
     Toggled: {},
     Saved: { whiteboard: api.Schema.Boolean, boardOn: api.Schema.Boolean },
@@ -14,6 +14,7 @@ export default api => {
     busy: api.Schema.Boolean,
     readError: api.Schema.String,
     saveError: api.Schema.String,
+    generation: api.Schema.Number,
   })
 
   const wordsOf = (error, fallback) => {
@@ -26,24 +27,34 @@ export default api => {
     return fallback
   }
 
-  class Load extends api.ui.Command.Service()('meat-factory-settings/Load', { args: {}, success: Message, mode: 'switch' }) {}
+  class Load extends api.ui.Command.Service()('meat-factory-settings/Load', {
+    args: { generation: api.Schema.Number },
+    success: Message,
+    mode: 'switch',
+  }) {}
   class Poll extends api.ui.Command.Service()('meat-factory-settings/Poll', { args: {}, success: Message, mode: 'switch' }) {}
   class Save extends api.ui.Command.Service()('meat-factory-settings/Save', {
-    args: { whiteboard: api.Schema.Boolean },
+    args: { whiteboard: api.Schema.Boolean, generation: api.Schema.Number },
     success: Message,
     mode: 'switch',
   }) {}
 
   Load.layer = Load.toLayer(
-    api.Effect.succeed(() =>
+    api.Effect.succeed(({ generation }) =>
       api.invoke('meat-factory.options', {}).pipe(
         api.Effect.match({
           onSuccess: value =>
             Message.Read({
               whiteboard: value?.whiteboard === true,
               boardOn: value?.boardOn === true,
+              generation,
             }),
-          onFailure: error => Message.Failed({ source: 'read', message: wordsOf(error, 'Could not read the whiteboard option.') }),
+          onFailure: error =>
+            Message.Failed({
+              source: 'read',
+              message: wordsOf(error, 'Could not read the whiteboard option.'),
+              generation,
+            }),
         }),
       ),
     ),
@@ -52,7 +63,7 @@ export default api => {
     api.Effect.succeed(() => api.Effect.as(api.Effect.sleep('2 seconds'), Message.Refresh())),
   )
   Save.layer = Save.toLayer(
-    api.Effect.succeed(({ whiteboard }) =>
+    api.Effect.succeed(({ whiteboard, generation }) =>
       api.invoke('meat-factory.setOptions', { whiteboard }).pipe(
         api.Effect.match({
           onSuccess: value =>
@@ -60,7 +71,12 @@ export default api => {
               whiteboard: value?.whiteboard === true,
               boardOn: value?.boardOn === true,
             }),
-          onFailure: error => Message.Failed({ source: 'save', message: wordsOf(error, 'Could not change the whiteboard option.') }),
+          onFailure: error =>
+            Message.Failed({
+              source: 'save',
+              message: wordsOf(error, 'Could not change the whiteboard option.'),
+              generation,
+            }),
         }),
       ),
     ),
@@ -121,27 +137,43 @@ export default api => {
     events: Events,
   }).make({
     init: $ =>
-      $.set({ loaded: false, whiteboard: false, boardOn: false, busy: false, readError: '', saveError: '' }).run(Load.make()),
+      $.set({
+        loaded: false,
+        whiteboard: false,
+        boardOn: false,
+        busy: false,
+        readError: '',
+        saveError: '',
+        generation: 0,
+      }).run(Load.make({ generation: 0 })),
     update: {
-      Read: ($, { whiteboard, boardOn }) =>
-        $.evolve({
-          loaded: true,
-          whiteboard: $.model.busy ? $.model.whiteboard : whiteboard,
-          boardOn: $.model.busy ? $.model.boardOn : boardOn,
-          readError: '',
-        }).run(Poll.make()),
-      Failed: ($, { source, message }) =>
+      Read: ($, { whiteboard, boardOn, generation }) =>
+        (generation !== $.model.generation
+          ? $
+          : $.evolve({
+              loaded: true,
+              whiteboard: $.model.busy ? $.model.whiteboard : whiteboard,
+              boardOn: $.model.busy ? $.model.boardOn : boardOn,
+              readError: '',
+            })
+        ).run(Poll.make()),
+      Failed: ($, { source, message, generation }) =>
         (source === 'read'
-          ? $.evolve({ readError: message })
+          ? generation !== $.model.generation
+            ? $
+            : $.evolve({ readError: message })
           : $.evolve({ busy: false, saveError: message })
         ).run(Poll.make()),
-      Refresh: $ => $.run(Load.make()),
+      Refresh: $ => $.run(Load.make({ generation: $.model.generation })),
       Toggled: $ => {
         if ($.model.busy || !$.model.loaded || (!$.model.boardOn && !$.model.whiteboard)) return $
-        return $.evolve({ busy: true, saveError: '' }).run(Save.make({ whiteboard: !$.model.whiteboard }))
+        const generation = $.model.generation + 1
+        return $.evolve({ busy: true, saveError: '', generation }).run(
+          Save.make({ whiteboard: !$.model.whiteboard, generation }),
+        )
       },
       Saved: ($, { whiteboard, boardOn }) =>
-        $.evolve({ loaded: true, whiteboard, boardOn, busy: false, saveError: '' }).run(Poll.make()),
+        $.evolve({ loaded: true, whiteboard, boardOn, busy: false, readError: '', saveError: '' }).run(Poll.make()),
     },
     view: (h, model) => {
       const disabled = !model.loaded || model.busy || (!model.boardOn && !model.whiteboard)

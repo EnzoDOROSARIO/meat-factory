@@ -61,11 +61,7 @@ that). The open space grows with its islands, and offices come and go with the p
 | `assets/blocky-characters/` | The 18 characters' textures, from Kenney's [Blocky Characters](https://kenney.nl/assets/blocky-characters) (CC0) |
 | `assets/furniture-kit/` | The furniture the office uses, from Kenney's [Furniture Kit](https://kenney.nl/assets/furniture-kit) 2.0 (CC0), copied from [RetroQUEST](https://github.com/RetroDECK/RetroQUEST/tree/dfa19a5602a31f64bd890d15279a61f43b127328/assets/kenney_furniture-kit) |
 | `plugin/` | The NOTREcode plugin; `plugin/ui/office.js` and `plugin/ui/settings.js` are built |
-| `plugin/meat-factory.plugin.ts` | The plugin's entry: its operations, options, Board change observer, and the office and settings pages it contributes |
-| `plugin/contracts.ts` | The plugin's operations and their schemas |
-| `plugin/board-reader.ts` | Counts the Board's cards by state for `meat-factory.board` |
-| `plugin/board-visits.ts` | Keeps in memory which thread changed the Board (not used by the page yet) |
-| `plugin/options-store.ts` | Stores the whiteboard option in NOTREcode's data folder |
+| `plugin/meat-factory.plugin.ts` | The whole plugin: its operations and schemas, the whiteboard option, the Board reader and change observer, and the office and settings pages it contributes. It is one file because NOTREcode's default `plugins.imports: 'file'` reloads only the plugin file, so helpers would stay at their old code until a restart |
 | `scripts/build.ts` | Blood → WebAssembly, put with the textures, the models and `web/loader.js` in one file; copies `web/settings.js` to `plugin/ui/settings.js` |
 
 ## Build

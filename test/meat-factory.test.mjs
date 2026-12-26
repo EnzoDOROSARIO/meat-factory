@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   Effect,
+  effect,
   makeBoard,
   makeKernel,
   loadPlugin,
@@ -155,6 +156,22 @@ test('a change during a read causes a second read', { skip }, async (t) => {
   })
 })
 
+test('a read interrupted by a timeout keeps its change dirty', { skip }, async (t) => {
+  await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
+    yield* setOption(kernel, true)
+    yield* boardOf(kernel)
+    yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-b' }, person())
+    yield* settle()
+    board.setListDelay(300)
+    const interrupted = yield* boardOf(kernel).pipe(Effect.timeoutOption('50 millis'))
+    assert.strictEqual(effect.Option.isNone(interrupted), true)
+    board.setListDelay(0)
+    const after = yield* boardOf(kernel)
+    assert.strictEqual(after.columns.find(column => column.category === 'todo').cards, 4)
+    assert.strictEqual(board.calls.length, 3)
+  })
+})
+
 test('an agent or mcp change records one visit with its thread, and other calls record none', { skip }, async (t) => {
   await withKernel(t, { board: { columns, items } }, function* ({ kernel }) {
     yield* setOption(kernel, true)
@@ -205,19 +222,106 @@ test('option off records no visit and turning it on starts empty', { skip }, asy
   })
 })
 
-test('a failed Board read answers the last known numbers, and empty when none are known', { skip }, async (t) => {
-  await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
+test('a failed Board read with nothing known fails the operation and backs off until a change arrives', { skip }, async (t) => {
+  await withKernel(t, { board: { columns, items } }, function* ({ kernel, board, loaded }) {
     yield* setOption(kernel, true)
     board.setListFails(true)
-    assert.deepStrictEqual(yield* boardOf(kernel), { columns: [], visits: [] })
+    const boardOp = loaded.module.operations.find(operation => operation.id === 'meat-factory.board')
+    const failed = yield* kernel.invoke(boardOp, {}).pipe(Effect.flip)
+    assert.strictEqual(failed._tag, 'BoardReadFailed')
+    assert.strictEqual(board.calls.length, 1)
+    const again = yield* kernel.invoke(boardOp, {}).pipe(Effect.flip)
+    assert.strictEqual(again._tag, 'BoardReadFailed')
+    assert.strictEqual(board.calls.length, 1)
     board.setListFails(false)
+    yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-a' }, person())
+    yield* settle()
+    const answer = yield* boardOf(kernel)
+    assert.strictEqual(answer.columns.find(column => column.category === 'todo').cards, 4)
+    assert.strictEqual(board.calls.length, 2)
+  })
+})
+
+test('a failed Board read with known numbers answers them and backs off', { skip }, async (t) => {
+  await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
+    yield* setOption(kernel, true)
     const known = yield* boardOf(kernel)
-    assert.strictEqual(known.columns.find(column => column.category === 'todo').cards, 3)
     board.setListFails(true)
-    yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-a' }, agent())
+    yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-a' }, person())
     yield* settle()
     const fallback = yield* boardOf(kernel)
     assert.deepStrictEqual(fallback.columns, known.columns)
+    assert.strictEqual(board.calls.length, 2)
+    const again = yield* boardOf(kernel)
+    assert.deepStrictEqual(again.columns, known.columns)
+    assert.strictEqual(board.calls.length, 2)
+  })
+})
+
+test('a slow Board read answers empty when the option is turned off meanwhile', { skip }, async (t) => {
+  await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
+    yield* setOption(kernel, true)
+    board.setListDelay(200)
+    const [answer] = yield* Effect.all(
+      [
+        boardOf(kernel),
+        Effect.sleep('50 millis').pipe(Effect.andThen(setOption(kernel, false))),
+      ],
+      { concurrency: 'unbounded' },
+    )
+    assert.deepStrictEqual(answer, { columns: [], visits: [] })
+    assert.strictEqual((yield* optionsOf(kernel)).whiteboard, false)
+  })
+})
+
+test('a slow Board times out after one second, answers known numbers and backs off until a change', { skip }, async (t) => {
+  await withKernel(t, { board: { columns, items } }, function* ({ kernel, board }) {
+    yield* setOption(kernel, true)
+    const known = yield* boardOf(kernel)
+    assert.strictEqual(board.calls.length, 1)
+    board.setListDelay(1500)
+    yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-b' }, person())
+    yield* settle()
+    const started = Date.now()
+    const slow = yield* boardOf(kernel)
+    assert.ok(Date.now() - started >= 900)
+    assert.deepStrictEqual(slow.columns, known.columns)
+    assert.strictEqual(board.calls.length, 2)
+    const retryStarted = Date.now()
+    const cachedAgain = yield* boardOf(kernel)
+    assert.ok(Date.now() - retryStarted < 500)
+    assert.deepStrictEqual(cachedAgain.columns, known.columns)
+    assert.strictEqual(board.calls.length, 2)
+    board.setListDelay(0)
+    yield* call(kernel, 'backlog.create', { id: 'c13', status: 'todo-b' }, person())
+    yield* settle()
+    const after = yield* boardOf(kernel)
+    assert.strictEqual(after.columns.find(column => column.category === 'todo').cards, 5)
+    assert.strictEqual(board.calls.length, 3)
+  })
+})
+
+test('a slow Board with nothing known fails and backs off until a change', { skip }, async (t) => {
+  await withKernel(t, { board: { columns, items } }, function* ({ kernel, board, loaded }) {
+    yield* setOption(kernel, true)
+    board.setListDelay(1500)
+    const boardOp = loaded.module.operations.find(operation => operation.id === 'meat-factory.board')
+    const started = Date.now()
+    const failed = yield* kernel.invoke(boardOp, {}).pipe(Effect.flip)
+    assert.ok(Date.now() - started >= 900)
+    assert.strictEqual(failed._tag, 'BoardReadFailed')
+    assert.strictEqual(board.calls.length, 1)
+    const retryStarted = Date.now()
+    const again = yield* kernel.invoke(boardOp, {}).pipe(Effect.flip)
+    assert.ok(Date.now() - retryStarted < 500)
+    assert.strictEqual(again._tag, 'BoardReadFailed')
+    assert.strictEqual(board.calls.length, 1)
+    board.setListDelay(0)
+    yield* call(kernel, 'backlog.create', { id: 'c12', status: 'todo-a' }, person())
+    yield* settle()
+    const answer = yield* boardOf(kernel)
+    assert.strictEqual(answer.columns.find(column => column.category === 'todo').cards, 4)
+    assert.strictEqual(board.calls.length, 2)
   })
 })
 
@@ -317,6 +421,17 @@ test('a new load starts the visit counter above the previous changes', { skip },
     yield* settle()
     const second = (yield* boardOf(kernel)).visits[0].change
     assert.ok(second > first)
+  })
+})
+
+test('two setOptions at the same time leave memory and file agreeing', { skip }, async (t) => {
+  await withKernel(t, { board: { columns, items } }, function* ({ kernel, dataDir }) {
+    for (let round = 0; round < 10; round += 1) {
+      yield* Effect.all([setOption(kernel, true), setOption(kernel, false)], { concurrency: 'unbounded' })
+      const memory = (yield* optionsOf(kernel)).whiteboard
+      const file = JSON.parse(readFileSync(join(dataDir, 'meat-factory', 'options.json'), 'utf8'))
+      assert.strictEqual(memory, file.whiteboard)
+    }
   })
 })
 
