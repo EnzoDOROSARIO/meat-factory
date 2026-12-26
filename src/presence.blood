@@ -28,7 +28,7 @@ pub enum Stage {
 
 /// What a thread's facts say about its place among the others.
 @derive(std.Json)
-pub struct Kin { thread: str, parent: Option<str>, pinned: bool }
+pub struct Kin { thread: str, parent: Option<str>, pinned: bool, started_subagents: bool }
 
 @derive(std.Json)
 priv struct Hold { thread: str, rounds: u64 }
@@ -115,6 +115,7 @@ priv struct Fact {
     snoozedUntil: Option<u64>
     /// The thread it is a subagent of.
     parent: Option<str>
+    subagents: u64
     empty: bool
 }
 
@@ -272,12 +273,24 @@ priv fn next_had_subagents(notes: Notes, present: Vec<str>) -> Vec<str> {
     next
 }
 
-priv fn lead_of(thread: str, family: [Kin], present: Vec<str>, had_subagents: Vec<str>) -> str {
+priv fn project_of(projects: [Thread], thread: str) -> str {
+    let project = ""
+    for t in projects { if t.id == thread { project = t.project.clone() ?? "" } }
+    project
+}
+
+priv fn lead_of(
+    thread: str, family: [Kin], present: Vec<str>, had_subagents: Vec<str>, projects: [Thread],
+) -> str {
     if had_subagents.contains(thread) { return thread.clone() }
     let .Some(kin) = kin_of(family, thread) else { return thread.clone() }
     if kin.pinned { return thread.clone() }
     let .Some(parent) = kin.parent else { return thread.clone() }
-    if present.contains(parent) { parent } else { thread.clone() }
+    if !present.contains(parent) { return thread.clone() }
+    if kin.started_subagents { return thread.clone() }
+    let project = project_of(projects, thread)
+    if project != "" && project != project_of(projects, parent) { return thread.clone() }
+    parent
 }
 
 priv fn complete(move notes: Notes) -> Answer {
@@ -286,12 +299,11 @@ priv fn complete(move notes: Notes) -> Answer {
     let had_subagents = next_had_subagents(notes, present)
     let members: Vec<Member> = []
     for thread in present {
-        let project = ""
-        for t in notes.projects { if t.id == thread { project = t.project.clone() ?? "" } }
+        let project = project_of(notes.projects, thread)
         members.push(Member {
             thread: thread.clone(),
             project: project,
-            lead: lead_of(thread, notes.family, present, had_subagents),
+            lead: lead_of(thread, notes.family, present, had_subagents, notes.projects),
             pinned: if kin_of(notes.family, thread) is .Some(kin) { kin.pinned } else { false },
             working: working.contains(thread),
         })
@@ -404,8 +416,20 @@ pub fn answer(move notes: Notes, reply: [u8]) -> Answer fails { std.json.Bad } {
                 if notes.stage == .Known && fact.state == "working" { add_new(mut notes.working, fact.thread) }
                 let here = rests(fact, notes.leading)
                 if here { add_new(mut notes.still_resting, fact.thread) }
-                if (here || notes.stage == .Known) && kin_of(notes.family, fact.thread).is_none() {
-                    notes.family.push(Kin { thread: fact.thread.clone(), parent: fact.parent.clone(), pinned: fact.pinned })
+                let known = false
+                for kin in mut notes.family {
+                    if kin.thread == fact.thread {
+                        known = true
+                        if fact.subagents > 0 { kin.started_subagents = true }
+                    }
+                }
+                if !known && (here || notes.stage == .Known) {
+                    notes.family.push(Kin {
+                        thread: fact.thread.clone(),
+                        parent: fact.parent.clone(),
+                        pinned: fact.pinned,
+                        started_subagents: fact.subagents > 0,
+                    })
                 }
             }
             ask_threads(move notes)

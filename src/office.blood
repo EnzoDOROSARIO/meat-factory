@@ -909,7 +909,7 @@ test "an island for every team, near its project's others, and an office for eve
     let people = Vec.filled<Person>(20, enter(NOBODY, 0))
     let members = [
         member("child", "x", "parent", true), member("other", "x", "other", true), member("parent", "x", "parent", false),
-        member("far", "y", "parent", true), member("alone", "y", "alone", true), pinned("boss", true), pinned("b2", false),
+        member("far", "x", "parent", true), member("alone", "y", "alone", true), pinned("boss", true), pinned("b2", false),
         member("hand", "y", "boss", true),
     ]
     admit(mut people, members, 7)
@@ -1583,7 +1583,7 @@ test "who works sits at their desk, idle people rest, and nobody shares a place"
 test "every island has a sign with its project's name, and the offices have none" {
     let people = Vec.filled<Person>(9, enter(NOBODY, 0))
     let members = [
-        member("a", "/home/me/shop", "a", true), member("b", "notes", "a", true), pinned("c", true),
+        member("a", "/home/me/shop", "a", true), member("b", "/home/me/shop", "a", true), pinned("c", true),
         member("d", "/home/work/shop", "d", true), member("e", "", "e", true), member("f", "/home/me/shop", "f", true),
     ]
     admit(mut people, members, 7)
@@ -1979,6 +1979,81 @@ test "every lead sits with its own executors on its own island" {
     for p in people { if p.thread != NOBODY { assert !places.contains(p.place); places.push(p.place) } }
 }
 
+test "two leads of a parent without a project have three islands and keep them when executors come" {
+    let people = Vec.filled<Person>(16, enter(NOBODY, 0))
+    let parent = member("parent", "", "parent", true)
+    let l1 = member("l1", "p", "l1", true)
+    let l2 = member("l2", "p", "l2", true)
+    admit(mut people, [parent.clone(), l1.clone(), l2.clone()], 7)
+    let parent_island = person(people, "parent").place.island
+    let l1_place = person(people, "l1").place
+    let l2_place = person(people, "l2").place
+    assert parent_island != l1_place.island && parent_island != l2_place.island && l1_place.island != l2_place.island
+    admit_round(mut people, [
+        parent.clone(), l1.clone(), l2.clone(), member("e1", "p", "l1", true), member("e2", "p", "l2", true),
+    ], 8, false)
+    assert person(people, "e1").place.island == l1_place.island
+    assert person(people, "e2").place.island == l2_place.island
+    assert person(people, "l1").place == l1_place && person(people, "l2").place == l2_place
+}
+
+test "two executors that become leads walk to their own islands without a jump" {
+    let people = Vec.filled<Person>(24, enter(NOBODY, 0))
+    let top = member("top", "p", "top", true)
+    let l1 = member("l1", "p", "top", true)
+    let l2 = member("l2", "p", "top", true)
+    let initial: Vec<Member> = [top.clone(), l1.clone(), l2.clone(), member("anchor", "a", "anchor", true)]
+    initial.push(member("a1", "a", "anchor", true))
+    initial.push(member("a2", "a", "anchor", true))
+    for name in ["s2", "s3", "s4", "s5", "s6"] { initial.push(member(name, name, name, true)) }
+    admit(mut people, initial.clone(), 7)
+    let top_island = person(people, "top").place.island
+    assert person(people, "l1").place.island == top_island
+    assert person(people, "l2").place.island == top_island
+    let before_l1 = person(people, "l1").spot
+    let before_l2 = person(people, "l2").spot
+    let before_building = building_of(people)
+    let split: Vec<Member> = [top.clone(), member("l1", "p", "l1", true), member("l2", "p", "l2", true)]
+    split.push(member("anchor", "a", "anchor", true))
+    split.push(member("a1", "a", "anchor", true))
+    split.push(member("a2", "a", "anchor", true))
+    for name in ["s2", "s3", "s4", "s5", "s6"] { split.push(member(name, name, name, true)) }
+    admit_round(mut people, split, 8, true)
+    let after_building = building_of(people)
+    assert after_building.width == before_building.width && after_building.depth == before_building.depth
+    assert after_building.rooms.len() == before_building.rooms.len()
+    assert after_building.rooms[0].columns == before_building.rooms[0].columns
+    let l1_alone = person(people, "l1")
+    let l2_alone = person(people, "l2")
+    assert l1_alone.place.island != top_island && l2_alone.place.island != top_island &&
+        l1_alone.place.island != l2_alone.place.island
+    assert l1_alone.spot.x == before_l1.x && l1_alone.spot.z == before_l1.z
+    assert l2_alone.spot.x == before_l2.x && l2_alone.spot.z == before_l2.z
+    let b = building_of(people)
+    let dt: f32 = 1.0 / 60.0
+    let tick: u64 = 0
+    while tick < 6000 {
+        tick += 1
+        let before = snapshot_spots(people)
+        step(mut people, b, dt)
+        for i in 0..people.len() {
+            if people[i].thread == NOBODY { continue }
+            let moved = std.f32.hypot(people[i].spot.x - before[i].x, people[i].spot.z - before[i].z)
+            assert moved <= SPEED * dt + 0.003
+        }
+        let l1_now = person(people, "l1")
+        let l2_now = person(people, "l2")
+        if l1_now.seated == 1.0 && l2_now.seated == 1.0 &&
+            at_spot(l1_now.spot, own_desk(b, l1_now)) && at_spot(l2_now.spot, own_desk(b, l2_now)) {
+            tick = 6000
+        }
+    }
+    let l1_now = person(people, "l1")
+    let l2_now = person(people, "l2")
+    assert l1_now.seated == 1.0 && at_spot(l1_now.spot, own_desk(b, l1_now))
+    assert l2_now.seated == 1.0 && at_spot(l2_now.spot, own_desk(b, l2_now))
+}
+
 test "an executor that starts a subagent gets a new island and walks there" {
     let people = Vec.filled<Person>(4, enter(NOBODY, 0))
     admit(mut people, [member("lead", "p", "lead", true), member("exec", "p", "lead", true)], 7)
@@ -2082,3 +2157,4 @@ test "256 people in many small teams each sit at a different desk" {
         }
     }
 }
+
