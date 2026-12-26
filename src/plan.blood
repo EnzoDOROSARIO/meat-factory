@@ -31,18 +31,8 @@ pub fn is_meeting_room(number: u32) -> bool {
 pub const PORCH_DEPTH: f32 = 1.1
 pub const PORCH_SPOT_X: f32 = -0.8
 
-pub const BREAK_PER_GROUP: u64 = 8
-pub const BREAK_MODULE_WIDTH: f32 = 3.25
-pub const BREAK_MODULE_DEPTH: f32 = 3.0
-pub const BREAK_ROW_START: f32 = 0.35
-pub const BREAK_GRID_LEFT: f32 = 1.25
-pub const BREAK_SEAT_X: [f32; 6] = [0.30, 0.82, 1.36, 1.88, 2.405, 2.925]
-pub const BREAK_STAND_X: [f32; 2] = [0.28, 0.80]
-pub const BREAK_SEAT_Z: f32 = 0.69
-pub const BREAK_STAND_Z: f32 = 1.55
-pub const BREAK_WALK_Z: f32 = 1.05
+pub const BREAK_WALK_Z: f32 = 2.55
 const OFFICE_DOOR_HALF_WIDTH: f32 = 0.36
-pub const MOST_BREAK_PLACES: u64 = 256
 
 /// Whose desk it is: seat `seat` of island `island` in room `room`. Someone keeps it as long as they are there.
 @repr(C) @derive(Copy, Eq)
@@ -61,10 +51,7 @@ pub struct Spot { x: f32, z: f32, heading: f32 }
 pub struct Link { pub a: u32, pub b: u32 }
 
 @derive(Copy)
-pub struct BreakPlace { pub spot: Spot, pub walkway_point: Spot, pub seat: bool, pub backwards: bool }
-
-@derive(Copy, Eq)
-pub struct BreakLayout { pub columns: u64, pub rows: u64, pub groups: u64 }
+pub struct BreakPlace { pub spot: Spot, pub walkway_point: Spot, pub seat: bool, pub backwards: bool, pub seat_height: f32 }
 
 @derive(Copy)
 pub struct Wall { pub x: f32, pub z: f32, pub length: f32, pub along_x: bool, pub glass: bool }
@@ -148,54 +135,19 @@ pub fn free_island(taken: Vec<u32>, own: Vec<u32>) -> u32 {
     best
 }
 
-pub fn break_capacity(needed: u64) -> u64 {
-    let capacity: u64 = BREAK_PER_GROUP
-    while capacity < needed && capacity < MOST_BREAK_PLACES { capacity *= 2 }
-    capacity
-}
-
-fn break_module_columns(room_width: u64) -> u64 {
-    let room = room_width.to_f32() - BREAK_GRID_LEFT - 0.15
-    if room < BREAK_MODULE_WIDTH { 1 } else { (room / BREAK_MODULE_WIDTH).to_u64() }
-}
-
-fn break_width_for_columns(columns: u64) -> u64 {
-    let needed = columns.to_f32() * BREAK_MODULE_WIDTH + BREAK_GRID_LEFT + 0.15
-    let whole = needed.to_u64()
-    if needed > whole.to_f32() { whole + 1 } else { whole }
-}
-
-pub fn break_layout(r: Room) -> BreakLayout {
-    let groups = std.num.max(r.break_places / BREAK_PER_GROUP, 1)
-    let columns = break_module_columns(r.width)
-    let rows = (groups + columns - 1) / columns
-    BreakLayout { columns: columns, rows: rows, groups: groups }
-}
-
-pub fn break_module_origin(r: Room, group: u64) -> Spot {
-    let layout = break_layout(r)
-    let column = group % layout.columns
-    let row = group / layout.columns
-    Spot {
-        x: BREAK_GRID_LEFT + column.to_f32() * BREAK_MODULE_WIDTH,
-        z: BREAK_ROW_START + row.to_f32() * BREAK_MODULE_DEPTH,
-        heading: 0.0,
-    }
+pub fn break_origin_x(r: Room) -> f32 {
+    if r.width > BREAK_WIDTH { (r.width - BREAK_WIDTH).to_f32() } else { 0.0 }
 }
 
 pub fn break_place_local(r: Room, slot: u32) -> BreakPlace {
-    let group = slot.to_u64() / BREAK_PER_GROUP
-    let at = slot.to_u64() % BREAK_PER_GROUP
-    let origin = break_module_origin(r, group)
-    let seat = at < 6
-    let x = origin.x + if seat { BREAK_SEAT_X[at] } else { BREAK_STAND_X[at - 6] }
-    let z = origin.z + if seat { BREAK_SEAT_Z } else { BREAK_STAND_Z }
-    let heading = 0.0
+    let p = break_spot(slot)
+    let offset = break_origin_x(r)
     BreakPlace {
-        spot: Spot { x: x, z: z, heading: heading },
-        walkway_point: Spot { x: x, z: origin.z + BREAK_WALK_Z, heading: 0.0 },
-        seat: seat,
-        backwards: seat,
+        spot: Spot { x: offset + p.x, z: p.z, heading: p.heading },
+        walkway_point: Spot { x: offset + p.walk_x, z: p.walk_z, heading: 0.0 },
+        seat: p.seat,
+        backwards: p.backwards,
+        seat_height: p.seat_height,
     }
 }
 
@@ -206,7 +158,9 @@ pub fn break_place(b: Building, slot: u32) -> BreakPlace {
     let far = r.far.to_f32()
     let spot = Spot { x: left + place.spot.x, z: far + place.spot.z, heading: place.spot.heading }
     let link = Spot { x: left + place.walkway_point.x, z: far + place.walkway_point.z, heading: 0.0 }
-    BreakPlace { spot: spot, walkway_point: link, seat: place.seat, backwards: place.backwards }
+    BreakPlace {
+        spot: spot, walkway_point: link, seat: place.seat, backwards: place.backwards, seat_height: place.seat_height,
+    }
 }
 
 pub fn building_door_start(b: Building) -> f32 { b.rooms[0].far.to_f32() + 1.0 }
@@ -237,20 +191,12 @@ priv fn open_space(taken: Vec<u64>) -> Room {
     }
 }
 
-priv fn break_depth(width: u64, places: u64) -> u64 {
-    let groups = std.num.max(places / BREAK_PER_GROUP, 1)
-    let columns = break_module_columns(width)
-    let rows = (groups + columns - 1) / columns
-    rows * 3
-}
-
-priv fn arrange_at_width(offices: Vec<u32>, space: Room, width: u64, break_places: u64) -> Building {
+priv fn arrange_at_width(offices: Vec<u32>, space: Room, width: u64, _break_places: u64) -> Building {
     let b = Building { rooms: [], width: width, depth: 0 }
     let open = space.clone()
-    let capacity = break_capacity(break_places)
     let break_left = offices.len() * OFFICE_SIZE
     let break_width = width - break_left
-    let far_of_break = break_depth(break_width, capacity)
+    let far_of_break = BREAK_DEPTH
     let open_depth = std.num.max(space.depth, MEETING_PASSAGE_WIDTH + MEETING_ROOMS * MEETING_DEPTH)
     open.width = width - MEETING_WIDTH - MEETING_PASSAGE_WIDTH
     open.far = far_of_break
@@ -259,7 +205,7 @@ priv fn arrange_at_width(offices: Vec<u32>, space: Room, width: u64, break_place
     b.rooms.push(open)
     b.rooms.push(Room {
         number: BREAK_ROOM_NUMBER, office: false, islands: [], columns: 0, lines: [], left: break_left, far: 0,
-        width: break_width, depth: far_of_break, break_places: capacity,
+        width: break_width, depth: far_of_break, break_places: BREAK_PLACES.to_u64(),
     })
     for i in 0..offices.len() {
         b.rooms.push(Room {
@@ -277,7 +223,7 @@ priv fn arrange_at_width(offices: Vec<u32>, space: Room, width: u64, break_place
     b
 }
 
-pub fn building_for(places: [Place], break_needed: u64) -> Building {
+pub fn building_for(places: [Place], _break_needed: u64) -> Building {
     let offices: Vec<u32> = []
     let islands: Vec<u64> = [0]
     for p in places {
@@ -290,20 +236,11 @@ pub fn building_for(places: [Place], break_needed: u64) -> Building {
     }
     offices.sort()
     let space = open_space(islands)
-
-    let groups = std.num.max(break_capacity(break_needed) / BREAK_PER_GROUP, 1)
     let break_left = offices.len() * OFFICE_SIZE
-    let least = std.num.max(
-        space.width + MEETING_PASSAGE_WIDTH + MEETING_WIDTH,
-        break_left + break_width_for_columns(1),
+    let width = std.num.max(
+        space.width + MEETING_PASSAGE_WIDTH + MEETING_WIDTH, break_left + BREAK_WIDTH,
     )
-    let most = std.num.max(least, break_left + break_width_for_columns(groups))
-    let best = arrange_at_width(offices, space, most, break_needed)
-    for width in least..most {
-        let other = arrange_at_width(offices, space, width, break_needed)
-        if cost(other) < cost(best) { best = other }
-    }
-    best
+    arrange_at_width(offices, space, width, 0)
 }
 
 priv fn building_with_all_idle(places: [Place]) -> Building {
@@ -311,9 +248,6 @@ priv fn building_with_all_idle(places: [Place]) -> Building {
     for p in places { if !p.office { open += 1 } }
     building_for(places, open)
 }
-
-/// The view is from a corner, so width and depth take the same space in it; and less floor is better.
-priv fn cost(b: Building) -> u64 { (b.width + b.depth) * 4 + b.width * b.depth }
 
 /// The index of room `number` in the building's `rooms`; everyone's room is one of them.
 pub fn room_index(b: Building, number: u32) -> u64 {
@@ -508,30 +442,20 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
     }
     let width = b.width.to_f32()
     let br = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
-    let break_left = br.left.to_f32()
+    let break_x = br.left.to_f32() + break_origin_x(br)
     let break_far = br.far.to_f32()
     let break_depth = br.depth.to_f32()
     let break_end = break_far + break_depth + FAR_ROW
-    let spine_x = break_left + 0.5
-    let office_corridor = OFFICE_SIZE.to_f32() + FAR_ROW
-    if br.depth > OFFICE_SIZE && br.left > 0 {
-        add_line(mut lines, true, office_corridor, 0.5, spine_x)
-        add_line(mut lines, false, 0.5, office_corridor, open_row0)
-    }
-    let layout = break_layout(br)
-    for n in 0..layout.rows {
-        let first = n * layout.columns
-        if first >= layout.groups { break }
-        let z = break_far + BREAK_ROW_START + n.to_f32() * BREAK_MODULE_DEPTH + BREAK_WALK_Z
-        add_line(mut lines, true, z, spine_x, width)
-    }
-    add_line(mut lines, false, spine_x, break_far + BREAK_ROW_START + BREAK_WALK_Z, break_end)
-    let last_row = layout.rows - 1
-    let last_used = layout.groups - last_row * layout.columns
-    for col in 0..last_used {
-        let origin_x = break_left + BREAK_GRID_LEFT + col.to_f32() * BREAK_MODULE_WIDTH
-        let z = break_far + BREAK_ROW_START + last_row.to_f32() * BREAK_MODULE_DEPTH + BREAK_WALK_Z
-        add_line(mut lines, false, origin_x + 1.5, z, break_end)
+    let spine_x = break_x + 0.5
+    let break_walk = break_far + BREAK_WALK_Z
+    add_line(mut lines, true, break_walk, spine_x, width)
+    add_line(mut lines, false, spine_x, break_walk, break_end)
+    for way in break_area_ways() {
+        if way.along_x {
+            add_line(mut lines, true, break_far + way.at, break_x + way.from, break_x + way.to)
+        } else {
+            add_line(mut lines, false, break_x + way.at, break_far + way.from, break_far + way.to)
+        }
     }
     let meeting = meeting_ways()
     for r in b.rooms {
@@ -552,13 +476,12 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
             continue
         }
         if r.number == BREAK_ROOM_NUMBER {
-            for slot in 0..r.break_places.to_u32() {
+            for slot in 0..BREAK_PLACES {
                 let place = break_place_local(r, slot)
                 let spot = Spot { x: left + place.spot.x, z: far + place.spot.z, heading: 0.0 }
                 let link = Spot { x: left + place.walkway_point.x, z: far + place.walkway_point.z, heading: 0.0 }
-                let low = std.f32.min(spot.z, link.z)
-                let high = std.f32.max(spot.z, link.z)
-                add_line(mut lines, false, spot.x, low, high)
+                add_stop(mut lines, spot)
+                add_stop(mut lines, link)
             }
             continue
         }
@@ -1184,7 +1107,7 @@ test "the offices, the break area, the open space and the meeting corner fill th
         }
         let br = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
         assert br.number == BREAK_ROOM_NUMBER && br.far == 0 && br.left == offices.len() * OFFICE_SIZE
-        assert br.left + br.width == b.width && break_layout(br).columns >= 1
+        assert br.left + br.width == b.width && br.break_places == BREAK_PLACES.to_u64()
         for i in 0..offices.len() {
             assert offices[i].far == 0 && offices[i].left == i * OFFICE_SIZE && offices[i].width == OFFICE_SIZE
         }
@@ -1201,7 +1124,7 @@ test "the offices, the break area, the open space and the meeting corner fill th
     for number in 2..7u32 { deep_places.push(place(number, 0, 0, true)) }
     deep_places.push(place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false))
     let deep = building_for(deep_places, 60)
-    assert deep.rooms[room_index(deep, BREAK_ROOM_NUMBER)].depth > OFFICE_SIZE
+    assert deep.rooms[room_index(deep, BREAK_ROOM_NUMBER)].depth == BREAK_DEPTH
     for m in 0..MEETING_ROOMS {
         let r = deep.rooms[room_index(deep, meeting_room_number(m))]
         assert r.left == deep.width - MEETING_WIDTH && r.far == deep.depth - (m + 1) * MEETING_DEPTH
@@ -1211,7 +1134,7 @@ test "the offices, the break area, the open space and the meeting corner fill th
     for number in 2..4u32 { below_places.push(place(number, 0, 0, true)) }
     below_places.push(place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false))
     let below = building_for(below_places, 60)
-    assert below.rooms[room_index(below, BREAK_ROOM_NUMBER)].depth > OFFICE_SIZE
+    assert below.rooms[room_index(below, BREAK_ROOM_NUMBER)].depth == BREAK_DEPTH
     for m in 0..MEETING_ROOMS {
         let r = below.rooms[room_index(below, meeting_room_number(m))]
         assert r.left == below.width - MEETING_WIDTH && r.far == below.depth - (m + 1) * MEETING_DEPTH
@@ -1238,54 +1161,46 @@ test "every desk of the open space is somewhere else, beside an aisle" {
     }
 }
 
-test "break places come in steps of eight, are spaced apart and keep their places" {
+test "break places are the fixed seats and standing places, spaced apart" {
     let b = building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)], 9)
     let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
-    assert r.break_places == 16
+    assert r.break_places == BREAK_PLACES.to_u64()
+    assert r.depth == BREAK_DEPTH && r.left == 0 && r.width == b.width
+    let seats = 0u64
+    let standing = 0u64
     let places: Vec<Spot> = []
-    for slot in 0..16u32 {
+    for slot in 0..BREAK_PLACES {
         let p = break_place(b, slot)
+        if p.seat { seats += 1 } else { standing += 1 }
         for other in places {
             assert std.f32.hypot(p.spot.x - other.x, p.spot.z - other.z) >= 0.5
         }
         places.push(p.spot)
     }
+    assert seats == BREAK_SEATS.to_u64() && standing == BREAK_STANDING.to_u64()
     let first = break_place(b, 0)
     assert first.seat && first.backwards
     let small = building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)], 1)
     let r2 = small.rooms[room_index(small, BREAK_ROOM_NUMBER)]
-    let origin_small = break_place(small, 0)
-    let origin_big = break_place(b, 0)
-    let a = break_place_local(r2, 0).spot
-    let c = break_place_local(r, 0).spot
-    assert a.x == c.x && a.z == c.z
-    assert origin_small.spot.x == origin_big.spot.x && origin_small.spot.z == origin_big.spot.z
+    assert small.width == b.width && small.depth == b.depth && r2.width == r.width && r2.depth == r.depth
+    let origin = r.left.to_f32() + break_origin_x(r)
+    assert origin + BREAK_WIDTH.to_f32() == b.width.to_f32()
+    assert origin >= r.left.to_f32() && (r.left + r.width).to_f32() == b.width.to_f32()
 }
 
-test "break places are enough for every step, apart from each other, and off the walkways" {
+test "break places stay fixed for every step, apart from each other, and on the ways" {
     for needed in [1u64, 8, 9, 16, 17, 32, 64, 128, 256] {
-        let capacity = break_capacity(needed)
-        assert capacity >= needed && capacity % BREAK_PER_GROUP == 0
         let b = building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)], needed)
         let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
-        assert r.break_places == capacity && r.left == 0 && r.width == b.width
-        if capacity == 16 {
-            let w = ways(b)
-            for slot in 0..capacity.to_u32() {
-                let p = break_place(b, slot)
-                assert p.seat == (slot % 8 < 6)
-                assert p.spot.z != p.walkway_point.z && p.spot.x == p.walkway_point.x
-                for link in w.links {
-                    let a = w.points[link.0]
-                    let c = w.points[link.1]
-                    let at_spot_a = std.f32.abs(a.x - p.spot.x) < 0.001 && std.f32.abs(a.z - p.spot.z) < 0.001
-                    let at_spot_c = std.f32.abs(c.x - p.spot.x) < 0.001 && std.f32.abs(c.z - p.spot.z) < 0.001
-                    if at_spot_a || at_spot_c {
-                        let other = if at_spot_a { c } else { a }
-                        assert std.f32.abs(other.x - p.walkway_point.x) < 0.001 && std.f32.abs(other.z - p.walkway_point.z) < 0.001
-                    }
-                }
-            }
+        assert r.break_places == BREAK_PLACES.to_u64() && r.depth == BREAK_DEPTH
+        assert b.width == 11 && b.depth == 10
+        let w = ways(b)
+        for slot in 0..BREAK_PLACES {
+            let p = break_place(b, slot)
+            let at = break_spot(slot)
+            assert p.seat == at.seat && p.backwards == at.backwards && p.seat_height == at.seat_height
+            assert p.spot.heading == at.heading
+            assert spot_on_ways(w, p.spot) && spot_on_ways(w, p.walkway_point)
         }
     }
 }
@@ -1416,19 +1331,24 @@ test "the ways cross no wall and reach every desk, room, break place and the por
     for b in shapes { check_ways(b) }
 }
 
-test "many idle places widen the building to fit break room columns" {
+test "the break area keeps its fixed size for any crowd" {
+    let a = building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)], 1)
     let b = building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)], 256)
-    let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
-    assert b.width > 6 && break_layout(r).columns >= 2
-    assert r.break_places == MOST_BREAK_PLACES
-    assert b.depth < 60
+    let ra = a.rooms[room_index(a, BREAK_ROOM_NUMBER)]
+    let rb = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    assert a.width == b.width && a.depth == b.depth
+    assert ra.left == rb.left && ra.far == rb.far && ra.width == rb.width && ra.depth == rb.depth
+    assert ra.break_places == BREAK_PLACES.to_u64() && rb.break_places == BREAK_PLACES.to_u64()
+    assert rb.depth == BREAK_DEPTH
+    let origin = rb.left.to_f32() + break_origin_x(rb)
+    assert origin + BREAK_WIDTH.to_f32() == b.width.to_f32()
 }
 
 test "the passage before the offices reaches the first open row near the left end" {
     let places: Vec<Place> = [place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)]
     for number in 2..14u32 { places.push(place(number, 0, 0, true)) }
     let b = building_for(places, 60)
-    assert b.rooms[room_index(b, BREAK_ROOM_NUMBER)].depth > OFFICE_SIZE
+    assert b.rooms[room_index(b, BREAK_ROOM_NUMBER)].depth == BREAK_DEPTH
     let office = b.rooms[room_index(b, 2)]
     let door = Spot { x: office.left.to_f32() + LEFT_MARGIN, z: office.far.to_f32() + office.depth.to_f32(), heading: 0.0 }
     let open = b.rooms[0]

@@ -128,21 +128,6 @@ priv fn put_far_wall(mut out: Furniture, kit: Kit, s: Stance, width: u64, office
     }
 }
 
-priv fn put_facing_near(mut out: Vec<Vertex>, s: Stance, x_right: f32, z_front: f32, y: f32, model: Model, offset: Vec3) {
-    let turned = Stance { x: s.x + x_right * UNIT, z: s.z + z_front * UNIT, sin: 0.0, cos: -1.0 }
-    put(mut out, model, turned, vec3(offset.x, y, offset.z))
-}
-
-priv fn put_counter(
-    mut out: Vec<Vertex>, kit: Kit, s: Stance, x: f32, z: f32, on_top: Model, top_x: f32, top_z: f32,
-) {
-    let front = z + 1.85
-    put_facing_near(mut out, s, x + 0.53, front, 0.0, kit.cabinet, vec3(0.0, 0.0, 0.0))
-    put_facing_near(mut out, s, x + 0.96, front, 0.0, kit.cabinet, vec3(0.0, 0.0, 0.0))
-    put_facing_near(mut out, s, x + top_x, front + top_z, 0.45, on_top, vec3(0.0, 0.0, 0.0))
-    put_facing_near(mut out, s, x + 0.85, front + 0.05, 0.45, kit.books, vec3(0.0, 0.0, 0.0))
-}
-
 priv fn put_left_wall(mut out: Furniture, kit: Kit, b: Building) {
     let origin = corner_stance(b, 0, 0)
     for wall in walls(b) {
@@ -179,33 +164,111 @@ priv fn put_office(mut out: Furniture, kit: Kit, b: Building, r: Room) {
     put_block(mut out.solid, s, LEFT_MARGIN - OFFICE_DOOR_HALF_WIDTH, depth - FRAME_WIDTH * 0.5, GLASS_HEIGHT * UNIT, beam, FRAME_COLOR)
 }
 
+priv fn put_break_model(mut out: Vec<Vertex>, model: Model, s: Stance, cx: f32, cz: f32, y: f32) {
+    put(mut out, model, s, vec3(-cx, y, -cz))
+}
+
+priv fn put_piece_box(
+    mut out: Vec<Vertex>, s: Stance, x: f32, y: f32, z: f32, width: f32, height: f32, depth: f32, color: Vec3,
+) {
+    let at = vec3(x * UNIT, (y + height * 0.5) * UNIT, z * UNIT)
+    put_box(
+        mut out, s, Box { at: at, size: vec3(width * UNIT, height * UNIT, depth * UNIT), hinge: at.y, color: color, net: PLAIN },
+        WHITE_CELL, 0.0,
+    )
+}
+
+priv fn put_break_table(mut out: Vec<Vertex>, s: Stance, piece: BreakPiece) {
+    let top_thickness: f32 = 0.045
+    let leg: f32 = 0.05
+    let top_bottom = piece.y + piece.height - top_thickness
+    put_piece_box(mut out, s, 0.0, top_bottom, 0.0, piece.width, top_thickness, piece.depth, piece.color)
+    let lx = piece.width * 0.5 - leg * 0.5 - 0.035
+    let lz = piece.depth * 0.5 - leg * 0.5 - 0.035
+    let xs: [f32; 2] = [-lx, lx]
+    let zs: [f32; 2] = [-lz, lz]
+    for sx in xs {
+        for sz in zs {
+            put_piece_box(mut out, s, sx, piece.y, sz, leg, top_bottom - piece.y, leg, piece.accent)
+        }
+    }
+}
+
+priv fn put_break_stool(mut out: Vec<Vertex>, s: Stance, piece: BreakPiece) {
+    let seat_bottom = piece.y + piece.seat_height - 0.055
+    put_piece_box(mut out, s, 0.0, seat_bottom, 0.0, piece.width, 0.055, piece.depth, piece.color)
+    let leg: f32 = 0.04
+    let lx = piece.width * 0.5 - leg * 0.5 - 0.01
+    let lz = piece.depth * 0.5 - leg * 0.5 - 0.01
+    let xs: [f32; 2] = [-lx, lx]
+    let zs: [f32; 2] = [-lz, lz]
+    for sx in xs {
+        for sz in zs {
+            put_piece_box(mut out, s, sx, piece.y, sz, leg, seat_bottom - piece.y, leg, piece.accent)
+        }
+    }
+    let bar_y = piece.y + piece.seat_height * 0.45
+    for sz in zs {
+        put_piece_box(mut out, s, 0.0, bar_y, sz, piece.width - 0.08, 0.035, 0.03, piece.accent)
+    }
+    for sx in xs {
+        put_piece_box(mut out, s, sx, bar_y, 0.0, 0.03, 0.035, piece.depth - 0.08, piece.accent)
+    }
+}
+
+priv fn put_break_cup(mut out: Vec<Vertex>, s: Stance, piece: BreakPiece) {
+    let w = piece.width
+    let d = piece.depth
+    let h = piece.height
+    put_piece_box(mut out, s, 0.0, piece.y, 0.0, w * 0.74, h, d * 0.74, piece.color)
+    put_piece_box(mut out, s, w * 0.34, piece.y + h * 0.28, 0.0, w * 0.24, h * 0.38, d * 0.28, piece.color)
+    put_piece_box(mut out, s, 0.0, piece.y + h * 0.91, 0.0, w * 0.54, 0.012, d * 0.54, piece.accent)
+}
+
+priv fn put_break_piece(mut out: Vec<Vertex>, kit: Kit, s: Stance, origin: Spot, piece: BreakPiece) {
+    let here = Stance {
+        x: s.x + (origin.x + piece.x) * UNIT,
+        z: s.z + (origin.z + piece.z) * UNIT,
+        sin: std.f32.sin(piece.heading),
+        cos: std.f32.cos(piece.heading),
+    }
+    match piece.kind {
+        BREAK_PIECE_SOFA => put_break_model(mut out, kit.sofa, here, 0.49, -0.205, piece.y),
+        BREAK_PIECE_ARMCHAIR => put_break_model(mut out, kit.armchair, here, 0.245, -0.205, piece.y),
+        BREAK_PIECE_CABINET => put_break_model(mut out, kit.cabinet, here, 0.215, -0.225, piece.y),
+        BREAK_PIECE_COFFEE => put_break_model(mut out, kit.coffee_machine, here, 0.095, -0.12, piece.y),
+        BREAK_PIECE_SHELF_LOW => put_break_model(mut out, kit.low_bookcase, here, 0.20, -0.125, piece.y),
+        BREAK_PIECE_LAMP => put_break_model(mut out, kit.lamp, here, 0.06, -0.06, piece.y),
+        BREAK_PIECE_PLANT => put_break_model(mut out, kit.plant, here, 0.0, 0.0, piece.y),
+        BREAK_PIECE_BOOKS => put_break_model(mut out, kit.books, here, 0.075, -0.047, piece.y),
+        BREAK_PIECE_RUG => {
+            let border: f32 = 0.07
+            let half_w = piece.width * 0.5
+            let half_d = piece.depth * 0.5
+            put_block(mut out, here, -half_w, -half_d, FLOOR_HEIGHT, vec3(piece.width, FLOOR_HEIGHT, border), piece.accent)
+            put_block(mut out, here, -half_w, half_d - border, FLOOR_HEIGHT, vec3(piece.width, FLOOR_HEIGHT, border), piece.accent)
+            put_block(mut out, here, -half_w, -half_d + border, FLOOR_HEIGHT, vec3(border, FLOOR_HEIGHT, piece.depth - border * 2.0), piece.accent)
+            put_block(mut out, here, half_w - border, -half_d + border, FLOOR_HEIGHT, vec3(border, FLOOR_HEIGHT, piece.depth - border * 2.0), piece.accent)
+            put_block(mut out, here, -half_w + border, -half_d + border, FLOOR_HEIGHT,
+                vec3(piece.width - border * 2.0, FLOOR_HEIGHT, piece.depth - border * 2.0), piece.color)
+        }
+        BREAK_PIECE_LOW_TABLE => put_break_table(mut out, here, piece),
+        BREAK_PIECE_STOOL => put_break_stool(mut out, here, piece),
+        BREAK_PIECE_CUP => put_break_cup(mut out, here, piece),
+        _ => {}
+    }
+}
+
 priv fn put_break_room(mut out: Furniture, kit: Kit, b: Building, r: Room) {
     let s = corner_stance(b, r.left, r.far)
     for i in 0..r.width {
         let window = i % 3 == 1
         put(mut out.outer, if window { kit.window } else { kit.wall }, s, vec3(i.to_f32(), 0.0, 0.0))
     }
-    let layout = break_layout(r)
-    for group in 0..layout.groups {
-        let origin = break_module_origin(r, group)
-        let x = origin.x
-        let z = origin.z
-        put(mut out.solid, kit.rug, s, vec3(x + 0.08, FLOOR_HEIGHT / UNIT, z + 1.0))
-        put(mut out.solid, kit.rug, s, vec3(x + 1.62, FLOOR_HEIGHT / UNIT, z + 1.0))
-        put(mut out.solid, kit.sofa, s, vec3(x + 0.05, 0.0, z + 0.49))
-        put(mut out.solid, kit.sofa, s, vec3(x + 1.11, 0.0, z + 0.49))
-        put(mut out.solid, kit.armchair, s, vec3(x + 2.16, 0.0, z + 0.49))
-        put(mut out.solid, kit.armchair, s, vec3(x + 2.68, 0.0, z + 0.49))
-        put(mut out.solid, kit.desk, s, vec3(x + 2.25, 0.0, z + 2.05))
-        put(mut out.solid, kit.books, s, vec3(x + 2.45, 0.384, z + 1.85))
-        put(mut out.solid, kit.plant, s, vec3(x + 2.75, 0.384, z + 1.83))
-        put(mut out.solid, kit.lamp, s, vec3(x + 3.05, 0.0, z + 2.25))
-        if group == 0 {
-            put_counter(mut out.solid, kit, s, x + 0.05, z, kit.coffee_machine, 0.42, 0.02)
-        } else {
-            put_counter(mut out.solid, kit, s, x + 0.05, z, kit.plant, 0.40, 0.04)
-        }
-    }
+    let shifted = Stance { x: s.x + break_origin_x(r) * UNIT, z: s.z, sin: s.sin, cos: s.cos }
+    let origin = Spot { x: 0.0, z: 0.0, heading: 0.0 }
+    let area = break_area_layout()
+    for piece in area.pieces { put_break_piece(mut out.solid, kit, shifted, origin, piece) }
 }
 
 /// The colour of the project whose island `island` is.

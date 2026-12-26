@@ -206,22 +206,8 @@ priv fn same_room(target_room: Option<u32>, b: Building, point: Spot) -> bool {
 
 priv fn on_break_place(b: Building, point: Spot) -> bool {
     let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
-    let lx = point.x - r.left.to_f32()
-    let lz = point.z - r.far.to_f32()
-    if lx < BREAK_GRID_LEFT || lz < BREAK_ROW_START { return false }
-    let layout = break_layout(r)
-    let row = ((lz - BREAK_ROW_START) / BREAK_MODULE_DEPTH).to_u64()
-    if row >= layout.rows { return false }
-    let column = ((lx - BREAK_GRID_LEFT) / BREAK_MODULE_WIDTH).to_u64()
-    if column >= layout.columns || row * layout.columns + column >= layout.groups { return false }
-    let origin_x = BREAK_GRID_LEFT + column.to_f32() * BREAK_MODULE_WIDTH
-    let origin_z = BREAK_ROW_START + row.to_f32() * BREAK_MODULE_DEPTH
-    let x = lx - origin_x
-    let z = lz - origin_z
-    if std.f32.abs(z - BREAK_SEAT_Z) < 0.002 {
-        for seat in 0..6 { if std.f32.abs(x - BREAK_SEAT_X[seat]) < 0.002 { return true } }
-    } else if std.f32.abs(z - BREAK_STAND_Z) < 0.002 {
-        for stand in 0..2 { if std.f32.abs(x - BREAK_STAND_X[stand]) < 0.002 { return true } }
+    for slot in 0..r.break_places.to_u32() {
+        if spot_same(point, break_place(b, slot).spot) { return true }
     }
     false
 }
@@ -442,7 +428,6 @@ priv fn trial_person(thread: u64) -> Person {
         gone: false,
         entered: thread != 0,
         used: thread != 0,
-        slot_pending: false,
         goal_kind: 0,
         errand: Goal.Own,
         sits_backwards: false,

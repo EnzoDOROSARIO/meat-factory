@@ -1,0 +1,550 @@
+namespace meat_factory
+
+priv fn break_test_place(room: u32, island: u32, seat: u32, office: bool) -> Place {
+    Place { room: room, island: island, seat: seat, office: office }
+}
+
+priv fn break_test_members(count: u64, resting: u64) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for i in 0..count {
+        let works = i >= resting
+        out.push(member("t$i", "p$i", "t$i", works))
+    }
+    out
+}
+
+priv fn break_test_resting_members(count: u64) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for i in 0..count { out.push(member("r$i", "p$i", "r$i", false)) }
+    out
+}
+
+priv fn break_test_in_piece(x0: f32, z0: f32, piece: BreakPiece, margin: f32) -> bool {
+    let dx = x0 - piece.x
+    let dz = z0 - piece.z
+    let c = std.f32.cos(piece.heading)
+    let s = std.f32.sin(piece.heading)
+    let lx = dx * c - dz * s
+    let lz = dx * s + dz * c
+    std.f32.abs(lx) <= piece.width * 0.5 + margin && std.f32.abs(lz) <= piece.depth * 0.5 + margin
+}
+
+priv fn break_test_piece_dist(x0: f32, z0: f32, piece: BreakPiece) -> f32 {
+    let dx = x0 - piece.x
+    let dz = z0 - piece.z
+    let c = std.f32.cos(piece.heading)
+    let s = std.f32.sin(piece.heading)
+    let lx = dx * c - dz * s
+    let lz = dx * s + dz * c
+    let qx = std.f32.max(std.f32.abs(lx) - piece.width * 0.5, 0.0)
+    let qz = std.f32.max(std.f32.abs(lz) - piece.depth * 0.5, 0.0)
+    std.f32.hypot(qx, qz)
+}
+
+priv fn break_test_origin_x(b: Building) -> f32 {
+    let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    r.left.to_f32() + break_origin_x(r)
+}
+
+priv fn break_test_in_furniture(b: Building, spot: Spot) -> bool {
+    let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    let ox = r.left.to_f32() + break_origin_x(r)
+    let oz = r.far.to_f32()
+    let area = break_area_layout()
+    for piece in area.pieces {
+        if piece.rug || piece.y > 0.01 { continue }
+        if break_test_in_piece(spot.x - ox, spot.z - oz, piece, 0.0) { return true }
+    }
+    false
+}
+
+priv fn break_test_furniture_dist(b: Building, spot: Spot) -> f32 {
+    let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    let ox = r.left.to_f32() + break_origin_x(r)
+    let oz = r.far.to_f32()
+    let area = break_area_layout()
+    let least = 1000.0f32
+    for piece in area.pieces {
+        if piece.rug || piece.y > 0.01 { continue }
+        let d = break_test_piece_dist(spot.x - ox, spot.z - oz, piece)
+        if d < least { least = d }
+    }
+    least
+}
+
+priv fn break_test_in_closed_room(b: Building, spot: Spot) -> bool {
+    let eps: f32 = 0.001
+    for r in b.rooms {
+        if !r.office && !is_meeting_room(r.number) { continue }
+        let inside_x = spot.x >= r.left.to_f32() - eps && spot.x <= (r.left + r.width).to_f32() + eps
+        let inside_z = spot.z >= r.far.to_f32() - eps && spot.z <= (r.far + r.depth).to_f32() + eps
+        if inside_x && inside_z { return true }
+    }
+    false
+}
+
+priv fn break_test_spot_on_piece_edge(a: Spot, c: Spot, piece: BreakPiece, ox: f32, oz: f32) -> bool {
+    let cos = std.f32.cos(piece.heading)
+    let sin = std.f32.sin(piece.heading)
+    let ax = a.x - ox
+    let az = a.z - oz
+    let bx = c.x - ox
+    let bz = c.z - oz
+    let lax = ax * cos - az * sin
+    let laz = ax * sin + az * cos
+    let lbx = bx * cos - bz * sin
+    let lbz = bx * sin + bz * cos
+    let p: [f32; 4] = [-(lbx - lax), lbx - lax, -(lbz - laz), lbz - laz]
+    let q: [f32; 4] = [
+        lax - (-piece.width * 0.5 + 0.0005), piece.width * 0.5 - 0.0005 - lax,
+        laz - (-piece.depth * 0.5 + 0.0005), piece.depth * 0.5 - 0.0005 - laz,
+    ]
+    let enter = 0.0f32
+    let exit = 1.0f32
+    for i in 0..4 {
+        if std.f32.abs(p[i]) < 0.000001 {
+            if q[i] < 0.0 { return false }
+        } else {
+            let r = q[i] / p[i]
+            if p[i] < 0.0 {
+                if r > exit { return false }
+                if r > enter { enter = r }
+            } else {
+                if r < enter { return false }
+                if r < exit { exit = r }
+            }
+        }
+    }
+    true
+}
+
+priv fn break_test_point_segment_distance(px: f32, pz: f32, a: Spot, c: Spot) -> f32 {
+    let dx = c.x - a.x
+    let dz = c.z - a.z
+    let len2 = dx * dx + dz * dz
+    let t = if len2 < 0.000001 { 0.0 } else {
+        std.f32.clamp(((px - a.x) * dx + (pz - a.z) * dz) / len2, 0.0, 1.0)
+    }
+    let nx = a.x + dx * t
+    let nz = a.z + dz * t
+    std.f32.hypot(px - nx, pz - nz)
+}
+
+priv fn break_test_reachable_spot(b: Building, w: Ways, seen: Vec<u64>, spot: Spot) {
+    let id = w.ids.lookup(key_of(spot.x, spot.z)) ?? { assert false; 0 }
+    assert seen[id] == 1
+}
+
+priv fn break_test_check_building(b: Building, resting_count: u64) {
+    let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    assert r.depth == BREAK_DEPTH && r.break_places == BREAK_PLACES.to_u64()
+    let ox = r.left.to_f32() + break_origin_x(r)
+    let oz = r.far.to_f32()
+    assert ox + BREAK_WIDTH.to_f32() <= (r.left + r.width).to_f32() + 0.001
+    assert oz + BREAK_DEPTH.to_f32() <= (r.far + r.depth).to_f32() + 0.001
+    let area = break_area_layout()
+    for piece in area.pieces {
+        let c = std.f32.cos(piece.heading)
+        let s = std.f32.sin(piece.heading)
+        let hw = piece.width * 0.5
+        let hd = piece.depth * 0.5
+        let xs: [f32; 4] = [
+            piece.x - hw * c - hd * s, piece.x + hw * c - hd * s,
+            piece.x + hw * c + hd * s, piece.x - hw * c + hd * s,
+        ]
+        let zs: [f32; 4] = [
+            piece.z + hw * s - hd * c, piece.z - hw * s - hd * c,
+            piece.z - hw * s + hd * c, piece.z + hw * s + hd * c,
+        ]
+        for k in 0..4 {
+            assert xs[k] >= -0.001 && xs[k] <= BREAK_WIDTH.to_f32() + 0.001
+            assert zs[k] >= -0.001 && zs[k] <= BREAK_DEPTH.to_f32() + 0.001
+        }
+    }
+    assert piece_kinds_count(area.pieces, BREAK_PIECE_RUG) == 1
+    let rugs = 0u64
+    for piece in area.pieces { if piece.rug { rugs += 1 } }
+    assert rugs == 1
+    let _ = resting_count
+}
+
+priv fn piece_kinds_count(pieces: Vec<BreakPiece>, kind: u32) -> u64 {
+    let n = 0u64
+    for piece in pieces { if piece.kind == kind { n += 1 } }
+    n
+}
+
+priv fn break_test_check_scene(b: Building, people: Vec<Person>, resting_count: u64) {
+    break_test_check_building(b, resting_count)
+    let w = ways(b)
+    let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    let far = r.far.to_f32()
+    let ox = break_test_origin_x(b)
+    let area = break_area_layout()
+    let porch = porch_spot(b)
+    let start = w.ids.lookup(key_of(porch.x, porch.z)) ?? { assert false; 0 }
+    let seen = Vec.filled<u64>(w.points.len(), 0)
+    let stack: Vec<u32> = [start]
+    seen[start] = 1
+    while stack.len() > 0 {
+        let node = stack.pop() ?? 0
+        for k in w.starts[node]..w.starts[node + 1] {
+            let next = w.around[k]
+            if seen[next] == 0 {
+                seen[next] = 1
+                stack.push(next)
+            }
+        }
+    }
+    for slot in 0..BREAK_PLACES {
+        let p = break_place(b, slot)
+        break_test_reachable_spot(b, w, seen, p.spot)
+        break_test_reachable_spot(b, w, seen, p.walkway_point)
+    }
+    for link in w.links {
+        let a = w.points[link.0]
+        let c = w.points[link.1]
+        for piece in area.pieces {
+            if piece.rug { continue }
+            assert !break_test_spot_on_piece_edge(a, c, piece, ox, far)
+        }
+    }
+    let break_people: Vec<Spot> = []
+    let all_resting: Vec<Spot> = []
+    let in_break = 0u64
+    let overflow = 0u64
+    for p in people {
+        if p.thread == NOBODY || p.works || p.place.office { continue }
+        assert p.break_slot == NO_BREAK || p.break_slot < BREAK_PLACES
+        all_resting.push(p.spot)
+        if p.break_slot == NO_BREAK {
+            overflow += 1
+            assert at_spot(p.spot, own_desk(b, p))
+            assert room_at(b, p.spot) is .Some(number) && number == OPEN_SPACE_ROOM_NUMBER
+            assert !break_test_in_furniture(b, p.spot)
+            assert !break_test_in_closed_room(b, p.spot)
+        } else {
+            in_break += 1
+            let place = break_place(b, p.break_slot)
+            assert at_spot(p.spot, place.spot)
+            assert p.seated == (if place.seat { 1.0 } else { 0.0 })
+            assert room_at(b, p.spot) is .Some(BREAK_ROOM_NUMBER)
+            assert on_network(w, p.spot)
+            assert !break_test_in_furniture(b, p.spot)
+            assert break_test_furniture_dist(b, p.spot) >= 0.1
+            assert !break_test_in_closed_room(b, p.spot)
+            if !place.seat {
+                let local_z = p.spot.z - far
+                assert local_z <= BREAK_WALK_Z - 0.3
+                for piece in area.pieces {
+                    if piece.rug {
+                        assert !break_test_in_piece(p.spot.x - ox, p.spot.z - far, piece, 0.0)
+                    }
+                }
+                let main_line = r.far.to_f32() + BREAK_WALK_Z
+                assert std.f32.abs(p.spot.z - main_line) >= 0.3
+            }
+            for other in break_people {
+                assert std.f32.hypot(p.spot.x - other.x, p.spot.z - other.z) >= 0.5
+            }
+            break_people.push(p.spot)
+        }
+    }
+    for i in 0..all_resting.len() {
+        for j in 0..i {
+            assert std.f32.hypot(all_resting[i].x - all_resting[j].x, all_resting[i].z - all_resting[j].z) >= 0.45
+        }
+    }
+    assert in_break == std.num.min(resting_count, BREAK_PLACES.to_u64())
+    assert overflow == resting_count - in_break
+}
+
+priv fn break_test_same_draw(a: Vec<Vertex>, b: Vec<Vertex>) -> bool {
+    if a.len() != b.len() { return false }
+    let eps: f32 = 0.00001
+    for i in 0..a.len() {
+        let p = a[i]
+        let q = b[i]
+        if std.f32.abs(p.x - q.x) > eps || std.f32.abs(p.y - q.y) > eps || std.f32.abs(p.z - q.z) > eps ||
+            std.f32.abs(p.r - q.r) > eps || std.f32.abs(p.g - q.g) > eps || std.f32.abs(p.b - q.b) > eps ||
+            std.f32.abs(p.u - q.u) > eps || std.f32.abs(p.v - q.v) > eps {
+            return false
+        }
+    }
+    true
+}
+
+test "the break area and building stay fixed with 0, 3, 10 and 30 people resting" {
+    let reference_people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    admit(mut reference_people, break_test_members(30, 0), 7)
+    let reference = building_of(reference_people)
+    for resting in [0u64, 3, 10, 30] {
+        let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+        admit(mut people, break_test_members(30, resting), 7)
+        let b = building_of(people)
+        assert b == reference
+        let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+        assert r.depth == BREAK_DEPTH && r.break_places == BREAK_PLACES.to_u64()
+        assert BREAK_SEATS == 7 && BREAK_STANDING == 15 && BREAK_PLACES == 22
+        let ox = r.left.to_f32() + break_origin_x(r)
+        assert ox + BREAK_WIDTH.to_f32() <= (r.left + r.width).to_f32() + 0.001
+        break_test_check_building(b, resting)
+    }
+}
+
+test "3, 10 and 30 resting people do not overlap, avoid furniture and passages, and reach every place" {
+    for resting in [3u64, 10, 30] {
+        let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+        admit(mut people, break_test_members(30, resting), 7)
+        let b = building_of(people)
+        break_test_check_scene(b, people, resting)
+        if resting == 30 {
+            let runner = test_step()
+            for _ in 0..300 { step_people_test(mut runner, mut people, b, 0.05) }
+            for p in people {
+                if p.thread == NOBODY { continue }
+                assert p.break_slot == NO_BREAK || p.break_slot < BREAK_PLACES
+                if p.break_slot == NO_BREAK && !p.works && !p.place.office {
+                    assert at_spot(p.spot, own_desk(b, p))
+                }
+            }
+        }
+    }
+}
+
+test "the fixed layout has one rug, spaced seats and counter stools apart from the armchair" {
+    let area = break_area_layout()
+    let rugs = 0u64
+    let armchairs: Vec<BreakPiece> = []
+    let stools: Vec<BreakPiece> = []
+    for piece in area.pieces {
+        if piece.rug { rugs += 1 }
+        if piece.kind == BREAK_PIECE_ARMCHAIR { armchairs.push(piece) }
+        if piece.kind == BREAK_PIECE_STOOL { stools.push(piece) }
+    }
+    assert rugs == 1 && armchairs.len() == 1 && stools.len() == 2
+    let arm = armchairs[0]
+    for stool in stools {
+        let dx = std.f32.abs(stool.x - arm.x)
+        let dz = std.f32.abs(stool.z - arm.z)
+        assert std.f32.hypot(dx, dz) > 1.0
+        assert stool.x - stool.width * 0.5 > arm.x + arm.width * 0.5 + 0.5
+    }
+    let seats = 0u64
+    let standing = 0u64
+    let standing_spots: Vec<Spot> = []
+    let spots = break_spots()
+    for i in 0..BREAK_PLACES {
+        let p = spots[i]
+        assert p.x >= 0.0 && p.x <= BREAK_WIDTH.to_f32() && p.z >= 0.0 && p.z <= BREAK_DEPTH.to_f32()
+        if p.seat {
+            seats += 1
+        } else {
+            standing += 1
+            let heading = std.f32.atan2(p.face_x - p.x, p.face_z - p.z)
+            let diff = std.f32.abs(std.f32.rem_euclid(p.heading - heading + std.f32.PI, std.f32.TAU) - std.f32.PI)
+            assert diff < 0.001
+            let spot = Spot { x: p.x, z: p.z, heading: p.heading }
+            for other in standing_spots {
+                assert !(std.f32.abs(spot.z - other.z) < 0.001 && std.f32.abs(spot.x - other.x) < 0.001)
+            }
+            standing_spots.push(spot)
+        }
+        for j in 0..i {
+            let q = spots[j]
+            assert std.f32.hypot(p.x - q.x, p.z - q.z) >= 0.5
+        }
+    }
+    assert seats == BREAK_SEATS.to_u64() && standing == BREAK_STANDING.to_u64()
+    for i in 0..standing_spots.len() {
+        for j in 0..i {
+            let a = standing_spots[i]
+            let c = standing_spots[j]
+            assert !(std.f32.abs(a.z - c.z) < 0.001 && std.f32.abs(a.x - c.x) < 0.001)
+        }
+        let same_row = 0u64
+        for j in 0..standing_spots.len() {
+            if std.f32.abs(standing_spots[i].z - standing_spots[j].z) < 0.001 { same_row += 1 }
+        }
+        assert same_row <= 2
+    }
+    let _ = area
+}
+
+test "a resting person keeps their place when others come and go, and standing people never jump to a freed seat" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let base: Vec<Member> = []
+    for i in 0..30 { base.push(member("s$i", "p$i", "s$i", i >= 12)) }
+    admit(mut people, base, 8)
+    let b = building_of(people)
+    let seated = slot_of(people, "s2")
+    let standing = slot_of(people, "s8")
+    assert people[seated].break_slot == 2 && people[seated].seated == 1.0
+    assert people[standing].break_slot == 8 && people[standing].seated == 0.0
+    let seated_spot = people[seated].spot
+    let standing_spot = people[standing].spot
+    let stage2: Vec<Member> = []
+    for i in 0..30 { stage2.push(member("s$i", "p$i", "s$i", i >= 20)) }
+    admit(mut people, stage2, 9)
+    assert building_of(people) == b
+    assert people[seated].break_slot == 2 && at_spot(people[seated].spot, seated_spot)
+    assert people[standing].break_slot == 8 && at_spot(people[standing].spot, standing_spot)
+    assert people[standing].seated == 0.0
+    let stage3: Vec<Member> = []
+    for i in 0..30 {
+        let rest = i < 20 && i != 0 && i != 1 && i != 3
+        stage3.push(member("s$i", "p$i", "s$i", !rest))
+    }
+    admit(mut people, stage3, 10)
+    assert building_of(people) == b
+    assert people[seated].break_slot == 2 && at_spot(people[seated].spot, seated_spot)
+    assert people[seated].seated == 1.0
+    assert people[standing].break_slot == 8 && at_spot(people[standing].spot, standing_spot)
+    assert people[standing].seated == 0.0
+    assert people[standing].break_slot != 0
+}
+
+test "a person above the fixed number stays at their own desk even if a slot frees" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    admit(mut people, break_test_resting_members(23), 7)
+    let b = building_of(people)
+    let extra = slot_of(people, "r22")
+    assert people[extra].break_slot == NO_BREAK
+    assert at_spot(people[extra].spot, own_desk(b, people[extra])) && people[extra].seated == 1.0
+    let leave: Vec<Member> = []
+    for i in 0..23 {
+        let rest = i != 0
+        leave.push(member("r$i", "p$i", "r$i", !rest))
+    }
+    admit(mut people, leave, 8)
+    assert building_of(people) == b
+    assert people[extra].break_slot == NO_BREAK
+    assert at_spot(people[extra].spot, own_desk(b, people[extra])) && people[extra].seated == 1.0
+    let runner = test_step()
+    for _ in 0..200 { step_people_test(mut runner, mut people, b, 0.05) }
+    assert at_spot(people[extra].spot, own_desk(b, people[extra]))
+}
+
+test "a resting subagent without an island of its own sits at its shared desk when the break is full" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let members = break_test_members(22, 22)
+    members.push(member("parent", "p", "parent", true))
+    members.push(member("sub", "p", "parent", false))
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let parent = person(people, "parent")
+    let sub = person(people, "sub")
+    assert parent.thread != NOBODY && sub.thread != NOBODY && !sub.works
+    assert sub.break_slot == NO_BREAK && !sub.place.office
+    assert sub.place.island == parent.place.island && sub.place.seat != parent.place.seat
+    assert at_spot(parent.spot, own_desk(b, parent)) && parent.seated == 1.0
+    assert at_spot(sub.spot, own_desk(b, sub)) && sub.seated == 1.0
+    assert room_at(b, sub.spot) is .Some(OPEN_SPACE_ROOM_NUMBER)
+    assert on_network(ways(b), sub.spot)
+    assert !at_spot(sub.spot, parent.spot)
+    assert std.f32.hypot(sub.spot.x - parent.spot.x, sub.spot.z - parent.spot.z) >= 0.5
+    assert !break_test_in_closed_room(b, sub.spot) && !break_test_in_furniture(b, sub.spot)
+    let runner = test_step()
+    for _ in 0..200 { step_people_test(mut runner, mut people, b, 0.05) }
+    assert at_spot(people[slot_of(people, "sub")].spot, own_desk(b, sub))
+
+    let alone = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let no_parent = break_test_members(22, 22)
+    no_parent.push(member("orphan", "q", "absent", false))
+    admit(mut alone, no_parent, 8)
+    let b2 = building_of(alone)
+    let orphan = person(alone, "orphan")
+    assert orphan.thread != NOBODY && orphan.break_slot == NO_BREAK
+    assert at_spot(orphan.spot, own_desk(b2, orphan)) && orphan.seated == 1.0
+    assert room_at(b2, orphan.spot) is .Some(OPEN_SPACE_ROOM_NUMBER)
+    assert on_network(ways(b2), orphan.spot)
+    assert !break_test_in_closed_room(b2, orphan.spot) && !break_test_in_furniture(b2, orphan.spot)
+    for p in alone {
+        if p.thread == NOBODY || p.thread == orphan.thread { continue }
+        assert !at_spot(p.spot, orphan.spot)
+    }
+}
+
+test "plan changes never leave a resting person inside furniture or a closed room" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let base: Vec<Member> = []
+    for i in 0..11 { base.push(member("r$i", "p$i", "r$i", false)) }
+    base.push(member("boss", "boss", "boss", false))
+    admit(mut people, base.clone(), 7)
+    let before = building_of(people)
+    let with_office = base.clone()
+    with_office[11] = pinned("boss", false)
+    admit(mut people, with_office, 8)
+    let b1 = building_of(people)
+    assert b1 != before
+    for i in 0..11 {
+        let idx = slot_of(people, "r$i")
+        let p = people[idx]
+        assert p.break_slot == i.to_u32()
+        assert at_spot(p.spot, break_place(b1, p.break_slot).spot)
+        assert !break_test_in_closed_room(b1, p.spot)
+        assert !break_test_in_furniture(b1, p.spot)
+        assert break_test_furniture_dist(b1, p.spot) >= 0.1
+        assert spot_on_ways(ways(b1), p.spot)
+        assert room_at(b1, p.spot) is .Some(BREAK_ROOM_NUMBER)
+    }
+    let no_office = base.clone()
+    admit(mut people, no_office, 9)
+    let b2 = building_of(people)
+    assert b2 == before
+    let runner = test_step()
+    for _ in 0..200 { step_people_test(mut runner, mut people, b2, 0.05) }
+    for p in people {
+        if p.thread == NOBODY || p.works { continue }
+        assert !break_test_in_closed_room(b2, p.spot)
+        assert !break_test_in_furniture(b2, p.spot)
+        assert spot_on_ways(ways(b2), p.spot)
+    }
+}
+
+test "low break seats slope their legs, stools keep the original angle, and desk, office and meeting poses stay unchanged" {
+    let people = Vec.filled<Person>(30, enter(NOBODY, 0))
+    let members: Vec<Member> = [member("w", "p", "w", true), pinned("boss", true)]
+    for i in 0..6 { members.push(member("q$i", "q$i", "q$i", false)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let worker = person(people, "w")
+    let boss = person(people, "boss")
+    assert worker.seated == 1.0 && at_spot(worker.spot, own_desk(b, worker))
+    assert boss.place.office && boss.seated == 1.0 && at_spot(boss.spot, own_desk(b, boss))
+    let expected: Vec<Vertex> = []
+    put_person(mut expected, place_stance(b, worker.spot, worker.seated, worker.sits_backwards), worker, 0.0, SEATED_LEG_ANGLE)
+    assert break_test_same_draw(draw([worker], b), expected)
+    let expected_boss: Vec<Vertex> = []
+    put_person(mut expected_boss, place_stance(b, boss.spot, boss.seated, boss.sits_backwards), boss, 0.0, SEATED_LEG_ANGLE)
+    assert break_test_same_draw(draw([boss], b), expected_boss)
+
+    let meeting = worker
+    meeting.works = false
+    meeting.goal_kind = GOAL_MEETING
+    meeting.spot = meeting_place_at(b, 0, 0).spot
+    meeting.seated = 1.0
+    meeting.sits_backwards = false
+    meeting.gait = 0.0
+    let expected_meeting: Vec<Vertex> = []
+    put_person(mut expected_meeting, place_stance(b, meeting.spot, meeting.seated, meeting.sits_backwards), meeting, 0.0, SEATED_LEG_ANGLE)
+    assert break_test_same_draw(draw([meeting], b), expected_meeting)
+
+    let low = person(people, "q0")
+    assert low.break_slot == 0 && low.seated == 1.0
+    let low_place = break_place(b, low.break_slot)
+    assert low_place.seat && low_place.seat_height == BREAK_BASE_SEAT_HEIGHT
+    let expected_low: Vec<Vertex> = []
+    put_person(mut expected_low, place_stance(b, low.spot, low.seated, low.sits_backwards), low, 0.0, BREAK_SEAT_LEG_ANGLE)
+    assert break_test_same_draw(draw([low], b), expected_low)
+    assert BREAK_SEAT_LEG_ANGLE != SEATED_LEG_ANGLE
+
+    let stool = person(people, "q5")
+    assert stool.break_slot == 5 && stool.seated == 1.0
+    let stool_place = break_place(b, stool.break_slot)
+    assert stool_place.seat && stool_place.seat_height > BREAK_BASE_SEAT_HEIGHT
+    let lift = (stool_place.seat_height - BREAK_BASE_SEAT_HEIGHT) * UNIT * stool.seated
+    let expected_stool: Vec<Vertex> = []
+    put_person(mut expected_stool, place_stance(b, stool.spot, stool.seated, stool.sits_backwards), stool, lift, SEATED_LEG_ANGLE)
+    assert break_test_same_draw(draw([stool], b), expected_stool)
+}
