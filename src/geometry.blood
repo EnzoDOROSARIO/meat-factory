@@ -34,10 +34,38 @@ priv fn cross(a: Vec3, b: Vec3) -> Vec3 {
 
 priv fn unit(a: Vec3) -> Vec3 { scale(a, 1.0 / std.f32.sqrt(dot(a, a))) }
 
+pub const LIGHT: Vec3 = Vec3 { x: 0.5, y: 1.0, z: 0.8 }
+pub const SHADOW_LENGTH: f32 = 0.4
+pub const SHADOW_CLIP_HEIGHT: f32 = 0.04
+pub const SHADOW_FAR_HEIGHT: f32 = 4.0
+
 /// `color` on a face that looks along `normal`.
 priv fn shade(color: Vec3, normal: Vec3) -> Vec3 {
-    let light = unit(vec3(0.5, 1.0, 0.8))
-    scale(color, 0.55 + 0.45 * std.f32.max(0.0, dot(normal, light)))
+    scale(color, 0.55 + 0.45 * std.f32.max(0.0, dot(normal, unit(LIGHT))))
+}
+
+pub fn shadow_offset(height: f32) -> Vec3 {
+    vec3(
+        -LIGHT.x / LIGHT.y * SHADOW_LENGTH * height,
+        0.0,
+        -LIGHT.z / LIGHT.y * SHADOW_LENGTH * height,
+    )
+}
+
+pub fn shadow_matrix(b: Building, cast: bool) -> Vec<f32> {
+    let all = size(b)
+    let sx = 2.0 / all.x
+    let sz = 2.0 / all.z
+    let kx = if cast { LIGHT.x / LIGHT.y * SHADOW_LENGTH } else { 0.0 }
+    let kz = if cast { LIGHT.z / LIGHT.y * SHADOW_LENGTH } else { 0.0 }
+    let sz_clip = 2.0 / (SHADOW_FAR_HEIGHT - SHADOW_CLIP_HEIGHT)
+    let z_offset = -SHADOW_CLIP_HEIGHT * sz_clip - 1.0
+    [
+        sx, 0.0, 0.0, 0.0,
+        -sx * kx, -sz * kz, sz_clip, 0.0,
+        0.0, sz, 0.0, 0.0,
+        0.0, 0.0, z_offset, 1.0,
+    ]
 }
 
 /// Where something stands on the floor, in metres, and the sine and cosine of the way it faces: 0 looks along +z.
@@ -163,6 +191,54 @@ test "the whole room is in the view" {
                             assert clip[2] > -clip[3] && clip[2] < clip[3]
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+test "the cast shadow matrix keeps the floor and moves height along the light" {
+    let b = building_with_all_idle(test_places(8, 1))
+    let all = size(b)
+    let m = shadow_matrix(b, true)
+    let fx = 1.234
+    let fz = -2.345
+    let floor_clip: Vec<f32> = []
+    for i in 0..4 { floor_clip.push(m[i] * fx + m[i + 8] * fz + m[i + 12]) }
+    assert std.f32.abs(floor_clip[0] * all.x * 0.5 - fx) < 1e-4
+    assert std.f32.abs(floor_clip[1] * all.z * 0.5 - fz) < 1e-4
+    assert floor_clip[3] == 1.0
+    let h: f32 = 1.0
+    let high_clip: Vec<f32> = []
+    for i in 0..4 { high_clip.push(m[i] * fx + m[i + 4] * h + m[i + 8] * fz + m[i + 12]) }
+    let moved_x = high_clip[0] * all.x * 0.5
+    let moved_z = high_clip[1] * all.z * 0.5
+    let offset = shadow_offset(h)
+    assert std.f32.abs(moved_x - fx - offset.x) < 1e-4
+    assert std.f32.abs(moved_z - fz - offset.z) < 1e-4
+    assert std.f32.abs(std.f32.hypot(offset.x, offset.z) - 0.377) < 0.005
+    assert offset.x < 0.0 && offset.z < 0.0
+    assert std.f32.abs(offset.x * LIGHT.z - offset.z * LIGHT.x) < 1e-5
+    let below = m[6] * 0.0 + m[14]
+    let edge = m[6] * SHADOW_CLIP_HEIGHT + m[14]
+    let above = m[6] * 1.0 + m[14]
+    assert below < -1.0 && std.f32.abs(edge + 1.0) < 1e-4 && above > -1.0
+}
+
+test "the whole floor and porch of small, wide and deep buildings are inside the shadow maps" {
+    for places in [test_places(1, 0), test_places(12, 4), test_places(48, 0)] {
+        let b = building_with_all_idle(places)
+        let all = size(b)
+        for cast in [false, true] {
+            let m = shadow_matrix(b, cast)
+            for x in [-0.5f32, 0.5] {
+                for z in [-0.5f32, 0.5] {
+                    let px = all.x * x
+                    let pz = all.z * z
+                    let clip: Vec<f32> = []
+                    for i in 0..4 { clip.push(m[i] * px + m[i + 8] * pz + m[i + 12]) }
+                    assert clip[3] > 0.0
+                    assert std.f32.abs(clip[0]) <= clip[3] + 1e-4 && std.f32.abs(clip[1]) <= clip[3] + 1e-4
                 }
             }
         }

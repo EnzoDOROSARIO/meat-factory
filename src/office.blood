@@ -1185,6 +1185,85 @@ pub fn draw(people: [Person], b: Building) -> Vec<Vertex> {
     out
 }
 
+priv const SHADOW_FLOOR_HEIGHT: f32 = 0.042
+priv const SHADOW_RINGS: u64 = 24
+priv const PERSON_HEIGHT: f32 = 2.7 * MODEL_SCALE
+
+priv fn shadow_shade(darkness: f32) -> Vec3 {
+    vec3(1.0 - darkness, 1.0 - darkness * 0.97, 1.0 - darkness * 0.92)
+}
+
+priv fn shadow_point(cx: f32, cz: f32, ux: f32, uz: f32, major: f32, minor: f32, t: f32, angle: f32) -> Vec3 {
+    let along = std.f32.cos(angle) * major * t
+    let across = std.f32.sin(angle) * minor * t
+    vec3(cx + ux * along - uz * across, SHADOW_FLOOR_HEIGHT, cz + uz * along + ux * across)
+}
+
+priv fn shadow_falloff(t: f32) -> f32 { 1.0 - t * t }
+
+priv fn push_soft_shadow(
+    mut out: Vec<Vertex>, cx: f32, cz: f32, ux: f32, uz: f32, major: f32, minor: f32, darkness: f32,
+) {
+    let still = Stance { x: 0.0, z: 0.0, sin: 0.0, cos: 1.0 }
+    let tex = white()
+    let radii = [0.42f32, 0.76, 1.0]
+    let center = vec3(cx, SHADOW_FLOOR_HEIGHT, cz)
+    for s in 0..SHADOW_RINGS {
+        let a0 = s.to_f32() / SHADOW_RINGS.to_f32() * std.f32.TAU
+        let a1 = (s + 1).to_f32() / SHADOW_RINGS.to_f32() * std.f32.TAU
+        let p0 = shadow_point(cx, cz, ux, uz, major, minor, radii[0], a0)
+        let p1 = shadow_point(cx, cz, ux, uz, major, minor, radii[0], a1)
+        let d0 = darkness * shadow_falloff(radii[0])
+        out.push(vertex(still, center, shadow_shade(darkness), tex))
+        out.push(vertex(still, p0, shadow_shade(d0), tex))
+        out.push(vertex(still, p1, shadow_shade(d0), tex))
+    }
+    for r in 0..radii.len() - 1 {
+        let t0 = radii[r]
+        let t1 = radii[r + 1]
+        let d0 = darkness * shadow_falloff(t0)
+        let d1 = darkness * shadow_falloff(t1)
+        for s in 0..SHADOW_RINGS {
+            let a0 = s.to_f32() / SHADOW_RINGS.to_f32() * std.f32.TAU
+            let a1 = (s + 1).to_f32() / SHADOW_RINGS.to_f32() * std.f32.TAU
+            let p00 = shadow_point(cx, cz, ux, uz, major, minor, t0, a0)
+            let p01 = shadow_point(cx, cz, ux, uz, major, minor, t0, a1)
+            let p10 = shadow_point(cx, cz, ux, uz, major, minor, t1, a0)
+            let p11 = shadow_point(cx, cz, ux, uz, major, minor, t1, a1)
+            out.push(vertex(still, p00, shadow_shade(d0), tex))
+            out.push(vertex(still, p10, shadow_shade(d1), tex))
+            out.push(vertex(still, p11, shadow_shade(d1), tex))
+            out.push(vertex(still, p00, shadow_shade(d0), tex))
+            out.push(vertex(still, p11, shadow_shade(d1), tex))
+            out.push(vertex(still, p01, shadow_shade(d0), tex))
+        }
+    }
+}
+
+pub fn draw_shadows(people: [Person], b: Building) -> Vec<Vertex> {
+    let out: Vec<Vertex> = []
+    let shift = shadow_offset(PERSON_HEIGHT)
+    let length = std.f32.hypot(shift.x, shift.z)
+    for p in people {
+        if !drawn(p) { continue }
+        let s = place_stance(b, p.spot, p.seated, p.sits_backwards)
+        let seated = std.f32.clamp(p.seated, 0.0, 1.0)
+        let contact_radius = std.f32.lerp(0.52, 0.36, seated)
+        let contact_darkness = std.f32.lerp(0.30, 0.12, seated)
+        push_soft_shadow(mut out, s.x, s.z, 1.0, 0.0, contact_radius, contact_radius, contact_darkness)
+        if length > 0.0 {
+            let ux = shift.x / length
+            let uz = shift.z / length
+            let major = length * std.f32.lerp(0.65, 0.45, seated)
+            let minor = std.f32.lerp(0.32, 0.25, seated)
+            let offset = length * std.f32.lerp(0.45, 0.30, seated)
+            let darkness = std.f32.lerp(0.18, 0.08, seated)
+            push_soft_shadow(mut out, s.x + ux * offset, s.z + uz * offset, ux, uz, major, minor, darkness)
+        }
+    }
+    out
+}
+
 /// Thread `thread` of project `project`, at the island of `lead`.
 priv fn member(thread: str, project: str, lead: str, working: bool) -> Member {
     Member { thread: thread.clone(), project: project.clone(), lead: lead.clone(), pinned: false, working: working }
@@ -2575,5 +2654,78 @@ test "256 people in many small teams each sit at a different desk" {
             let exec = person(people, "e$team-$i").place
             assert exec.island == place.island && exec.seat != place.seat
         }
+    }
+}
+
+priv fn shadow_test_person() -> (Person, Building) {
+    let b = building_with_all_idle([Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }])
+    let p = enter(thread_key("walker"), 7)
+    p.spot = Spot { x: 1.2, z: -0.4, heading: 0.3 }
+    p.seated = 0.0
+    p.gait = 0.5
+    p.delay = 0.0
+    p.gone = false
+    (p, b)
+}
+
+test "each drawn person has one shadow centered at their feet and nobody else has one" {
+    let (p, b) = shadow_test_person()
+    let shadows = draw_shadows([p], b)
+    assert shadows.len() == 720
+    let s = place_stance(b, p.spot, p.seated, p.sits_backwards)
+    assert std.f32.abs(shadows[0].x - s.x) < 1e-5 && std.f32.abs(shadows[0].z - s.z) < 1e-5
+    assert std.f32.abs(shadows[0].y - SHADOW_FLOOR_HEIGHT) < 1e-6
+    let two = draw_shadows([p, p], b)
+    assert two.len() == 1440
+    let absent = p
+    absent.thread = NOBODY
+    assert draw_shadows([absent], b).len() == 0
+    let delayed = p
+    delayed.delay = 0.2
+    assert draw_shadows([delayed], b).len() == 0
+    let gone = p
+    gone.gone = true
+    assert draw_shadows([gone], b).len() == 0
+}
+
+test "a person's shadow stays continuous and follows them sitting and walking" {
+    let (p, b) = shadow_test_person()
+    let before = p
+    before.seated = 0.999
+    let after = p
+    after.seated = 1.0
+    let a = draw_shadows([before], b)
+    let c = draw_shadows([after], b)
+    assert a.len() == c.len()
+    let s = place_stance(b, after.spot, after.seated, after.sits_backwards)
+    assert std.f32.abs(c[0].x - s.x) < 1e-5 && std.f32.abs(c[0].z - s.z) < 1e-5
+    let still = p
+    still.seated = 0.0
+    let standing = draw_shadows([still], b)
+    assert 1.0 - c[0].r < 1.0 - standing[0].r
+    let half = p
+    half.seated = 0.5
+    let near = p
+    near.seated = 0.501
+    let h = draw_shadows([half], b)
+    let n = draw_shadows([near], b)
+    for i in 0..h.len() {
+        assert std.f32.abs(h[i].x - n[i].x) < 0.002 && std.f32.abs(h[i].z - n[i].z) < 0.002
+        assert std.f32.abs(h[i].r - n[i].r) < 0.001
+    }
+    for i in 0..a.len() {
+        assert std.f32.abs(a[i].x - c[i].x) < 0.002 && std.f32.abs(a[i].z - c[i].z) < 0.002
+        assert std.f32.abs(a[i].r - c[i].r) < 0.001
+    }
+    let walked = p
+    walked.spot.x += 0.01
+    walked.spot.z -= 0.02
+    let from = place_stance(b, p.spot, p.seated, p.sits_backwards)
+    let to = place_stance(b, walked.spot, walked.seated, walked.sits_backwards)
+    let w = draw_shadows([walked], b)
+    assert w.len() == standing.len()
+    for i in 0..w.len() {
+        assert std.f32.abs(w[i].x - standing[i].x - (to.x - from.x)) < 1e-4
+        assert std.f32.abs(w[i].z - standing[i].z - (to.z - from.z)) < 1e-4
     }
 }

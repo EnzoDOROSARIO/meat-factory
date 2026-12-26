@@ -66,6 +66,10 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
       keep(gl.getUniformLocation(objects[program], text(pointer, length))),
     gl_uniform_matrix4fv: (uniform, pointer, count) =>
       gl.uniformMatrix4fv(objects[uniform], false, new Float32Array(bytes(pointer, count * 4).slice().buffer)),
+    gl_uniform1i: (uniform, value) => gl.uniform1i(objects[uniform], value),
+    gl_uniform1f: (uniform, value) => gl.uniform1f(objects[uniform], value),
+    gl_uniform2f: (uniform, x, y) => gl.uniform2f(objects[uniform], x, y),
+    gl_uniform4f: (uniform, x, y, z, w) => gl.uniform4f(objects[uniform], x, y, z, w),
     gl_enable_vertex_attrib_array: location => gl.enableVertexAttribArray(location),
     gl_vertex_attrib_floats: (location, count, stride, offset) =>
       gl.vertexAttribPointer(location, count, gl.FLOAT, false, stride, offset),
@@ -75,6 +79,12 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
       gl.bufferData(target, bytes(pointer, count * vertexBytes), usage),
     gl_create_texture: () => keep(gl.createTexture()),
     gl_bind_texture: (target, texture) => gl.bindTexture(target, objects[texture]),
+    gl_unbind_texture: () => gl.bindTexture(gl.TEXTURE_2D, null),
+    gl_delete_texture: texture => {
+      gl.deleteTexture(objects[texture])
+      objects[texture] = undefined
+    },
+    gl_active_texture: unit => gl.activeTexture(gl.TEXTURE0 + unit),
     gl_tex_image_empty: (target, width, height) =>
       gl.texImage2D(target, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null),
     gl_tex_sub_image_pixels: (target, x, y, width, height, pointer, length) =>
@@ -88,11 +98,27 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
     },
     gl_tex_parameteri: (target, name, value) => gl.texParameteri(target, name, value),
     gl_generate_mipmap: target => gl.generateMipmap(target),
+    gl_create_framebuffer: () => keep(gl.createFramebuffer()),
+    gl_delete_framebuffer: framebuffer => {
+      gl.deleteFramebuffer(objects[framebuffer])
+      objects[framebuffer] = undefined
+    },
+    gl_bind_framebuffer: framebuffer => gl.bindFramebuffer(gl.FRAMEBUFFER, objects[framebuffer]),
+    gl_bind_default_framebuffer: () => gl.bindFramebuffer(gl.FRAMEBUFFER, null),
+    gl_framebuffer_texture: texture =>
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, objects[texture], 0),
+    gl_framebuffer_complete: () =>
+      gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE ? 1 : 0,
     gl_enable: capability => gl.enable(capability),
     gl_disable: capability => gl.disable(capability),
     gl_blend_color: (r, g, b, a) => gl.blendColor(r, g, b, a),
     gl_blend_func: (source, destination) => gl.blendFunc(source, destination),
+    gl_color_mask: (r, g, b, a) => gl.colorMask(r !== 0, g !== 0, b !== 0, a !== 0),
+    gl_depth_mask: flag => gl.depthMask(flag !== 0),
+    gl_clear_color: (r, g, b, a) => gl.clearColor(r, g, b, a),
+    gl_get_clear_color_part: part => gl.getParameter(gl.COLOR_CLEAR_VALUE)[part],
     gl_viewport: (x, y, width, height) => gl.viewport(x, y, width, height),
+    gl_get_viewport_part: part => gl.getParameter(gl.VIEWPORT)[part],
     gl_clear: buffers => gl.clear(buffers),
     gl_draw_arrays: (mode, first, count) => gl.drawArrays(mode, first, count),
     page_model_size: (pointer, length) => model(text(pointer, length)).length,

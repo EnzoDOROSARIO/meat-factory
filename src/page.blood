@@ -17,6 +17,10 @@ extern service WebGl {
     fn name_attribute(program: u32, location: u32, name: [u8]) = "gl_bind_attrib_location";
     fn uniform(program: u32, name: [u8]) -> u32 = "gl_get_uniform_location";
     fn uniform_matrix(uniform: u32, columns: [f32]) = "gl_uniform_matrix4fv";
+    fn uniform_int(uniform: u32, value: i32) = "gl_uniform1i";
+    fn uniform_float(uniform: u32, value: f32) = "gl_uniform1f";
+    fn uniform_vec2(uniform: u32, x: f32, y: f32) = "gl_uniform2f";
+    fn uniform_vec4(uniform: u32, x: f32, y: f32, z: f32, w: f32) = "gl_uniform4f";
     fn enable_attribute(location: u32) = "gl_enable_vertex_attrib_array";
     fn attribute_floats(location: u32, count: u32, stride: u32, offset: u32) = "gl_vertex_attrib_floats";
     fn create_buffer() -> u32 = "gl_create_buffer";
@@ -25,6 +29,9 @@ extern service WebGl {
     fn buffer_data(target: u32, vertices: [Vertex], vertex_bytes: u32, usage: u32) = "gl_buffer_data";
     fn create_texture() -> u32 = "gl_create_texture";
     fn bind_texture(target: u32, texture: u32) = "gl_bind_texture";
+    fn unbind_texture() = "gl_unbind_texture";
+    fn delete_texture(texture: u32) = "gl_delete_texture";
+    fn active_texture(unit: u32) = "gl_active_texture";
     fn texture_size(target: u32, width: u32, height: u32) = "gl_tex_image_empty";
     fn texture_pixels(target: u32, x: u32, y: u32, width: u32, height: u32, rgba: [u8]) = "gl_tex_sub_image_pixels";
     /// Puts the texture of character `character` in the bound texture, its top left corner at `x`, `y`.
@@ -34,11 +41,22 @@ extern service WebGl {
     fn texture_text(target: u32, x: u32, y: u32, width: u32, height: u32, text: [u8]) -> u32 = "gl_tex_sub_image_text";
     fn texture_parameter(target: u32, name: u32, value: u32) = "gl_tex_parameteri";
     fn generate_mipmap(target: u32) = "gl_generate_mipmap";
+    fn create_framebuffer() -> u32 = "gl_create_framebuffer";
+    fn delete_framebuffer(framebuffer: u32) = "gl_delete_framebuffer";
+    fn bind_framebuffer(framebuffer: u32) = "gl_bind_framebuffer";
+    fn bind_default_framebuffer() = "gl_bind_default_framebuffer";
+    fn framebuffer_texture(texture: u32) = "gl_framebuffer_texture";
+    fn framebuffer_complete() -> u32 = "gl_framebuffer_complete";
     fn enable(capability: u32) = "gl_enable";
     fn disable(capability: u32) = "gl_disable";
     fn blend_color(r: f32, g: f32, b: f32, a: f32) = "gl_blend_color";
     fn blend_function(source: u32, destination: u32) = "gl_blend_func";
+    fn color_mask(r: u32, g: u32, b: u32, a: u32) = "gl_color_mask";
+    fn depth_mask(flag: u32) = "gl_depth_mask";
+    fn clear_color(r: f32, g: f32, b: f32, a: f32) = "gl_clear_color";
+    fn clear_color_part(part: u32) -> f32 = "gl_get_clear_color_part";
     fn viewport(x: u32, y: u32, width: u32, height: u32) = "gl_viewport";
+    fn viewport_part(part: u32) -> u32 = "gl_get_viewport_part";
     fn clear(buffers: u32) = "gl_clear";
     fn draw_arrays(mode: u32, first: u32, count: u32) = "gl_draw_arrays";
 }
@@ -59,13 +77,27 @@ priv const STREAM_DRAW: u32 = 0x88E0
 priv const STATIC_DRAW: u32 = 0x88E4
 priv const TEXTURE_2D: u32 = 0x0DE1
 priv const TEXTURE_MIN_FILTER: u32 = 0x2801
+priv const TEXTURE_MAG_FILTER: u32 = 0x2800
+priv const LINEAR: u32 = 0x2601
 priv const LINEAR_MIPMAP_LINEAR: u32 = 0x2703
+priv const TEXTURE_WRAP_S: u32 = 0x2802
+priv const TEXTURE_WRAP_T: u32 = 0x2803
+priv const CLAMP_TO_EDGE: u32 = 0x812F
 priv const DEPTH_TEST: u32 = 0x0B71
 priv const BLEND: u32 = 0x0BE2
 priv const CONSTANT_ALPHA: u32 = 0x8003
 priv const ONE_MINUS_CONSTANT_ALPHA: u32 = 0x8004
+priv const DST_COLOR: u32 = 0x0306
+priv const ZERO: u32 = 0
+priv const COLOR_BUFFER: u32 = 0x4000
 priv const COLOR_AND_DEPTH: u32 = 0x4100
+priv const FRAMEBUFFER: u32 = 0x8D40
 priv const TRIANGLES: u32 = 4
+priv const SHADOW_MAP_SIZE: u32 = 2048
+priv const SHADOW_CONTACT_RADIUS: f32 = 0.12
+priv const SHADOW_CAST_RADIUS: f32 = 0.18
+priv const SHADOW_CONTACT_STRENGTH: f32 = 0.28
+priv const SHADOW_CAST_STRENGTH: f32 = 0.16
 
 /// How much of the light glass gives itself; the rest comes from behind it.
 priv const GLASS_ALPHA: f32 = 0.16
@@ -93,20 +125,94 @@ priv fn step_hidden_time(
 
 priv const VERTEX_SOURCE: str = """
 uniform mat4 camera;
+uniform vec4 shadow_area;
 attribute vec3 position;
 attribute vec3 color;
 attribute vec2 place;
 varying vec3 shade;
 varying vec2 texel;
-void main() { gl_Position = camera * vec4(position, 1.0); shade = color; texel = place; }
+varying vec2 map_place;
+varying float ground;
+void main() {
+    gl_Position = camera * vec4(position, 1.0);
+    shade = color;
+    texel = place;
+    map_place = (position.xz - shadow_area.xy) * shadow_area.zw;
+    ground = position.y;
+}
 """
 
 priv const FRAGMENT_SOURCE: str = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 varying vec3 shade;
 varying vec2 texel;
+varying vec2 map_place;
+varying float ground;
 uniform sampler2D characters;
-void main() { gl_FragColor = vec4(shade * texture2D(characters, texel).rgb, 1.0); }
+uniform sampler2D shadow_map;
+uniform vec2 shadow_amount;
+uniform float shadow_floor;
+void main() {
+    vec3 color = shade * texture2D(characters, texel).rgb;
+    if (shadow_floor > 0.5 && map_place.x >= 0.0 && map_place.x <= 1.0 && map_place.y >= 0.0 && map_place.y <= 1.0) {
+        float ends = 1.0 - smoothstep(0.04, 0.06, ground);
+        vec2 covered = texture2D(shadow_map, map_place).rg;
+        float dark = min(0.35, covered.r * shadow_amount.x + covered.g * shadow_amount.y) * ends;
+        color *= vec3(1.0 - dark, 1.0 - dark * 0.97, 1.0 - dark * 0.92);
+    }
+    gl_FragColor = vec4(color, 1.0);
+}
+"""
+
+priv const SHADOW_VERTEX_SOURCE: str = """
+attribute vec3 position;
+uniform mat4 shadow_camera;
+void main() { gl_Position = shadow_camera * vec4(position, 1.0); }
+"""
+
+priv const SHADOW_FRAGMENT_SOURCE: str = """
+precision mediump float;
+void main() { gl_FragColor = vec4(1.0); }
+"""
+
+priv const BLUR_VERTEX_SOURCE: str = """
+attribute vec3 position;
+varying vec2 blur_place;
+void main() {
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+    blur_place = position.xy * 0.5 + 0.5;
+}
+"""
+
+priv const BLUR_FRAGMENT_SOURCE: str = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 blur_place;
+uniform sampler2D shadow_map;
+uniform vec2 texel;
+uniform vec2 direction;
+uniform vec2 radius;
+void main() {
+    float near = 0.0;
+    float far = 0.0;
+    float total = 0.0;
+    for (int i = -16; i <= 16; i++) {
+        float t = float(i) / 16.0;
+        float weight = exp(-t * t * 4.0);
+        vec2 offset = direction * texel * t;
+        near += texture2D(shadow_map, blur_place + offset * radius.x).r * weight;
+        far += texture2D(shadow_map, blur_place + offset * radius.y).g * weight;
+        total += weight;
+    }
+    gl_FragColor = vec4(near / total, far / total, 0.0, 1.0);
+}
 """
 
 priv fn add_shader(program: u32, kind: u32, source: str) needs { WebGl } {
@@ -117,8 +223,9 @@ priv fn add_shader(program: u32, kind: u32, source: str) needs { WebGl } {
 }
 
 /// Puts every character in one texture, so that one draw call shows them all.
-priv fn upload_characters() needs { WebGl } {
-    WebGl.bind_texture(TEXTURE_2D, WebGl.create_texture())
+priv fn upload_characters() -> u32 needs { WebGl } {
+    let texture = WebGl.create_texture()
+    WebGl.bind_texture(TEXTURE_2D, texture)
     WebGl.texture_size(TEXTURE_2D, CELLS_ACROSS * CELL_PIXELS, CELLS_DOWN * CELL_PIXELS)
     for n in 0..CHARACTERS {
         WebGl.texture_character(TEXTURE_2D, n % CELLS_ACROSS * CELL_PIXELS, n / CELLS_ACROSS * CELL_PIXELS, n)
@@ -130,6 +237,7 @@ priv fn upload_characters() needs { WebGl } {
     )
     WebGl.generate_mipmap(TEXTURE_2D)
     WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR_MIPMAP_LINEAR)
+    texture
 }
 
 /// The attributes of a `Vertex`, in order: their name and how many floats they have.
@@ -217,6 +325,123 @@ priv fn signs_key(signs: [Sign]) -> u64 {
     thread_key(std.text.join(texts, "\n"))
 }
 
+priv fn quad_vertices() -> Vec<Vertex> {
+    let out: Vec<Vertex> = []
+    for (x, y) in [(-1.0f32, -1.0f32), (3.0, -1.0), (-1.0, 3.0)] {
+        out.push(Vertex { x: x, y: y, z: 0.0, r: 0.0, g: 0.0, b: 0.0, u: 0.0, v: 0.0 })
+    }
+    out
+}
+
+priv fn bake_shadows(office: Office, b: Building, cast: u32) -> bool needs { WebGl } {
+    let vx = WebGl.viewport_part(0)
+    let vy = WebGl.viewport_part(1)
+    let vw = WebGl.viewport_part(2)
+    let vh = WebGl.viewport_part(3)
+    let cr = WebGl.clear_color_part(0)
+    let cg = WebGl.clear_color_part(1)
+    let cb = WebGl.clear_color_part(2)
+    let ca = WebGl.clear_color_part(3)
+    let temp = WebGl.create_texture()
+    let framebuffer = WebGl.create_framebuffer()
+    let all = size(b)
+    let inv = 1.0 / SHADOW_MAP_SIZE.to_f32()
+    let contact_x = SHADOW_CONTACT_RADIUS * SHADOW_MAP_SIZE.to_f32() / all.x
+    let cast_x = SHADOW_CAST_RADIUS * SHADOW_MAP_SIZE.to_f32() / all.x
+    let contact_z = SHADOW_CONTACT_RADIUS * SHADOW_MAP_SIZE.to_f32() / all.z
+    let cast_z = SHADOW_CAST_RADIUS * SHADOW_MAP_SIZE.to_f32() / all.z
+    WebGl.disable(BLEND)
+    WebGl.disable(DEPTH_TEST)
+    WebGl.viewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
+    WebGl.active_texture(1)
+    WebGl.bind_texture(TEXTURE_2D, office.shadow_map)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, LINEAR)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_WRAP_S, CLAMP_TO_EDGE)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_WRAP_T, CLAMP_TO_EDGE)
+    WebGl.bind_texture(TEXTURE_2D, temp)
+    WebGl.texture_size(TEXTURE_2D, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, LINEAR)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_WRAP_S, CLAMP_TO_EDGE)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_WRAP_T, CLAMP_TO_EDGE)
+    WebGl.unbind_texture()
+    WebGl.active_texture(0)
+    WebGl.bind_framebuffer(framebuffer)
+    WebGl.framebuffer_texture(office.shadow_map)
+    let ok = WebGl.framebuffer_complete() != 0
+    if ok {
+        WebGl.clear_color(0.0, 0.0, 0.0, 1.0)
+        WebGl.color_mask(1, 1, 1, 1)
+        WebGl.clear(COLOR_BUFFER)
+        WebGl.use_program(office.shadow_program)
+        WebGl.color_mask(1, 0, 0, 0)
+        WebGl.uniform_matrix(office.shadow_camera, shadow_matrix(b, false))
+        bind_vertices(office.furniture)
+        WebGl.draw_arrays(TRIANGLES, 0, cast)
+        WebGl.color_mask(0, 1, 0, 0)
+        WebGl.uniform_matrix(office.shadow_camera, shadow_matrix(b, true))
+        WebGl.draw_arrays(TRIANGLES, 0, cast)
+    }
+    WebGl.color_mask(1, 1, 1, 1)
+    if ok {
+        WebGl.framebuffer_texture(temp)
+        ok = WebGl.framebuffer_complete() != 0
+    }
+    if ok {
+        WebGl.active_texture(1)
+        WebGl.bind_texture(TEXTURE_2D, office.shadow_map)
+        WebGl.use_program(office.blur_program)
+        WebGl.uniform_vec2(office.blur_texel, inv, inv)
+        WebGl.uniform_vec2(office.blur_direction, 1.0, 0.0)
+        WebGl.uniform_vec2(office.blur_radius, contact_x, cast_x)
+        bind_vertices(office.quad)
+        WebGl.draw_arrays(TRIANGLES, 0, 3)
+    }
+    if ok {
+        WebGl.framebuffer_texture(office.shadow_map)
+        ok = WebGl.framebuffer_complete() != 0
+    }
+    if ok {
+        WebGl.active_texture(1)
+        WebGl.bind_texture(TEXTURE_2D, temp)
+        WebGl.uniform_vec2(office.blur_direction, 0.0, 1.0)
+        WebGl.uniform_vec2(office.blur_radius, contact_z, cast_z)
+        bind_vertices(office.quad)
+        WebGl.draw_arrays(TRIANGLES, 0, 3)
+    }
+    if ok {
+        WebGl.active_texture(1)
+        WebGl.bind_texture(TEXTURE_2D, office.shadow_map)
+        WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR_MIPMAP_LINEAR)
+        WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, LINEAR)
+        WebGl.texture_parameter(TEXTURE_2D, TEXTURE_WRAP_S, CLAMP_TO_EDGE)
+        WebGl.texture_parameter(TEXTURE_2D, TEXTURE_WRAP_T, CLAMP_TO_EDGE)
+        WebGl.generate_mipmap(TEXTURE_2D)
+    }
+    WebGl.bind_default_framebuffer()
+    WebGl.delete_texture(temp)
+    WebGl.delete_framebuffer(framebuffer)
+    WebGl.use_program(office.program)
+    WebGl.viewport(vx, vy, vw, vh)
+    WebGl.clear_color(cr, cg, cb, ca)
+    WebGl.color_mask(1, 1, 1, 1)
+    WebGl.depth_mask(1)
+    WebGl.enable(DEPTH_TEST)
+    WebGl.disable(BLEND)
+    WebGl.blend_function(CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA)
+    WebGl.active_texture(1)
+    if ok {
+        WebGl.bind_texture(TEXTURE_2D, office.shadow_map)
+    } else {
+        WebGl.unbind_texture()
+    }
+    WebGl.active_texture(0)
+    WebGl.bind_texture(TEXTURE_2D, office.characters)
+    bind_vertices(office.furniture)
+    ok
+}
+
 /// Furnishes the building; that stays in the GPU's memory until the desks, the offices or the signs change.
 priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, Page } {
     let written = upload_signs_and_measure_texts(signs)
@@ -225,11 +450,21 @@ priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, P
     let furniture = furnish(load_kit(), b, signs, written)
     office.solid_vertices = furniture.solid.len().to_u32()
     office.glass_vertices = furniture.glass.len().to_u32()
+    let cast = furniture.cast.to_u32()
     // One buffer has both, the glass last.
     let vertices = move furniture.solid
     for v in furniture.glass { vertices.push(v) }
     bind_vertices(office.furniture)
     upload(vertices, STATIC_DRAW)
+    let shadows = bake_shadows(office, b, cast)
+    WebGl.use_program(office.program)
+    let all = size(b)
+    WebGl.uniform_vec4(office.shadow_area, -all.x * 0.5, -all.z * 0.5, 1.0 / all.x, 1.0 / all.z)
+    if shadows {
+        WebGl.uniform_vec2(office.shadow_amount, SHADOW_CONTACT_STRENGTH, SHADOW_CAST_STRENGTH)
+    } else {
+        WebGl.uniform_vec2(office.shadow_amount, 0.0, 0.0)
+    }
 }
 
 priv fn send(question: Question) needs { Page } {
@@ -249,6 +484,23 @@ pub struct Office {
     crowd: u32
     solid_vertices: u32
     glass_vertices: u32
+    program: u32
+    shadow_program: u32
+    blur_program: u32
+    quad: u32
+    shadows: u32
+    characters: u32
+    shadow_map: u32
+    characters_sampler: u32
+    shadow_sampler: u32
+    shadow_area: u32
+    shadow_amount: u32
+    shadow_floor: u32
+    shadow_camera: u32
+    blur_map: u32
+    blur_texel: u32
+    blur_direction: u32
+    blur_radius: u32
     /// The chosen view; all zeros means automatic framing.
     view: View
     /// The last press: the floor point it holds, where it went down and whether it moved; all zeros at first.
@@ -278,14 +530,57 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
         WebGl.enable_attribute(i.to_u32())
     }
     WebGl.link_program(program)
+    let shadow_program = WebGl.create_program()
+    add_shader(shadow_program, VERTEX_SHADER, SHADOW_VERTEX_SOURCE)
+    add_shader(shadow_program, FRAGMENT_SHADER, SHADOW_FRAGMENT_SOURCE)
+    WebGl.name_attribute(shadow_program, 0, "position")
+    WebGl.link_program(shadow_program)
+    let blur_program = WebGl.create_program()
+    add_shader(blur_program, VERTEX_SHADER, BLUR_VERTEX_SOURCE)
+    add_shader(blur_program, FRAGMENT_SHADER, BLUR_FRAGMENT_SOURCE)
+    WebGl.name_attribute(blur_program, 0, "position")
+    WebGl.link_program(blur_program)
+    office.program = program
+    office.shadow_program = shadow_program
+    office.blur_program = blur_program
     WebGl.use_program(program)
     WebGl.enable(DEPTH_TEST)
     WebGl.blend_color(0.0, 0.0, 0.0, GLASS_ALPHA)
     WebGl.blend_function(CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA)
-    upload_characters()
     office.camera = WebGl.uniform(program, "camera")
+    office.characters_sampler = WebGl.uniform(program, "characters")
+    office.shadow_sampler = WebGl.uniform(program, "shadow_map")
+    office.shadow_area = WebGl.uniform(program, "shadow_area")
+    office.shadow_amount = WebGl.uniform(program, "shadow_amount")
+    office.shadow_floor = WebGl.uniform(program, "shadow_floor")
+    WebGl.uniform_int(office.characters_sampler, 0)
+    WebGl.uniform_int(office.shadow_sampler, 1)
+    office.shadow_camera = WebGl.uniform(shadow_program, "shadow_camera")
+    office.blur_map = WebGl.uniform(blur_program, "shadow_map")
+    office.blur_texel = WebGl.uniform(blur_program, "texel")
+    office.blur_direction = WebGl.uniform(blur_program, "direction")
+    office.blur_radius = WebGl.uniform(blur_program, "radius")
+    WebGl.use_program(blur_program)
+    WebGl.uniform_int(office.blur_map, 1)
+    WebGl.use_program(program)
+    WebGl.active_texture(0)
+    office.characters = upload_characters()
+    WebGl.active_texture(1)
+    office.shadow_map = WebGl.create_texture()
+    WebGl.bind_texture(TEXTURE_2D, office.shadow_map)
+    WebGl.texture_size(TEXTURE_2D, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, LINEAR)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_WRAP_S, CLAMP_TO_EDGE)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_WRAP_T, CLAMP_TO_EDGE)
+    WebGl.active_texture(0)
     office.furniture = WebGl.create_buffer()
     office.crowd = WebGl.create_buffer()
+    office.shadows = WebGl.create_buffer()
+    office.quad = WebGl.create_buffer()
+    bind_vertices(office.quad)
+    let quad = quad_vertices()
+    upload(quad, STATIC_DRAW)
     let b = building_of(office.people)
     move_to(mut office, b, [])
     build_network(mut office.network, b)
@@ -305,8 +600,22 @@ pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) n
     let aspect = width.to_f32() / height.to_f32()
     let eye = view_eye(office.view, b, aspect)
     WebGl.uniform_matrix(office.camera, camera_matrix(eye, aspect))
+    WebGl.uniform_float(office.shadow_floor, 1.0)
     bind_vertices(office.furniture)
     WebGl.draw_arrays(TRIANGLES, 0, office.solid_vertices)
+    WebGl.uniform_float(office.shadow_floor, 0.0)
+    let shadows = draw_shadows(office.people, b)
+    if shadows.len() > 0 {
+        bind_vertices(office.shadows)
+        upload(shadows, STREAM_DRAW)
+        WebGl.enable(BLEND)
+        WebGl.blend_function(DST_COLOR, ZERO)
+        WebGl.depth_mask(0)
+        WebGl.draw_arrays(TRIANGLES, 0, shadows.len().to_u32())
+        WebGl.depth_mask(1)
+        WebGl.blend_function(CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA)
+        WebGl.disable(BLEND)
+    }
     let vertices = draw(office.people, b)
     let talk = draw_talk(office.people, b, office.errands, office.talk_signs, eye, aspect, office.reduced)
     for v in talk { vertices.push(v) }

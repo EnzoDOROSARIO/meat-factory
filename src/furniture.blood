@@ -38,7 +38,7 @@ pub struct Kit {
 }
 
 /// What `furnish` makes: triangles one cannot look through, and panes of glass, from the far ones to the near ones.
-pub struct Furniture { solid: Vec<Vertex>, glass: Vec<Vertex> }
+pub struct Furniture { solid: Vec<Vertex>, glass: Vec<Vertex>, cast: u64 }
 
 /// Puts `model` at `at` in the space of `s`.
 priv fn put(mut out: Vec<Vertex>, model: Model, s: Stance, at: Vec3) {
@@ -289,7 +289,7 @@ priv fn glass_wall_depth(w: Wall) -> f32 {
 
 /// The building without its people. The text of `signs[n]` takes `written[n]` texels.
 pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furniture {
-    let out = Furniture { solid: [], glass: [] }
+    let out = Furniture { solid: [], glass: [], cast: 0 }
     let all = size(b)
     let wall = 0.07 * UNIT
     put_slab(
@@ -329,6 +329,7 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
     }
     put_open_space(mut out.solid, kit, b, signs)
     put_porch(mut out.solid, b)
+    out.cast = out.solid.len()
     let places = sign_places(signs)
     for n in 0..signs.len() {
         if places[n] is .Some(place) {
@@ -369,6 +370,7 @@ test "an island without a project keeps its rug and desks, with no plate and no 
     assert unnamed.solid.len() == bare.solid.len() + VERTICES_PER_BOX
     assert named.solid.len() == unnamed.solid.len() + 6 + VERTICES_PER_BOX
     assert unnamed.glass.len() == bare.glass.len() && named.glass.len() == bare.glass.len()
+    assert bare.cast == bare.solid.len() && unnamed.cast == unnamed.solid.len() && named.cast == unnamed.cast
 }
 
 test "islands next to each other never share a rug shade" {
