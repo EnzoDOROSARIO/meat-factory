@@ -71,7 +71,6 @@ priv fn mail_reply(mut s: MailServer, operation: str, input: str) -> str fails {
                 subagents: 0,
                 empty: false,
                 wake: .None,
-                endedAt: .None,
             })
         }
         return std.json.encode(Facts { facts: facts })
@@ -126,7 +125,7 @@ priv fn errand_text(errands: [Errand]) -> str {
 
 test "first mail reply replays nothing" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     s.mail = one(letter("m1", "a", "b", 1000))
     let (present, errands) = mail_round(mut s, mut next)?
     assert present.len() == 1 && present[0].thread == "a"
@@ -141,7 +140,7 @@ test "first mail reply replays nothing" {
 
 test "one message gives one visit once after the group has closed" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     s.mail = one(letter("m1", "a", "b", 1000))
     let (_, first) = mail_round(mut s, mut next)?
@@ -158,7 +157,7 @@ test "one message gives one visit once after the group has closed" {
 
 test "three messages four seconds apart make one meeting and no visit" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     s.mail = one(letter("m1", "a", "b", 1000))
     let (_, e1) = mail_round(mut s, mut next)?
@@ -185,7 +184,7 @@ test "three messages four seconds apart make one meeting and no visit" {
 
 test "two messages to the same person give one visit" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     s.mail = one(letter("m1", "a", "b", 1000))
     let (_, e1) = mail_round(mut s, mut next)?
@@ -203,7 +202,7 @@ test "two messages to the same person give one visit" {
 
 test "two senders at the same time do not mix" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     s.mail = mails_reply([letter("m1", "a", "b", 5000), letter("m2", "c", "d", 5000)])
     let (_, first) = mail_round(mut s, mut next)?
@@ -219,7 +218,7 @@ test "two senders at the same time do not mix" {
 
 test "the same reply again gives nothing" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     let same = one(letter("m1", "a", "b", 1000))
     s.mail = same.clone()
@@ -243,7 +242,7 @@ test "the same reply again gives nothing" {
 
 test "messages with the same createdAt in two replies are both counted" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     s.mail = one(letter("m1", "a", "b", 7000))
     let (_, e1) = mail_round(mut s, mut next)?
@@ -261,7 +260,7 @@ test "messages with the same createdAt in two replies are both counted" {
 
 test "mail to a human, to oneself, refused or without a sender does nothing" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     let human = FakeMail {
         id: "h",
@@ -334,7 +333,7 @@ test "mail to a human, to oneself, refused or without a sender does nothing" {
 
 test "not delivered yet takes the recipient from to" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     let queued = FakeMail {
         id: "m1",
@@ -359,7 +358,7 @@ test "not delivered yet takes the recipient from to" {
 
 test "twenty seconds after the first message gives the group out" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     let names = ["b", "c", "d", "e", "f"]
     for i in 0..5 {
@@ -382,7 +381,7 @@ test "twenty seconds after the first message gives the group out" {
 
 test "an empty or broken reply completes the round and the next works" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     s.mail = ""
     let (present, empty) = mail_round(mut s, mut next)?
@@ -413,7 +412,7 @@ test "an empty or broken reply completes the round and the next works" {
 
 test "a long body with quotes and escapes is skipped" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     let body = ""
     for i in 0..200 {
@@ -443,7 +442,7 @@ test "a long body with quotes and escapes is skipped" {
 
 test "without a frame the next question drops open messages while seen advances" {
     let s = mail_server()
-    let next = first_question(1_800_000_000_000)
+    let next = first_question()
     let _ = round_without_mail(mut s, mut next)?
     s.mail = one(letter("m1", "a", "b", 1000))
     let (_, first) = mail_round(mut s, mut next)?

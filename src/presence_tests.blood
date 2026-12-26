@@ -1,10 +1,8 @@
 namespace meat_factory
 
-/// A made-up server: what it runs, its subagents with their state, its pins, its idle threads, and all its threads. The
-/// ones that are none of these are done.
 priv const TEST_NOW: u64 = 1_800_000_000_000
 
-priv struct Server {
+priv struct FakeServer {
     runs: Vec<str>
     subagents: Vec<(str, str)>
     pins: Vec<str>
@@ -25,19 +23,18 @@ priv struct Server {
     states: Vec<(str, str)>
     wake_timers: Vec<str>
     wake_events: Vec<str>
-    ended: Vec<(str, u64)>
     /// How many operations it ran.
     asked: u64
     operations: Vec<str>
 }
 
-priv fn server() -> Server {
+priv fn server() -> FakeServer {
     let threads: Vec<str> = []
     for i in 0..250 { threads.push("t$i") }
-    Server {
+    FakeServer {
         runs: ["t0"], subagents: [], pins: [], idle: [], done: [], unknown: [], threads: threads, parents: [],
         projects: [], subagent_counts: [], now: TEST_NOW, settle_after: 21600000, updated: [], archived: [],
-        elsewhere: [], snoozed: [], states: [], wake_timers: [], wake_events: [], ended: [], asked: 0, operations: [],
+        elsewhere: [], snoozed: [], states: [], wake_timers: [], wake_events: [], asked: 0, operations: [],
     }
 }
 
@@ -56,31 +53,31 @@ priv fn time_of(pairs: [(str, u64)], first: str) -> Option<u64> {
     .None
 }
 
-priv fn set_updated(mut s: Server, thread: str, when: u64) {
+priv fn set_updated(mut s: FakeServer, thread: str, when: u64) {
     let next: Vec<(str, u64)> = []
     for (name, at) in s.updated { if name != thread { next.push((name.clone(), at)) } }
     next.push((thread.clone(), when))
     s.updated = next
 }
 
-priv fn updated_at(s: Server, thread: str) -> u64 {
+priv fn updated_at(s: FakeServer, thread: str) -> u64 {
     time_of(s.updated, thread) ?? 0
 }
 
-priv fn state_of(s: Server, thread: str) -> str {
+priv fn state_of(s: FakeServer, thread: str) -> str {
     let state = "idle"
     for (subagent, its) in s.subagents { if subagent == thread { state = its.clone() } }
     for (name, its) in s.states { if name == thread { state = its.clone() } }
     state
 }
 
-priv fn wake_of(s: Server, thread: str) -> Option<Wake> {
+priv fn wake_of(s: FakeServer, thread: str) -> Option<Wake> {
     if s.wake_timers.contains(thread) { return .Some(Wake { at: .Some(s.now + 60000) }) }
     if s.wake_events.contains(thread) { return .Some(Wake { at: .None }) }
     .None
 }
 
-priv fn thread_row(s: Server, thread: str) -> Thread {
+priv fn thread_row(s: FakeServer, thread: str) -> Thread {
     Thread {
         id: thread.clone(),
         project: second(s.projects, thread),
@@ -89,7 +86,7 @@ priv fn thread_row(s: Server, thread: str) -> Thread {
     }
 }
 
-priv fn top_of(s: Server, thread: str) -> str {
+priv fn top_of(s: FakeServer, thread: str) -> str {
     let at = thread.clone()
     let steps: u64 = 0
     loop {
@@ -101,7 +98,7 @@ priv fn top_of(s: Server, thread: str) -> str {
     at
 }
 
-priv fn leads_of(s: Server) -> Vec<Lead> {
+priv fn leads_of(s: FakeServer) -> Vec<Lead> {
     let leads: Vec<Lead> = []
     for (thread, state) in s.subagents {
         let top = top_of(s, thread)
@@ -113,7 +110,7 @@ priv fn leads_of(s: Server) -> Vec<Lead> {
     leads
 }
 
-priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
+priv fn reply(s: FakeServer, operation: str, input: str) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
     if operation == "runs.list" {
         let runs: Vec<str> = ["{\"kind\":\"trigger\",\"threadId\":\"t9\"}", "{\"kind\":\"agent.external.x\",\"threadId\":\"t8\"}"]
         for thread in s.runs { runs.push("{\"kind\":\"agent.turn\",\"threadId\":\"$thread\",\"agent\":{\"id\":\"x\"}}") }
@@ -170,7 +167,6 @@ priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad
                 subagents: count_of(s.subagent_counts, thread),
                 empty: false,
                 wake: wake_of(s, thread),
-                endedAt: time_of(s.ended, thread),
             })
         }
         return std.json.encode(Facts { facts: facts })
@@ -195,7 +191,7 @@ priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad
 }
 
 /// Runs a round from the question in `next`, leaves the next round's there, and gives who is there.
-priv fn members(mut s: Server, mut next: Question) -> Vec<Member> fails { std.json.Bad, std.Malformed, std.Overflow } {
+priv fn members(mut s: FakeServer, mut next: Question) -> Vec<Member> fails { std.json.Bad, std.Malformed, std.Overflow } {
     s.asked = 0
     s.operations = []
     loop {
@@ -216,7 +212,7 @@ priv fn held_rounds(holds: [Hold], thread: str) -> u64 {
 }
 
 /// `members` as who works / who rests.
-priv fn play(mut s: Server, mut next: Question) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
+priv fn play(mut s: FakeServer, mut next: Question) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
     let (working, resting): (Vec<str>, Vec<str>) = ([], [])
     for m in members(mut s, mut next)? { if m.working { working.push(m.thread.clone()) } else { resting.push(m.thread.clone()) } }
     working.sort()
@@ -226,7 +222,7 @@ priv fn play(mut s: Server, mut next: Question) -> str fails { std.json.Bad, std
 
 test "working agents, and pinned threads that rest, are present" {
     let s = server()
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 / "
     assert next.wait == ROUND_WAIT
@@ -262,7 +258,7 @@ test "idle threads rest, done ones are not there" {
     let s = server()
     // t100 has a subagent at work, so it is under "Running"; the server does not count it as idle.
     s.idle = ["t7", "t101", "t249"]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 / t101 t249 t7"
 
@@ -291,8 +287,8 @@ test "idle threads and plain subagents rest, and finished ones do not" {
         thread: "a", state: "idle", pinned: false, done: false, settled: false, snoozedUntil: .None, parent: .None,
         subagents: 0, empty: false,
     }
-    assert rests(fact, [])
-    assert !rests(fact, ["a"])
+    assert rests_as_top_level_or_pinned(fact, [])
+    assert !rests_as_top_level_or_pinned(fact, ["a"])
     let done = fact.clone()
     done.done = true
     let settled = fact.clone()
@@ -304,17 +300,17 @@ test "idle threads and plain subagents rest, and finished ones do not" {
     let failed = fact.clone()
     failed.state = "failed"
     for other in [done.clone(), settled.clone(), snoozed.clone(), draft.clone(), failed.clone()] {
-        assert !rests(other, [])
+        assert !rests_as_top_level_or_pinned(other, [])
         let pinned = other.clone()
         pinned.pinned = true
-        assert rests(pinned, [])
+        assert rests_as_top_level_or_pinned(pinned, [])
     }
     let limit = EXECUTOR_REST_MINUTES * 60 * 1000
     let now: u64 = 1000000000
     let updated = now - 1000
     let subagent = fact.clone()
     subagent.parent = .Some("b")
-    assert !rests(subagent, [])
+    assert !rests_as_top_level_or_pinned(subagent, [])
     assert resting_subagent(subagent, now, updated, false)
     assert !resting_subagent(subagent, now + limit, updated, true)
     assert !resting_subagent(subagent, now, updated, true)
@@ -337,14 +333,14 @@ test "idle threads and plain subagents rest, and finished ones do not" {
     assert resting_subagent(timer, now, updated, false)
     let pinned = subagent.clone()
     pinned.pinned = true
-    assert rests(pinned, [])
+    assert rests_as_top_level_or_pinned(pinned, [])
     assert !resting_subagent(pinned, now, updated, false)
 }
 
 test "more pins than one question takes" {
     let s = server()
     for i in 50..200 { s.pins.push("t$i") }
-    let next = first_question(s.now)
+    let next = first_question()
     let _ = play(mut s, mut next)?
     let who = play(mut s, mut next)?
     assert who.split(" ").len() == 152
@@ -354,9 +350,9 @@ test "more pins than one question takes" {
 test "a failed question keeps the pins and starts over later" {
     let s = server()
     s.pins = ["t5"]
-    let next = first_question(s.now)
+    let next = first_question()
     let _ = play(mut s, mut next)?
-    let retry = unanswered(next.notes, s.now)
+    let retry = unanswered(next.notes)
     assert retry.wait == ROUND_WAIT
     assert retry.operation == "runs.list"
     let who = play(mut s, mut retry)?
@@ -372,7 +368,7 @@ test "teams are there with their leads and projects" {
     s.subagents = [("t1", "working"), ("t2", "working"), ("t4", "working"), ("t5", "working"), ("t6", "waiting")]
     s.pins = ["t3"]
     s.projects = [("t0", "x"), ("t1", "x"), ("t2", "x")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who: Vec<str> = []
     for m in members(mut s, mut next)? {
         who.push("${m.thread} ${m.project} ${m.lead}${if m.pinned { " pinned" } else { "" }}${if m.working { "" } else { " rests" }}")
@@ -385,7 +381,7 @@ test "a pinned subagent that nobody knew is found at once" {
     let s = server()
     s.subagents = [("t1", "working")]
     s.pins = ["t1"]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
     assert s.asked == 6
@@ -397,7 +393,7 @@ test "an idle thread with a working child counts as working" {
     s.idle = ["t0"]
     s.parents = [("t1", "t0")]
     s.subagents = [("t1", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
 }
@@ -408,7 +404,7 @@ test "only a grandchild at work still makes the child and the parent work" {
     s.idle = ["t0", "t1"]
     s.parents = [("t2", "t1"), ("t1", "t0")]
     s.subagents = [("t2", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 t2 / "
 }
@@ -419,7 +415,7 @@ test "a waiting child works, and so do those above it" {
     s.idle = ["t0"]
     s.parents = [("t2", "t0")]
     s.subagents = [("t2", "waiting")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t2 / "
 }
@@ -430,7 +426,7 @@ test "a pinned parent works while its child does, then rests after the delay" {
     s.pins = ["t0"]
     s.parents = [("t1", "t0")]
     s.subagents = [("t1", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     assert present.len() == 2
     for m in present {
@@ -452,7 +448,7 @@ test "a done parent and a subagent parent stay while something below works, then
     s.done = ["t10"]
     s.parents = [("t11", "t10"), ("t12", "t13"), ("t14", "t12")]
     s.subagents = [("t11", "working"), ("t14", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t10 t11 t12 t13 t14 / "
     s.subagents = []
@@ -470,7 +466,7 @@ test "the last child stops: the parent works for the delay, then rests, asking n
     s.idle = ["t0"]
     s.parents = [("t1", "t0")]
     s.subagents = [("t1", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
     assert s.asked == 6
@@ -491,7 +487,7 @@ test "a gap between children keeps the parent working in every round" {
     s.idle = ["t0"]
     s.parents = [("t1", "t0"), ("t2", "t0")]
     s.subagents = [("t1", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
     s.subagents = []
@@ -516,7 +512,7 @@ test "a pinned subagent that rests keeps its child and the thread above it worki
     s.runs = []
     s.pins = ["t5"]
     s.parents = [("t5", "t6"), ("t7", "t5")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == " / t5"
     s.runs = ["t7"]
@@ -541,7 +537,7 @@ test "a failed question in the middle of the delay loses nobody" {
     s.idle = ["t0"]
     s.parents = [("t1", "t0")]
     s.subagents = [("t1", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
     s.subagents = []
@@ -550,7 +546,7 @@ test "a failed question in the middle of the delay loses nobody" {
         assert who == "t0 / "
     }
     assert held_rounds(next.notes.held, "t0") == 12
-    let retry = unanswered(next.notes, s.now)
+    let retry = unanswered(next.notes)
     assert retry.wait == ROUND_WAIT
     assert retry.operation == "runs.list"
     assert held_rounds(retry.notes.held, "t0") == 12
@@ -572,7 +568,7 @@ test "a plain subagent without children rests after its end" {
     s.parents = [("t1", "t0")]
     s.subagents = [("t1", "working")]
     set_updated(mut s, "t1", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
     s.subagents = []
@@ -585,7 +581,7 @@ test "parents in a circle end" {
     s.runs = []
     s.parents = [("t1", "t0"), ("t0", "t1")]
     s.subagents = [("t1", "working"), ("t0", "waiting")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
     s.subagents = []
@@ -602,7 +598,7 @@ test "a held thread's facts are asked, and those above it stay with it" {
     s.runs = []
     s.parents = [("t1", "t0")]
     s.subagents = [("t1", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
     s.subagents = []
@@ -619,7 +615,7 @@ test "a run's parents work in the same round, each leading its own island" {
     let s = server()
     s.runs = ["t2"]
     s.parents = [("t2", "t1"), ("t1", "t0")]
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     let who: Vec<str> = []
     for m in present { who.push("${m.thread} ${m.lead}${if m.working { "" } else { " rests" }}") }
@@ -632,7 +628,7 @@ test "a parent without facts ends" {
     s.runs = ["t2"]
     s.parents = [("t2", "t1"), ("t1", "t0")]
     s.unknown = ["t1"]
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     let who: Vec<str> = []
     for m in present { who.push("${m.thread} ${m.lead}${if m.working { "" } else { " rests" }}") }
@@ -658,7 +654,7 @@ test "a thread with subagents leads its own island, and the others lead none" {
     }
     s.runs = runs
     s.parents = parents
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     assert present.len() == 16
     for m in present {
@@ -678,7 +674,7 @@ test "a lead keeps its island after its last subagent leaves, until it leaves th
     s.pins = ["p"]
     s.parents = [("e", "l"), ("l", "p")]
     s.subagents = [("e", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     for m in present {
         if m.thread == "l" || m.thread == "e" { assert m.lead == "l" }
@@ -692,7 +688,7 @@ test "a lead keeps its island after its last subagent leaves, until it leaves th
             if m.thread == "l" { assert m.lead == "l" }
         }
     }
-    let retry = unanswered(next.notes, s.now)
+    let retry = unanswered(next.notes)
     assert retry.notes.had_subagents.contains("l")
     let again = members(mut s, mut retry)?
     for m in again { if m.thread == "l" { assert m.lead == "l" } }
@@ -712,7 +708,7 @@ test "two leads of a parent without a project have their own islands from the fi
     s.runs = ["top", "l1", "l2"]
     s.parents = [("l1", "top"), ("l2", "top")]
     s.projects = [("l1", "p"), ("l2", "p")]
-    let next = first_question(s.now)
+    let next = first_question()
     let first = members(mut s, mut next)?
     assert first.len() == 3
     for m in first { assert m.lead == m.thread }
@@ -738,7 +734,7 @@ test "two leads of a pinned parent have their own islands from the first round" 
     s.pins = ["top"]
     s.parents = [("l1", "top"), ("l2", "top")]
     s.projects = [("l1", "p"), ("l2", "p")]
-    let next = first_question(s.now)
+    let next = first_question()
     let first = members(mut s, mut next)?
     assert first.len() == 3
     for m in first { assert m.lead == m.thread }
@@ -763,7 +759,7 @@ test "two leads of a parent in another project have their own islands from the f
     s.runs = ["l1", "l2"]
     s.parents = [("l1", "top"), ("l2", "top")]
     s.projects = [("top", "q"), ("l1", "p"), ("l2", "p")]
-    let next = first_question(s.now)
+    let next = first_question()
     let first = members(mut s, mut next)?
     assert first.len() == 3
     for m in first { assert m.lead == m.thread }
@@ -788,7 +784,7 @@ test "executors of the same project stay with their parent until one has started
     s.runs = ["top", "l1", "l2"]
     s.parents = [("l1", "top"), ("l2", "top")]
     s.projects = [("top", "p"), ("l1", "p"), ("l2", "p")]
-    let next = first_question(s.now)
+    let next = first_question()
     let first = members(mut s, mut next)?
     assert first.len() == 3
     for m in first { assert m.lead == "top" }
@@ -813,7 +809,7 @@ test "a child without a project stays with a parent that has one" {
     s.runs = ["top", "c"]
     s.parents = [("c", "top")]
     s.projects = [("top", "p")]
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     assert present.len() == 2
     for m in present { assert m.lead == "top" }
@@ -825,7 +821,7 @@ test "a pinned thread's subagent that has subagents leads its own island" {
     s.pins = ["p"]
     s.parents = [("c", "p"), ("g", "c"), ("d", "p")]
     s.subagents = [("c", "working"), ("g", "waiting"), ("d", "working")]
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     assert present.len() == 4
     for m in present {
@@ -834,21 +830,21 @@ test "a pinned thread's subagent that has subagents leads its own island" {
     }
 }
 
-priv fn resting_executor() -> (Server, Question) fails { std.json.Bad, std.Malformed, std.Overflow } {
+priv fn resting_executor() -> (FakeServer, Question) fails { std.json.Bad, std.Malformed, std.Overflow } {
     let s = server()
     s.runs = ["t0"]
     s.idle = ["t0", "t1"]
     s.parents = [("t1", "t0")]
     s.subagents = [("t1", "working")]
     set_updated(mut s, "t1", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     assert play(mut s, mut next)? == "t0 t1 / "
     s.subagents = []
     assert play(mut s, mut next)? == "t0 / t1"
     (s, next)
 }
 
-priv fn resting_lead(kind: str) -> (Server, Question) fails { std.json.Bad, std.Malformed, std.Overflow } {
+priv fn resting_lead(kind: str) -> (FakeServer, Question) fails { std.json.Bad, std.Malformed, std.Overflow } {
     let s = server()
     s.runs = ["t0", "t1"]
     s.idle = ["t0", "t1"]
@@ -860,7 +856,7 @@ priv fn resting_lead(kind: str) -> (Server, Question) fails { std.json.Bad, std.
         s.subagent_counts = [("t1", 1)]
     }
     set_updated(mut s, "t1", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     assert play(mut s, mut next)? == "t0 t1 / "
     s.runs = ["t0"]
     assert play(mut s, mut next)? == "t0 / t1"
@@ -893,7 +889,7 @@ test "scene: a subagent ends while its parent works itself" {
     s.parents = [("t1", "t0")]
     s.subagents = [("t1", "working")]
     set_updated(mut s, "t1", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     assert play(mut s, mut next)? == "t0 t1 / "
     s.subagents = []
     assert play(mut s, mut next)? == "t0 / t1"
@@ -907,7 +903,7 @@ test "scene: a subagent ends and its parent is idle too" {
     s.parents = [("t1", "t0")]
     s.subagents = [("t1", "working")]
     set_updated(mut s, "t1", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     assert play(mut s, mut next)? == "t0 t1 / "
     s.subagents = []
     for _ in 0..15 { assert play(mut s, mut next)? == "t0 / t1" }
@@ -923,7 +919,7 @@ test "scene: a subagent that led a team ends after its team" {
     s.subagent_counts = [("t1", 1)]
     set_updated(mut s, "t1", s.now)
     set_updated(mut s, "t2", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     assert play(mut s, mut next)? == "t0 t1 t2 / "
     s.subagents = []
     for _ in 0..15 { assert play(mut s, mut next)? == "t0 t1 / t2" }
@@ -995,11 +991,9 @@ test "new work takes a resting executor back to its team, and new activity start
     assert play(mut s, mut next)? == "t0 / "
 }
 
-test "an executor with a null endedAt rests by its updatedAt" {
+test "an executor rests by its updatedAt" {
     let (s, next) = resting_executor()?
     let limit = EXECUTOR_REST_MINUTES * 60 * 1000
-    assert s.ended.is_empty()
-    s.ended.push(("t1", 0))
     set_updated(mut s, "t1", s.now)
     assert play(mut s, mut next)? == "t0 / t1"
     s.now += limit - 1000
@@ -1023,7 +1017,7 @@ test "after a reload recent idle executors are found and reading stops at the fi
     set_updated(mut s, "too-old", s.now - s.settle_after - 1000)
     s.parents = [("recent-exec", "boss"), ("old-exec", "boss")]
     s.idle = ["recent-exec", "old-exec"]
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     assert rests_unpinned(present, "recent-exec")
     assert named_member(present, "old-exec") is .None
@@ -1038,7 +1032,7 @@ test "after a reload recent idle executors are found and reading stops at the fi
     first.threads[1] = "after-old"
     first.parents = [("first-exec", "boss"), ("after-old", "boss")]
     first.idle = ["first-exec", "after-old"]
-    let next_first = first_question(first.now)
+    let next_first = first_question()
     let first_present = members(mut first, mut next_first)?
     assert rests_unpinned(first_present, "first-exec")
     assert named_member(first_present, "after-old") is .None
@@ -1072,7 +1066,7 @@ test "a lead waiting on a timer rests, and other waiting threads do not" {
     s.parents = [("t1", "t0")]
     s.elsewhere = ["t1"]
     set_updated(mut s, "t1", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     assert play(mut s, mut next)? == "t0 t1 / "
     s.runs = ["t0"]
     s.subagents = [("t1", "waiting")]
@@ -1087,7 +1081,7 @@ test "a lead waiting on a timer rests, and other waiting threads do not" {
     executor.idle = ["t0", "t1"]
     executor.parents = [("t1", "t0")]
     set_updated(mut executor, "t1", executor.now)
-    let next_executor = first_question(executor.now)
+    let next_executor = first_question()
     assert play(mut executor, mut next_executor)? == "t0 t1 / "
     executor.runs = ["t0"]
     executor.subagents = [("t1", "waiting")]
@@ -1100,7 +1094,7 @@ test "a lead waiting on a timer rests, and other waiting threads do not" {
     top.states = [("t0", "waiting")]
     top.wake_timers = ["t0"]
     set_updated(mut top, "t0", top.now)
-    let next_top = first_question(top.now)
+    let next_top = first_question()
     assert play(mut top, mut next_top)? == " / "
 }
 
@@ -1119,7 +1113,7 @@ test "after a reload idle leads of the last settle delay are found, a timer lead
     set_updated(mut s, "idle-lead", s.now - EXECUTOR_REST_MINUTES * 60 * 1000 - 1000)
     set_updated(mut s, "timer-lead", s.now - 1000)
     set_updated(mut s, "old-lead", s.now - s.settle_after - 1000)
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     assert rests_unpinned(present, "idle-lead")
     assert rests_unpinned(present, "timer-lead")
@@ -1134,7 +1128,7 @@ test "a pinned executor stays at its own desk" {
     s.parents = [("t1", "t0")]
     s.threads[0] = "t1"
     set_updated(mut s, "t1", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     let found = false
     for m in present {
@@ -1152,7 +1146,7 @@ test "a resting executor keeps its team's lead and does not lead an island of it
     s.idle = ["t0", "t1"]
     s.parents = [("t1", "t0")]
     set_updated(mut s, "t1", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     let working = members(mut s, mut next)?
     for m in working {
         if m.thread == "t1" { assert m.working && m.lead == "t0" }
@@ -1179,7 +1173,7 @@ test "256 places admit working people before resting ones" {
     for i in 0..230 { s.idle.push("t$i") }
     for i in 230..260 { s.runs.push("t$i") }
     set_updated(mut s, "t230", s.now)
-    let next = first_question(s.now)
+    let next = first_question()
     let present = members(mut s, mut next)?
     assert present.len() == 260
     let people = Vec.filled<Person>(256, enter(NOBODY, 0))
@@ -1221,4 +1215,97 @@ test "a resting lead keeps its own island and its lead" {
         }
         assert kept
     }
+}
+
+test "a scan is kept when the first facts after it get no answer" {
+    let s = server()
+    s.runs = []
+    s.threads = ["recent-exec"]
+    s.parents = [("recent-exec", "boss")]
+    s.idle = ["recent-exec"]
+    set_updated(mut s, "recent-exec", s.now - 5 * 60 * 1000)
+    let next = first_question()
+    s.asked = 0
+    s.operations = []
+    let failed = false
+    while !failed {
+        s.asked += 1
+        s.operations.push(next.operation.clone())
+        if next.operation == "threads.facts" {
+            let retry = unanswered(next.notes.clone())
+            let who = play(mut s, mut retry)?
+            assert who == " / recent-exec"
+            assert operation_count(s.operations, "threads.list") == 1
+            let quiet = play(mut s, mut retry)?
+            assert quiet == " / recent-exec"
+            assert operation_count(s.operations, "threads.list") == 0
+            failed = true
+            continue
+        }
+        let notes = std.json.decode<Notes>(std.json.encode(next.notes))?
+        let answered = answer(move notes, reply(s, next.operation, next.input)?, s.now)?
+        assert answered.present is .None
+        next = answered.next
+    }
+    assert failed
+}
+
+test "a full page read gives a resting executor its parent as lead in the same round" {
+    let s = server()
+    s.runs = ["t0"]
+    s.parents = [("e", "t0")]
+    s.idle = ["e"]
+    set_updated(mut s, "e", s.now - 1000)
+    let next = first_question()
+    let first = members(mut s, mut next)?
+    assert first.len() == 1
+    s.threads.push("e")
+    s.pins = ["t1"]
+    let present = members(mut s, mut next)?
+    assert named_member(present, "t1") is .Some(m) && m.pinned
+    let executor = named_member(present, "e")
+    if executor is .Some(m) {
+        assert !m.working && m.lead == "t0"
+    } else {
+        assert false
+    }
+}
+
+test "a full page read does not keep finished sub-agents" {
+    let bare = server()
+    bare.runs = []
+    bare.pins = ["pin-a"]
+    bare.threads = ["pin-a"]
+    let next_bare = first_question()
+    let present_bare = members(mut bare, mut next_bare)?
+    assert present_bare.len() == 1
+    let many_bare = operation_count(bare.operations, "threads.many")
+
+    let s = server()
+    s.runs = []
+    s.pins = ["pin-a"]
+    s.threads = ["pin-a"]
+    for i in 0..120 {
+        let id = "finished-$i"
+        s.threads.push(id.clone())
+        s.parents.push((id.clone(), "parent-gone"))
+        set_updated(mut s, id, s.now - 1000)
+    }
+    let next = first_question()
+    let present = members(mut s, mut next)?
+    assert present.len() == 1
+    assert operation_count(s.operations, "threads.many") == many_bare
+}
+
+test "a pinned lead waiting on a timer and its parent stay working" {
+    let s = server()
+    s.runs = []
+    s.parents = [("t1", "t0")]
+    s.subagents = [("t1", "waiting")]
+    s.subagent_counts = [("t1", 1)]
+    s.wake_timers = ["t1"]
+    s.pins = ["t1"]
+    s.idle = []
+    let next = first_question()
+    assert play(mut s, mut next)? == "t0 t1 / "
 }
