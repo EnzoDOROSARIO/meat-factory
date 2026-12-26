@@ -36,6 +36,12 @@ Pinned threads have their own glass office and stay there when idle.
 
 ![Pinned threads in their glass offices against the far wall](docs/images/pinned.webp)
 
+### Whiteboard (optional)
+
+NOTREcode's Board in miniature on the wall by the door: one post-it for each card, one column and one colour for each state. It follows the Board by itself, and a full column ends in a pile. No text of a card is shown.
+
+Turn it on in **Settings > Plugins > Meat factory > Whiteboard**. It is off by default and needs the Board plugin.
+
 ### Moving around
 
 People come in and leave by the door. Drag to move over the office, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.
@@ -113,7 +119,7 @@ Then the clone can be deleted. Meat factory disappears from ⌘K while NOTREcode
 
 ## What it reads
 
-While the office is open, it asks your NOTREcode server which agents work, which are idle or pinned, which project they belong to, and who wrote to whom and when. The server's answer about messages also contains their text; the plugin does not use it, show it or keep it. The names of your projects are the only thing of yours that is written in the office. Nothing is stored, and nothing is sent anywhere else.
+While the office is open, it asks your NOTREcode server which agents work, which are idle or pinned, which project they belong to, and who wrote to whom and when. The server's answer about messages also contains their text; the plugin does not use it, show it or keep it. The names of your projects are the only thing of yours that is written in the office. With the whiteboard on, the server also counts the cards of your Board by state, and only these numbers go to the office; the server keeps in memory which thread changed the Board, and the office page does not use it yet. The choice of the whiteboard option is stored in NOTREcode's data folder on your machine. Nothing is sent anywhere else.
 
 ## Limits
 

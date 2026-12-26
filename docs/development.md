@@ -42,6 +42,9 @@ that). The open space grows with its islands, and offices come and go with the p
 | --- | --- |
 | `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, who rests where, how they walk over the ways, and how they look doing it |
 | `src/plan.blood` | The floor plan: the open space with its islands, the open break area, the pinned offices against the far wall, the meeting rooms, the walls, and the ways between them |
+| `src/board.blood` | The Board's five states in their order, and their names |
+| `src/board_reply.blood` | Reads the server's answer about the Board into the whiteboard's columns |
+| `src/whiteboard.blood` | The whiteboard on the left wall: its frame, tray, columns, post-its and the pile for more than fit |
 | `src/furniture.blood` | The walls, the desks, the signs and the other furniture |
 | `src/errands.blood` | Visits and meetings: who goes where, and for how long |
 | `src/errand_people.blood` | Who walks on an errand, beside whom, and when they arrive |
@@ -54,10 +57,16 @@ that). The open space grows with its islands, and offices come and go with the p
 | `src/presence.blood` | Which agents are in the office: what to ask the server, every 2 seconds, and what its replies mean |
 | `src/page.blood` | The WebGL calls, the shaders, and the functions the page calls |
 | `web/loader.js` | What a browser only lets JavaScript do: start the WebAssembly, pass its WebGL calls, questions and pointer and wheel events on, hand over the textures and models, and give NOTREcode the view |
+| `web/settings.js` | The Settings page module, copied to `plugin/ui/settings.js` by the build |
 | `assets/blocky-characters/` | The 18 characters' textures, from Kenney's [Blocky Characters](https://kenney.nl/assets/blocky-characters) (CC0) |
 | `assets/furniture-kit/` | The furniture the office uses, from Kenney's [Furniture Kit](https://kenney.nl/assets/furniture-kit) 2.0 (CC0), copied from [RetroQUEST](https://github.com/RetroDECK/RetroQUEST/tree/dfa19a5602a31f64bd890d15279a61f43b127328/assets/kenney_furniture-kit) |
-| `plugin/` | The NOTREcode plugin; `plugin/ui/office.js` is built |
-| `scripts/build.ts` | Blood → WebAssembly, put with the textures, the models and `web/loader.js` in one file |
+| `plugin/` | The NOTREcode plugin; `plugin/ui/office.js` and `plugin/ui/settings.js` are built |
+| `plugin/meat-factory.plugin.ts` | The plugin's entry: its operations, options, Board change observer, and the office and settings pages it contributes |
+| `plugin/contracts.ts` | The plugin's operations and their schemas |
+| `plugin/board-reader.ts` | Counts the Board's cards by state for `meat-factory.board` |
+| `plugin/board-visits.ts` | Keeps in memory which thread changed the Board (not used by the page yet) |
+| `plugin/options-store.ts` | Stores the whiteboard option in NOTREcode's data folder |
+| `scripts/build.ts` | Blood → WebAssembly, put with the textures, the models and `web/loader.js` in one file; copies `web/settings.js` to `plugin/ui/settings.js` |
 
 ## Build
 
