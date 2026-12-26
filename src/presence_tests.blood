@@ -8,6 +8,7 @@ priv struct Server {
     pins: Vec<str>
     idle: Vec<str>
     done: Vec<str>
+    unknown: Vec<str>
     threads: Vec<str>
     /// Threads with the one they are a subagent of, and threads with their project; the others have none.
     parents: Vec<(str, str)>
@@ -20,7 +21,8 @@ priv fn server() -> Server {
     let threads: Vec<str> = []
     for i in 0..250 { threads.push("t$i") }
     Server {
-        runs: ["t0"], subagents: [], pins: [], idle: [], done: [], threads: threads, parents: [], projects: [], asked: 0,
+        runs: ["t0"], subagents: [], pins: [], idle: [], done: [], unknown: [], threads: threads, parents: [],
+        projects: [], asked: 0,
     }
 }
 
@@ -29,7 +31,6 @@ priv fn second(pairs: [(str, str)], first: str) -> Option<str> {
     .None
 }
 
-/// The thread at the top of `thread`'s team, ending even when parents form a circle.
 priv fn top_of(s: Server, thread: str) -> str {
     let at = thread.clone()
     let steps: u64 = 0
@@ -42,7 +43,6 @@ priv fn top_of(s: Server, thread: str) -> str {
     at
 }
 
-/// The server's count of working subagents under each top thread.
 priv fn leads_of(s: Server) -> Vec<Lead> {
     let leads: Vec<Lead> = []
     for (thread, state) in s.subagents {
@@ -54,7 +54,6 @@ priv fn leads_of(s: Server) -> Vec<Lead> {
     }
     leads
 }
-
 
 priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
     if operation == "runs.list" {
@@ -98,6 +97,7 @@ priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad
         let threads = std.json.decode<ThreadsInput>(input)?.threads
         assert threads.len() > 0 && threads.len() <= THREADS_LIMIT
         for thread in threads {
+            if s.unknown.contains(thread) { continue }
             let state = "idle"
             for (subagent, its) in s.subagents { if subagent == thread { state = its.clone() } }
             facts.push(Fact {
@@ -143,7 +143,6 @@ priv fn members(mut s: Server, mut next: Question) -> Vec<Member> fails { std.js
     }
 }
 
-/// How many rounds a thread has left in `holds`.
 priv fn held_rounds(holds: [Hold], thread: str) -> u64 {
     for hold in holds { if hold.thread == thread { return hold.rounds } }
     0
@@ -165,7 +164,6 @@ test "working agents, and pinned threads that rest, are present" {
     assert who == "t0 / "
     assert next.wait == ROUND_WAIT
 
-    // A CLI's own subagent has no run; one that only waits is at work too.
     s.subagents = [("t1", "working"), ("t2", "waiting")]
     who = play(mut s, mut next)?
     assert who == "t0 t1 t2 / "
@@ -519,4 +517,30 @@ test "a held thread's facts are asked, and those above it stay with it" {
     }
     who = play(mut s, mut next)?
     assert who == " / "
+}
+
+test "a run's parents work in the same round with the top as lead" {
+    let s = server()
+    s.runs = ["t2"]
+    s.parents = [("t2", "t1"), ("t1", "t0")]
+    let next = first_question()
+    let present = members(mut s, mut next)?
+    let who: Vec<str> = []
+    for m in present { who.push("${m.thread} ${m.lead}${if m.working { "" } else { " rests" }}") }
+    who.sort()
+    assert std.text.join(who, ", ") == "t0 t0, t1 t0, t2 t0"
+}
+
+test "a parent without facts ends" {
+    let s = server()
+    s.runs = ["t2"]
+    s.parents = [("t2", "t1"), ("t1", "t0")]
+    s.unknown = ["t1"]
+    let next = first_question()
+    let present = members(mut s, mut next)?
+    let who: Vec<str> = []
+    for m in present { who.push("${m.thread} ${m.lead}${if m.working { "" } else { " rests" }}") }
+    who.sort()
+    assert std.text.join(who, ", ") == "t1 t1, t2 t1"
+    assert s.asked == 5
 }

@@ -11,12 +11,13 @@ it, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and 
   open space.
 
 Who works sits at their desk and who rests walks around. A thread works while its agent works, and while a thread
-below it, at any depth, works or waits; the threads above it work too. When neither it nor anything below it works
-any more, a thread that had something below it works on for 15 rounds (about 30 seconds), then the usual rules apply.
-A thread rests when it is pinned, or is an idle thread the thread list shows under "Earlier" and is not done, snoozed or
-archived. Done, snoozed or archived threads are not in the office, unless they are pinned, work, or are held by the
-delay. NOTREcode counts a thread as done when nothing was written in it for a while (6 hours, unless you changed that).
-The open space grows with its islands, and offices come and go with the pinned threads, for up to 256 people.
+below it, at any depth, works or waits; a subagent counts as working while it waits, and the threads above it work too.
+When neither it nor anything below it works any more, a thread that had something below it works on for 15 rounds
+(about 30 seconds), then the usual rules apply. A thread rests when it does not work and is either pinned or an idle
+thread the thread list shows under "Earlier" that is not done, snoozed or archived. Done, snoozed or archived threads
+are not in the office, unless they are pinned, work, or are held by the delay. NOTREcode counts a thread as done when
+nothing was written in it for a while (6 hours, unless you changed that). The open space grows with its islands, and
+offices come and go with the pinned threads, for up to 256 people.
 
 | Path | What it is |
 | --- | --- |

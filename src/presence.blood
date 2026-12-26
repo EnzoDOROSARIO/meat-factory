@@ -31,7 +31,6 @@ pub enum Stage {
 @derive(std.Json)
 pub struct Kin { thread: str, parent: Option<str>, pinned: bool }
 
-/// A thread that stays at work after the work below it stopped, and the rounds left before it stops.
 @derive(std.Json)
 priv struct Hold { thread: str, rounds: u64 }
 
@@ -54,11 +53,11 @@ pub struct Notes {
     stage: Stage
     /// The threads that are in the office without working: pinned or idle.
     resting: Vec<str>
-    /// Threads that stay at work for a while after the work below them stopped, and the rounds left.
-    held: Vec<Hold>
     /// How many of them the server counted when `resting` was read, and in this round.
     resting_count: u64
     counted: u64
+    /// Threads that stay at work for a while after the work below them stopped, and the rounds left.
+    held: Vec<Hold>
     /// Found in this round.
     working: Vec<str>
     still_resting: Vec<str>
@@ -69,6 +68,7 @@ pub struct Notes {
     projects: Vec<Thread>
     /// Threads that are still to be asked about.
     unasked: Vec<str>
+    asked: Vec<str>
     /// The next page of threads, none after the last.
     cursor: Option<str>
 }
@@ -89,7 +89,6 @@ pub struct Answer {
 
 /// Between two rounds.
 priv const ROUND_WAIT: u32 = 2000
-/// Rounds a thread stays at work after nothing below it works any more.
 priv const DELAY_ROUNDS: u64 = 15
 /// The most threads `threads.facts`, `threads.many` and `threads.list` take or give at once.
 priv const THREADS_LIMIT: u64 = 100
@@ -145,15 +144,16 @@ priv fn round(move resting: Vec<str>, resting_count: u64, move held: Vec<Hold>, 
         notes: Notes {
             stage: .Runs,
             resting: resting,
-            held: held,
             resting_count: resting_count,
             counted: 0,
+            held: held,
             working: [],
             still_resting: [],
             leading: [],
             family: [],
             projects: [],
             unasked: [],
+            asked: [],
             cursor: .None,
         },
     }
@@ -193,21 +193,6 @@ priv fn kin_of(family: [Kin], thread: str) -> Option<Kin> {
     .None
 }
 
-/// Whether `below` is strictly below `thread` in `family`, ending when parents form a circle.
-priv fn below_in(family: [Kin], thread: str, below: str) -> bool {
-    let at = below.clone()
-    let steps: u64 = 0
-    loop {
-        if steps > family.len() { return false }
-        let .Some(kin) = kin_of(family, at) else { return false }
-        let .Some(parent) = kin.parent else { return false }
-        if parent == thread { return true }
-        at = parent
-        steps += 1
-    }
-}
-
-/// These threads and every one above them in `family`, each once.
 priv fn climbed(working: [str], family: [Kin]) -> Vec<str> {
     let all: Vec<str> = []
     for thread in working { add_new(mut all, thread) }
@@ -222,15 +207,6 @@ priv fn climbed(working: [str], family: [Kin]) -> Vec<str> {
     all
 }
 
-/// Whether one of `working` is below `thread` in `family`.
-priv fn has_below(family: [Kin], working: [str], thread: str) -> bool {
-    for other in working {
-        if other != thread && below_in(family, thread, other) { return true }
-    }
-    false
-}
-
-/// Who works this round: the ones at work, the ones still held, and every thread above them.
 priv fn working_now(notes: Notes) -> Vec<str> {
     let all = notes.working.clone()
     for hold in notes.held { add_new(mut all, hold.thread) }
@@ -238,8 +214,9 @@ priv fn working_now(notes: Notes) -> Vec<str> {
 }
 
 /// Everyone who is there: who works, who rests, and the threads above the ones who work.
-priv fn everyone(notes: Notes) -> Vec<str> {
-    let all = working_now(notes)
+priv fn everyone(notes: Notes, working: [str]) -> Vec<str> {
+    let all: Vec<str> = []
+    for thread in working { add_new(mut all, thread) }
     for thread in notes.resting { add_new(mut all, thread) }
     all
 }
@@ -249,21 +226,23 @@ priv fn held_by(holds: [Hold], thread: str) -> bool {
     false
 }
 
-/// The holds for the next round: fifteen more for a thread that works or has something working below it,
-/// one fewer for the others, and new ones for every thread with something working below it.
 priv fn next_holds(notes: Notes) -> Vec<Hold> {
+    let parents: Vec<str> = []
+    for thread in notes.working {
+        let .Some(kin) = kin_of(notes.family, thread) else { continue }
+        let .Some(parent) = kin.parent else { continue }
+        add_new(mut parents, parent)
+    }
     let next: Vec<Hold> = []
     for hold in notes.held {
-        let active = notes.working.contains(hold.thread)
-            || has_below(notes.family, notes.working, hold.thread)
-        if active {
+        if notes.working.contains(hold.thread) || parents.contains(hold.thread) {
             next.push(Hold { thread: hold.thread.clone(), rounds: DELAY_ROUNDS })
         } else if hold.rounds > 1 {
             next.push(Hold { thread: hold.thread.clone(), rounds: hold.rounds - 1 })
         }
     }
-    for thread in notes.working {
-        if has_below(notes.family, notes.working, thread) && !held_by(notes.held, thread) {
+    for thread in parents {
+        if !held_by(notes.held, thread) {
             next.push(Hold { thread: thread.clone(), rounds: DELAY_ROUNDS })
         }
     }
@@ -285,8 +264,7 @@ priv fn lead_of(thread: str, family: [Kin], present: Vec<str>) -> str {
 
 priv fn complete(move notes: Notes) -> Answer {
     let working = working_now(notes)
-    let present = working.clone()
-    for thread in notes.resting { add_new(mut present, thread) }
+    let present = everyone(notes, working)
     let members: Vec<Member> = []
     for thread in present {
         let project = ""
@@ -321,6 +299,26 @@ priv fn ask_page(move notes: Notes) -> Answer {
 }
 
 priv fn after_facts(move notes: Notes) -> Answer {
+    if notes.stage == .Known {
+        let chain = notes.working.clone()
+        for hold in notes.held { add_new(mut chain, hold.thread) }
+        let chain = climbed(chain, notes.family)
+        let missing: Vec<str> = []
+        for thread in chain {
+            let .Some(kin) = kin_of(notes.family, thread) else { continue }
+            let .Some(parent) = kin.parent else { continue }
+            if kin_of(notes.family, parent).is_none() && !notes.asked.contains(parent) {
+                add_new(mut missing, parent)
+            }
+        }
+        if !missing.is_empty() {
+            for thread in missing {
+                add_new(mut notes.asked, thread)
+                add_new(mut notes.unasked, thread)
+            }
+            return ask_threads(move notes)
+        }
+    }
     if notes.stage == .PageFacts {
         if notes.cursor.is_some() { return ask_page(move notes) }
     } else {
@@ -336,7 +334,7 @@ priv fn after_facts(move notes: Notes) -> Answer {
     notes.resting_count = notes.counted
     notes.working = climbed(notes.working, notes.family)
     notes.stage = .Projects
-    notes.unasked = everyone(notes)
+    notes.unasked = everyone(notes, working_now(notes))
     ask_threads(move notes)
 }
 
@@ -371,6 +369,7 @@ pub fn answer(move notes: Notes, reply: [u8]) -> Answer fails { std.json.Bad } {
                     add_new(mut notes.unasked, thread)
                 }
             }
+            notes.asked = notes.unasked.clone()
             notes.stage = .Known
             ask_threads(move notes)
         }
