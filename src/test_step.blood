@@ -1,0 +1,69 @@
+namespace meat_factory
+
+priv fn empty_network() -> Network {
+    let point = Spot { x: 0.0, z: 0.0, heading: 0.0 }
+    let link = Link { a: 0, b: 0 }
+    let item = HeapItem { d: 0.0, node: 0 }
+    Network {
+        points: [point; 4096],
+        links: [link; 8192],
+        starts: [0; 4097],
+        around: [0; 16384],
+        costs: [0.0; 16384],
+        dist: [0.0; 4096],
+        previous: [0; 4096],
+        heap: [item; 16384],
+        keys: [0; 16384],
+        ids: [0; 16384],
+        point_count: 0,
+        link_count: 0,
+        heap_len: 0,
+    }
+}
+
+pub struct TestStep {
+    net: Network
+    building: Building
+    ready: bool
+}
+
+pub fn test_step() -> TestStep {
+    TestStep {
+        net: empty_network(),
+        building: Building { rooms: [], nooks: [], width: 0, depth: 0 },
+        ready: false,
+    }
+}
+
+priv fn prepare(mut runner: TestStep, b: Building) {
+    if !runner.ready || runner.building != b {
+        runner.building = b.clone()
+        build_network(mut runner.net, b)
+        runner.ready = true
+    }
+}
+
+pub fn step_people_test(mut runner: TestStep, mut people: [Person], b: Building, dt: f32) {
+    prepare(mut runner, b)
+    step_network_with_errands(mut people, b, mut runner.net, dt, Errands {})
+}
+
+pub fn step_errands_people_test(
+    mut runner: TestStep, mut people: [Person], b: Building, mut errands: Errands, dt: f32,
+) {
+    prepare(mut runner, b)
+    step_network_people_and_errands(mut people, b, mut runner.net, mut errands, dt)
+}
+
+pub fn step_errands_only_test(
+    mut runner: TestStep, mut people: [Person], b: Building, errands: Errands, dt: f32,
+) {
+    prepare(mut runner, b)
+    step_network_with_errands(mut people, b, mut runner.net, dt, errands)
+}
+
+pub fn test_network(b: Building) -> Network {
+    let net = empty_network()
+    build_network(mut net, b)
+    net
+}

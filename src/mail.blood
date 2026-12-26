@@ -1,39 +1,32 @@
 namespace meat_factory
 
-/// An agent on its way to others because it wrote to them: to one, a visit; to several, a meeting.
 pub struct Errand {
     sender: str
     recipients: Vec<str>
 }
 
-/// The latest `createdAt` in a reply and the ids of the messages that had it.
 @derive(std.Json)
-pub struct Seen {
-    at: u64
-    ids: Vec<str>
+pub struct LatestSeen {
+    created_at: u64
+    ids_at_latest: Vec<str>
 }
 
-/// One sender's messages whose errand is still being gathered.
 @derive(std.Json)
-pub struct Gathering {
+pub struct OpenErrand {
     sender: str
     recipients: Vec<str>
     first_at: u64
     last_at: u64
-    /// Complete rounds since its first message.
-    age: u64
-    /// Complete rounds since a message last joined.
-    quiet: u64
+    rounds_since_first: u64
+    rounds_since_last: u64
 }
 
-/// What the rounds remember of the messages.
 @derive(std.Json)
 pub struct MailState {
-    seen: Option<Seen>
-    open: Vec<Gathering>
+    seen: Option<LatestSeen>
+    open: Vec<OpenErrand>
 }
 
-/// A message of `agents.read`, without its body.
 priv struct Letter {
     id: str
     sender: Option<str>
@@ -41,22 +34,17 @@ priv struct Letter {
     at: u64
 }
 
-/// Ten seconds of messages, in milliseconds of `createdAt`.
-priv const GAP_MS: u64 = 10_000
-/// Twenty seconds after a gathering's first message.
-priv const SPAN_MS: u64 = 20_000
-/// Five complete rounds of `ROUND_WAIT`: 10 s.
-priv const QUIET_ROUNDS: u64 = 5
-/// Ten complete rounds of `ROUND_WAIT`: 20 s.
-priv const SPAN_ROUNDS: u64 = 10
+priv const MAX_GAP_BETWEEN_MESSAGES_MS: u64 = 10_000
+priv const MAX_GATHERING_SPAN_MS: u64 = 20_000
+priv const QUIET_ROUNDS: u64 = MAX_GAP_BETWEEN_MESSAGES_MS / ROUND_WAIT.to_u64()
+priv const SPAN_ROUNDS: u64 = MAX_GATHERING_SPAN_MS / ROUND_WAIT.to_u64()
 
 priv fn optional_text(cursor: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
     if cursor.kind()? == .Null { return .None }
     .Some(cursor.as_str()?)
 }
 
-/// Decodes the reply of `agents.read`: the body is skipped, not decoded.
-pub fn decode_letters(reply: [u8]) -> Vec<Letter> fails { std.json.Bad } {
+pub fn decode_agents_read(reply: [u8]) -> Vec<Letter> fails { std.json.Bad } {
     let letters: Vec<Letter> = []
     let entries = std.json.Cursor.new(reply)
     if entries.kind()? != .Array {
@@ -110,7 +98,7 @@ pub fn decode_letters(reply: [u8]) -> Vec<Letter> fails { std.json.Bad } {
     letters
 }
 
-priv fn latest_of(letters: [Letter]) -> Option<Seen> {
+priv fn latest_of(letters: [Letter]) -> Option<LatestSeen> {
     let found = false
     let latest: u64 = 0
     for letter in letters {
@@ -124,7 +112,7 @@ priv fn latest_of(letters: [Letter]) -> Option<Seen> {
     for letter in letters {
         if letter.at == latest && !ids.contains(letter.id) { ids.push(letter.id.clone()) }
     }
-    .Some(Seen { at: latest, ids: ids })
+    .Some(LatestSeen { created_at: latest, ids_at_latest: ids })
 }
 
 priv fn add_seen(mut state: MailState, letters: [Letter]) {
@@ -133,12 +121,12 @@ priv fn add_seen(mut state: MailState, letters: [Letter]) {
     match old {
         .None => state.seen = .Some(latest),
         .Some(seen) => {
-            if latest.at > seen.at {
+            if latest.created_at > seen.created_at {
                 state.seen = .Some(latest)
             } else {
-                if latest.at == seen.at {
-                    for id in latest.ids {
-                        if !seen.ids.contains(id) { seen.ids.push(id.clone()) }
+                if latest.created_at == seen.created_at {
+                    for id in latest.ids_at_latest {
+                        if !seen.ids_at_latest.contains(id) { seen.ids_at_latest.push(id.clone()) }
                     }
                 }
                 state.seen = .Some(seen)
@@ -147,29 +135,31 @@ priv fn add_seen(mut state: MailState, letters: [Letter]) {
     }
 }
 
-priv fn unseen(letter: Letter, seen: Seen) -> bool {
-    letter.at > seen.at || (letter.at == seen.at && !seen.ids.contains(letter.id))
+priv fn unseen(letter: Letter, seen: LatestSeen) -> bool {
+    letter.at > seen.created_at || (letter.at == seen.created_at && !seen.ids_at_latest.contains(letter.id))
 }
 
-priv fn new_group(move sender: str, move recipient: str, at: u64) -> Gathering {
+priv fn new_group(move sender: str, move recipient: str, at: u64) -> OpenErrand {
     let recipients: Vec<str> = []
     recipients.push(recipient)
-    Gathering { sender: sender, recipients: recipients, first_at: at, last_at: at, age: 0, quiet: 0 }
+    OpenErrand {
+        sender: sender, recipients: recipients, first_at: at, last_at: at, rounds_since_first: 0,
+        rounds_since_last: 0,
+    }
 }
 
-priv fn find_group(groups: [Gathering], sender: str) -> Option<u64> {
+priv fn find_group(groups: [OpenErrand], sender: str) -> Option<u64> {
     for i in 0..groups.len() {
         if groups[i].sender == sender { return .Some(i) }
     }
     .None
 }
 
-/// Takes a reply's letters and gives the errands whose gathering has closed, keeping the open ones.
-pub fn gather_errands(mut state: MailState, letters: Vec<Letter>) -> Vec<Errand> {
+pub fn gather_and_take_closed_errands(mut state: MailState, letters: Vec<Letter>) -> Vec<Errand> {
     let errands: Vec<Errand> = []
     if state.seen.is_none() {
         if letters.is_empty() {
-            state.seen = .Some(Seen { at: 0, ids: [] })
+            state.seen = .Some(LatestSeen { created_at: 0, ids_at_latest: [] })
         } else {
             add_seen(mut state, letters)
         }
@@ -183,11 +173,12 @@ pub fn gather_errands(mut state: MailState, letters: Vec<Letter>) -> Vec<Errand>
     }
     add_seen(mut state, letters)
     for open in mut state.open {
-        open.age += 1
-        open.quiet += 1
+        open.rounds_since_first += 1
+        open.rounds_since_last += 1
     }
     fresh.reverse()
-    for letter in move fresh {
+    let oldest_first = fresh
+    for letter in move oldest_first {
         let Letter { sender, recipient, at, .. } = letter
         let .Some(sender) = sender else { continue }
         let .Some(recipient) = recipient else { continue }
@@ -195,17 +186,17 @@ pub fn gather_errands(mut state: MailState, letters: Vec<Letter>) -> Vec<Errand>
         match find_group(state.open, sender) {
             .Some(index) => {
                 if state.open[index].recipients.contains(recipient) {
-                    state.open[index].quiet = 0
+                    state.open[index].rounds_since_last = 0
                     if at > state.open[index].last_at { state.open[index].last_at = at }
                     continue
                 }
-                let joins = state.open[index].age < SPAN_ROUNDS
-                    && at >= state.open[index].last_at && at - state.open[index].last_at <= GAP_MS
-                    && at >= state.open[index].first_at && at - state.open[index].first_at < SPAN_MS
+                let joins = state.open[index].rounds_since_first < SPAN_ROUNDS
+                    && at >= state.open[index].last_at && at - state.open[index].last_at <= MAX_GAP_BETWEEN_MESSAGES_MS
+                    && at >= state.open[index].first_at && at - state.open[index].first_at < MAX_GATHERING_SPAN_MS
                 if joins {
                     state.open[index].recipients.push(recipient.clone())
                     state.open[index].last_at = at
-                    state.open[index].quiet = 0
+                    state.open[index].rounds_since_last = 0
                 } else {
                     let old_sender = state.open[index].sender.clone()
                     let old = std.mem.take(mut state.open[index].recipients)
@@ -216,10 +207,10 @@ pub fn gather_errands(mut state: MailState, letters: Vec<Letter>) -> Vec<Errand>
             .None => state.open.push(new_group(move sender, move recipient, at)),
         }
     }
-    let still_open: Vec<Gathering> = []
+    let still_open: Vec<OpenErrand> = []
     let all_open = std.mem.take(mut state.open)
     for open in move all_open {
-        if open.age >= SPAN_ROUNDS || open.quiet >= QUIET_ROUNDS {
+        if open.rounds_since_first >= SPAN_ROUNDS || open.rounds_since_last >= QUIET_ROUNDS {
             errands.push(Errand { sender: open.sender, recipients: open.recipients })
         } else {
             still_open.push(open)

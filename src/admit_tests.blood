@@ -14,24 +14,29 @@ test "a meeting keeps its seats across unchanged rounds and moves with its room"
     let recipients: Vec<u32> = []
     for i in 1..10 { recipients.push(i.to_u32()) }
     begin(mut mut_errands, 0, recipients)
+    let runner = test_step()
     for _ in 0..8000 {
-        step_people_and_errands(mut people, b0, mut mut_errands, 0.05)
+        step_errands_people_test(mut runner, mut people, b0, mut mut_errands, 0.05)
         let all = true
         for i in 0..10 {
-            if goal_of(mut_errands, i.to_u32()) != Goal.Meeting(0, i.to_u32()) { all = false; continue }
+            if goal_of(mut_errands, i.to_u32()) != (Goal.Meeting { room: 0, place: i.to_u32() }) {
+                all = false
+                continue
+            }
             let place = meeting_place_at(b0, 0, i.to_u32())
             if !at_spot(people[i].spot, place.spot) { all = false }
-            if place.seat && people[i].seated < 0.999 { all = false }
-            if !place.seat && people[i].seated > 0.001 { all = false }
+            if place.is_seat && people[i].seated < 0.999 { all = false }
+            if !place.is_seat && people[i].seated > 0.001 { all = false }
         }
         if all { break }
     }
     for i in 0..10 {
         let place = meeting_place_at(b0, 0, i.to_u32())
-        assert goal_of(mut_errands, i.to_u32()) == Goal.Meeting(0, i.to_u32())
+        assert goal_of(mut_errands, i.to_u32()) == (Goal.Meeting { room: 0, place: i.to_u32() })
         assert at_spot(people[i].spot, place.spot)
-        assert people[i].goal_kind == GOAL_MEETING && people[i].errand == Goal.Meeting(0, i.to_u32())
-        if place.seat { assert people[i].seated == 1.0 } else { assert people[i].seated == 0.0 }
+        assert people[i].goal_kind == GOAL_MEETING &&
+            people[i].errand == (Goal.Meeting { room: 0, place: i.to_u32() })
+        if place.is_seat { assert people[i].seated == 1.0 } else { assert people[i].seated == 0.0 }
     }
     let old_spots: Vec<Spot> = []
     let old_goals: Vec<Spot> = []
@@ -121,7 +126,8 @@ test "a seated person stands through animation when their break slot only change
     assert people[tenth].break_slot == 2
     assert people[tenth].seated == 1.0
     assert at_spot(people[tenth].spot, old_spot)
-    step(mut people, b1, 0.05)
+    let runner = test_step()
+    step_people_test(mut runner, mut people, b1, 0.05)
     assert people[tenth].seated > 0.8 && people[tenth].seated < 1.0
 }
 
@@ -252,9 +258,10 @@ test "visitors and their errands survive a round where nothing changes for them"
     begin(mut errands, 0, [4])
     begin(mut errands, 1, [4])
     begin(mut errands, 2, [4])
+    let runner = test_step()
     let waiting = false
     for _ in 0..400 {
-        step_people_and_errands(mut people, b, mut errands, 0.05)
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
         let cornered = false
         for i in 0..3 {
             if people[i].errand != Goal.Own && people[i].has_corner && !at_spot(people[i].spot, people[i].goal) {
@@ -296,8 +303,9 @@ test "the break room keeps its old size until a person with a new slot arrives" 
     let stay: Vec<Member> = [members[0].clone(), members[1].clone(), members[2].clone(), members[10].clone()]
     admit(mut people, stay.clone(), 8)
     let b2 = building_of(people)
+    let runner = test_step()
     for _ in 0..6000 {
-        step(mut people, b2, 0.05)
+        step_people_test(mut runner, mut people, b2, 0.05)
         let any = false
         for p in people { if p.leaving && !p.gone { any = true } }
         if !any { break }
@@ -317,7 +325,7 @@ test "the break room keeps its old size until a person with a new slot arrives" 
     assert spot_on_ways(ways(kept), people[tenth].spot)
     let target = break_place(kept, people[tenth].break_slot).spot
     for _ in 0..600 {
-        step(mut people, kept, 0.05)
+        step_people_test(mut runner, mut people, kept, 0.05)
         if at_spot(people[tenth].spot, target) && people[tenth].seated == 1.0 { break }
     }
     assert at_spot(people[tenth].spot, target) && people[tenth].seated == 1.0
@@ -346,12 +354,62 @@ test "compaction without frames also keeps the break room until arrival" {
     let tenth = slot_of(people, "f10")
     assert people[tenth].break_slot != 10 && people[tenth].break_slot < 8
     let target = break_place(kept, people[tenth].break_slot).spot
+    let runner = test_step()
     for _ in 0..600 {
-        step(mut people, kept, 0.05)
+        step_people_test(mut runner, mut people, kept, 0.05)
         if at_spot(people[tenth].spot, target) && people[tenth].seated == 1.0 { break }
     }
     assert at_spot(people[tenth].spot, target) && people[tenth].seated == 1.0
     admit_round(mut people, stay, 9, false)
     let shrunk = building_of(people).rooms[room_index(building_of(people), BREAK_ROOM_NUMBER)]
     assert shrunk.break_places < old_room.break_places
+}
+
+test "a resting person who starts to work before arriving has a real place room" {
+    let people = admit_people(60)
+    let members: Vec<Member> = []
+    for i in 0..40 { members.push(member("b$i", "p$i", "l$i", false)) }
+    admit(mut people, members.clone(), 7)
+    let stay: Vec<Member> = [members[0].clone(), members[1].clone(), members[2].clone(), members[10].clone()]
+    admit_round(mut people, stay, 8, false)
+    let tenth = slot_of(people, "b10")
+    assert people[tenth].break_slot == 3
+    let working: Vec<Member> = [
+        member("b0", "p0", "l0", false), member("b1", "p1", "l1", false), member("b2", "p2", "l2", false),
+        member("b10", "p10", "l10", true),
+    ]
+    admit_round(mut people, working, 9, true)
+    let now = people[tenth]
+    let b = building_of(people)
+    assert now.works && now.place.room == OPEN_SPACE_ROOM_NUMBER
+    assert at_spot(now.goal, own_desk(b, now))
+}
+
+test "a resting person visited before arriving has a real place room" {
+    let people = admit_people(60)
+    let members: Vec<Member> = [pinned("v", true)]
+    for i in 0..40 { members.push(member("b$i", "p$i", "l$i", false)) }
+    admit(mut people, members.clone(), 7)
+    let stay: Vec<Member> = [
+        members[0].clone(), members[1].clone(), members[2].clone(), members[3].clone(), members[11].clone(),
+    ]
+    admit_round(mut people, stay, 8, false)
+    let iv = slot_of(people, "v")
+    let it = slot_of(people, "b10")
+    assert people[it].break_slot == 3
+    let b = building_of(people)
+    let errands = Errands {}
+    begin(mut errands, iv.to_u32(), [it.to_u32()])
+    let runner = test_step()
+    let reached = false
+    for _ in 0..6000 {
+        step_errands_people_test(mut runner, mut people, b, mut errands, 0.05)
+        if errand_arrivals(people, b, errands)[iv] {
+            reached = true
+            break
+        }
+    }
+    assert reached
+    assert people[it].place.room == OPEN_SPACE_ROOM_NUMBER
+    assert goal_of(errands, iv.to_u32()) == (Goal.Beside { person: it.to_u32() })
 }

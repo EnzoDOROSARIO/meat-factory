@@ -21,7 +21,7 @@ priv const LEAST_WIDTH: u64 = 6
 priv const COLUMN_STEP: u64 = 3
 pub const OPEN_SPACE_ROOM_NUMBER: u32 = 0
 pub const BREAK_ROOM_NUMBER: u32 = 1
-pub const MEETING_ROOM_FIRST: u32 = 2 + PEOPLE.to_u32()
+pub const MEETING_ROOM_FIRST: u32 = 2 + MAX_PEOPLE.to_u32()
 
 pub fn meeting_room_number(index: u64) -> u32 { MEETING_ROOM_FIRST + index.to_u32() }
 
@@ -252,7 +252,7 @@ priv fn break_depth(width: u64, places: u64) -> u64 {
     rows * 3
 }
 
-priv fn arrange(offices: Vec<u32>, space: Room, width: u64, break_places: u64) -> Building {
+priv fn arrange_at_width(offices: Vec<u32>, space: Room, width: u64, break_places: u64) -> Building {
     let b = Building { rooms: [], nooks: [], width: width, depth: 0 }
     let open = space.clone()
     open.width = width
@@ -322,18 +322,18 @@ pub fn building_for(places: [Place], break_needed: u64) -> Building {
     }
     offices.sort()
     let space = open_space(islands)
-    let best = arrange(offices, space, space.width, break_needed)
+    let best = arrange_at_width(offices, space, space.width, break_needed)
     let total = HALL_WIDTH + MEETING_ROOMS * MEETING_WIDTH + offices.len() * OFFICE_SIZE
     let most = std.num.max(space.width, total) + 1
     for width in space.width + 1..most {
-        let other = arrange(offices, space, width, break_needed)
+        let other = arrange_at_width(offices, space, width, break_needed)
         if cost(other) < cost(best) { best = other }
     }
     let groups = std.num.max(break_capacity(break_needed) / BREAK_PER_GROUP, 1)
     for columns in 1..groups + 1 {
         let width = break_width_for_columns(columns)
         if width <= space.width || width < most { continue }
-        let other = arrange(offices, space, width, break_needed)
+        let other = arrange_at_width(offices, space, width, break_needed)
         if cost(other) < cost(best) { best = other }
     }
     best
@@ -502,10 +502,9 @@ priv fn add_meeting_walls(mut out: Vec<Wall>, b: Building, r: Room) {
     let depth = r.depth.to_f32()
     let outer_left = r.left == 0
     let outer_far = r.far == 0
-    let outer_right = r.left + r.width == b.width
     add_wall(mut out, left, far, depth, false, !outer_left)
     if !outer_far { add_wall(mut out, left, far, width, true, true) }
-    add_wall(mut out, left + width, far, depth, false, !outer_right)
+    add_wall(mut out, left + width, far, depth, false, true)
     add_wall(
         mut out, left + MEETING_DOOR_WIDTH, far + depth, width - MEETING_DOOR_WIDTH, true,
         r.far + r.depth < b.depth,
@@ -1038,73 +1037,6 @@ pub fn no_ways() -> Ways {
     }
 }
 
-fn heap_push(mut heap: Vec<HeapItem>, item: HeapItem) {
-    heap.push(item)
-    let i = heap.len() - 1
-    while i > 0 {
-        let parent = (i - 1) / 2
-        if heap[parent].d <= heap[i].d { break }
-        let swap = heap[parent]
-        heap[parent] = heap[i]
-        heap[i] = swap
-        i = parent
-    }
-}
-
-priv fn heap_pop(mut heap: Vec<HeapItem>) -> Option<HeapItem> {
-    if heap.len() == 0 { return .None }
-    let top = heap[0]
-    let last = heap.len() - 1
-    if last == 0 {
-        heap.truncate(0)
-        return .Some(top)
-    }
-    heap[0] = heap[last]
-    heap.truncate(last)
-    let i = 0u64
-    while true {
-        let left = i * 2 + 1
-        let right = i * 2 + 2
-        let smallest = i
-        if left < heap.len() && heap[left].d < heap[smallest].d { smallest = left }
-        if right < heap.len() && heap[right].d < heap[smallest].d { smallest = right }
-        if smallest == i { break }
-        let swap = heap[i]
-        heap[i] = heap[smallest]
-        heap[smallest] = swap
-        i = smallest
-    }
-    .Some(top)
-}
-
-priv fn nearest_node(w: Ways, x: f32, z: f32) -> u32 {
-    let best = 0u32
-    let least = std.f32.INFINITY
-    for i in 0..w.points.len() {
-        let p = w.points[i]
-        let away = (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z)
-        if away < least {
-            least = away
-            best = i.to_u32()
-        }
-    }
-    best
-}
-
-priv fn link_ends_at(w: Ways, spot: Spot) -> Option<(u32, u32)> {
-    let eps: f32 = 0.001
-    for link in w.links {
-        let a = w.points[link.0]
-        let b = w.points[link.1]
-        let on_x = std.f32.abs(a.x - b.x) < eps && std.f32.abs(spot.x - a.x) < eps &&
-            spot.z >= std.f32.min(a.z, b.z) - eps && spot.z <= std.f32.max(a.z, b.z) + eps
-        let on_z = std.f32.abs(a.z - b.z) < eps && std.f32.abs(spot.z - a.z) < eps &&
-            spot.x >= std.f32.min(a.x, b.x) - eps && spot.x <= std.f32.max(a.x, b.x) + eps
-        if on_x || on_z { return .Some(link) }
-    }
-    .None
-}
-
 priv fn segments_cross(
     ax: f32, az: f32, bx: f32, bz: f32, cx: f32, cz: f32, dx: f32, dz: f32,
 ) -> bool {
@@ -1203,63 +1135,6 @@ priv fn nearest_point(w: Ways, x: f32, z: f32) -> Spot {
         }
     }
     best
-}
-
-priv fn dijkstra(w: Ways, source: u32) -> (Vec<f32>, Vec<u32>) {
-    let n = w.points.len()
-    let dist = Vec.filled<f32>(n, std.f32.INFINITY)
-    let previous = Vec.filled<u32>(n, NO_NODE)
-    dist[source] = 0.0
-    let heap: Vec<HeapItem> = []
-    heap_push(mut heap, HeapItem { d: 0.0, node: source })
-    while heap_pop(mut heap) is .Some(item) {
-        if item.d > dist[item.node] + 0.0001 { continue }
-        let start = w.starts[item.node]
-        let end = w.starts[item.node + 1]
-        for k in start..end {
-            let next = w.around[k]
-            let nd = item.d + w.costs[k]
-            if nd < dist[next] {
-                dist[next] = nd
-                previous[next] = item.node
-                heap_push(mut heap, HeapItem { d: nd, node: next })
-            }
-        }
-    }
-    (dist, previous)
-}
-
-pub fn next_corner(w: Ways, from: Spot, to: Spot) -> Option<Spot> {
-    let eps: f32 = 0.001
-    if std.f32.abs(from.x - to.x) < eps && std.f32.abs(from.z - to.z) < eps { return .Some(to) }
-    if w.points.is_empty() { return .None }
-    let target = w.ids.lookup(key_of(to.x, to.z)) ?? nearest_node(w, to.x, to.z)
-    let source_lookup = w.ids.lookup(key_of(from.x, from.z))
-    if source_lookup is .None {
-        if link_ends_at(w, from) is .Some(ends) {
-            let (dist, _) = dijkstra(w, target)
-            let a = w.points[ends.0]
-            let b = w.points[ends.1]
-            let via_a = std.f32.hypot(from.x - a.x, from.z - a.z) + dist[ends.0]
-            let via_b = std.f32.hypot(from.x - b.x, from.z - b.z) + dist[ends.1]
-            let end = if via_a <= via_b { a } else { b }
-            return .Some(Spot { x: end.x, z: end.z, heading: 0.0 })
-        }
-        return .Some(nearest_point(w, from.x, from.z))
-    }
-    let source = source_lookup ?? 0
-    if source == target {
-        let p = w.points[target]
-        return .Some(Spot { x: p.x, z: p.z, heading: 0.0 })
-    }
-    let (dist, previous) = dijkstra(w, source)
-    let reachable = dist[target] < std.f32.INFINITY
-    if !reachable { return .None }
-    let cur = target
-    while previous[cur] != source && previous[cur] != NO_NODE { cur = previous[cur] }
-    if previous[cur] != source { return .None }
-    let p = w.points[cur]
-    .Some(Spot { x: p.x, z: p.z, heading: 0.0 })
 }
 
 test "islands stay where they are when the open space gets more" {

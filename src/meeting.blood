@@ -1,32 +1,25 @@
-/// A meeting room where agents gather when one writes to several others: the room, its furniture, where people sit and
-/// stand, and the ways to them. Lengths are in the units of `src/plan.blood`, from the room's far left corner.
 namespace meat_factory
 
-/// How many cells wide and deep a meeting room is, and how many people fit in it.
 pub const MEETING_WIDTH: u64 = 4
 pub const MEETING_DEPTH: u64 = 3
 pub const MEETING_PLACES: u64 = 16
 pub const MEETING_DOOR_WIDTH: f32 = 1.0
 pub const MEETING_DOOR_X: f32 = 0.5
 
-/// A place in a meeting room, and whether it is a seat.
 @repr(C) @derive(Copy)
-pub struct MeetingPlace { spot: Spot, seat: bool }
+pub struct MeetingPlace { spot: Spot, is_seat: bool }
 
-/// A point of the walkways, and the two ends of a link between points.
 @repr(C) @derive(Copy)
 pub struct MeetingWayPoint { x: f32, z: f32 }
 
 @repr(C) @derive(Copy)
-pub struct MeetingWayLink { a: u64, b: u64 }
+pub struct MeetingWayLink { from_point: u64, to_point: u64 }
 
-/// The walkways inside a meeting room: the points, the links between them, the point just inside the door, and for
-/// each place the point it links to.
 pub struct MeetingWays {
     points: Vec<MeetingWayPoint>
     links: Vec<MeetingWayLink>
-    door: u64
-    place_point: Vec<u64>
+    door_point: u64
+    point_of_place: Vec<u64>
 }
 
 pub fn meeting_place_at(b: Building, room: u32, place: u32) -> MeetingPlace {
@@ -36,7 +29,7 @@ pub fn meeting_place_at(b: Building, room: u32, place: u32) -> MeetingPlace {
         spot: Spot {
             x: r.left.to_f32() + local.spot.x, z: r.far.to_f32() + local.spot.z, heading: local.spot.heading,
         },
-        seat: local.seat,
+        is_seat: local.is_seat,
     }
 }
 
@@ -44,8 +37,8 @@ pub fn add_meeting_ways(mut lines: Vec<Line>, ways: MeetingWays, r: Room) {
     let left = r.left.to_f32()
     let far = r.far.to_f32()
     for link in ways.links {
-        let a = ways.points[link.a]
-        let b = ways.points[link.b]
+        let a = ways.points[link.from_point]
+        let b = ways.points[link.to_point]
         if meeting_near(a.z, b.z) {
             add_line(
                 mut lines, true, far + a.z, left + std.f32.min(a.x, b.x), left + std.f32.max(a.x, b.x),
@@ -58,7 +51,7 @@ pub fn add_meeting_ways(mut lines: Vec<Line>, ways: MeetingWays, r: Room) {
     }
     for n in 0..MEETING_PLACES {
         let at = meeting_place(n).spot
-        let from = ways.points[ways.place_point[n]]
+        let from = ways.points[ways.point_of_place[n]]
         if meeting_near(at.x, from.x) {
             add_line(
                 mut lines, false, left + at.x, far + std.f32.min(at.z, from.z), far + std.f32.max(at.z, from.z),
@@ -69,13 +62,12 @@ pub fn add_meeting_ways(mut lines: Vec<Line>, ways: MeetingWays, r: Room) {
             )
         }
     }
-    let door = ways.points[ways.door]
+    let door = ways.points[ways.door_point]
     let corridor = far + r.depth.to_f32() + FAR_ROW
     add_line(mut lines, false, left + door.x, far + door.z, corridor)
     add_stop(mut lines, Spot { x: left + door.x, z: far + r.depth.to_f32(), heading: 0.0 })
 }
 
-/// The table in the middle of the room.
 priv const TABLE_LEFT: f32 = 1.0
 priv const TABLE_RIGHT: f32 = 3.0
 priv const TABLE_FAR: f32 = 1.15
@@ -83,7 +75,6 @@ priv const TABLE_NEAR: f32 = 1.85
 priv const TABLE_MIDDLE_X: f32 = 2.0
 priv const TABLE_MIDDLE_Z: f32 = 1.5
 
-/// The eight chairs around the table, each turned to it.
 priv const CHAIRS: [Spot; 8] = [
     Spot { x: 1.4, z: 1.0, heading: 0.0 },
     Spot { x: 2.0, z: 1.0, heading: 0.0 },
@@ -95,11 +86,9 @@ priv const CHAIRS: [Spot; 8] = [
     Spot { x: 3.2, z: 1.5, heading: -std.f32.HALF_PI },
 ]
 
-/// The order the seats are taken: around the table, so that a few people do not all sit on one side.
 priv const SEAT_ORDER: [u64; 8] = [0, 7, 3, 1, 5, 6, 2, 4]
 
-/// The eight standing places around the table, in the order they are taken.
-priv const STANDING: [MeetingWayPoint; 8] = [
+priv const STANDING_PLACES: [MeetingWayPoint; 8] = [
     MeetingWayPoint { x: 0.95, z: 0.4 },
     MeetingWayPoint { x: 2.95, z: 2.6 },
     MeetingWayPoint { x: 0.4, z: 1.0 },
@@ -110,8 +99,7 @@ priv const STANDING: [MeetingWayPoint; 8] = [
     MeetingWayPoint { x: 1.05, z: 2.6 },
 ]
 
-/// Where someone stands before sitting on `chair`: behind it, turned as it is, a seat's depth away.
-priv fn before_chair(chair: Spot) -> Spot {
+priv fn standing_spot_behind_chair(chair: Spot) -> Spot {
     Spot {
         x: chair.x - std.f32.sin(chair.heading) * SEAT_DEPTH,
         z: chair.z - std.f32.cos(chair.heading) * SEAT_DEPTH,
@@ -119,24 +107,21 @@ priv fn before_chair(chair: Spot) -> Spot {
     }
 }
 
-/// Place `n` of the room: the first eight are the chairs, the rest stand around the table, all turned to it.
 pub fn meeting_place(n: u64) -> MeetingPlace {
-    if n < 8 {
-        return MeetingPlace { spot: before_chair(CHAIRS[SEAT_ORDER[n]]), seat: true }
+    if n < CHAIRS.len() {
+        return MeetingPlace { spot: standing_spot_behind_chair(CHAIRS[SEAT_ORDER[n]]), is_seat: true }
     }
-    let at = STANDING[n - 8]
+    let at = STANDING_PLACES[n - CHAIRS.len()]
     MeetingPlace {
         spot: Spot {
             x: at.x,
             z: at.z,
             heading: std.f32.atan2(TABLE_MIDDLE_X - at.x, TABLE_MIDDLE_Z - at.z),
         },
-        seat: false,
+        is_seat: false,
     }
 }
 
-/// The ways through the room: lanes around the chairs, the door just inside the near wall, and a link from each place
-/// to the nearest point.
 pub fn meeting_ways() -> MeetingWays {
     let points: Vec<MeetingWayPoint> = [
         MeetingWayPoint { x: 0.35, z: 0.45 },
@@ -163,39 +148,38 @@ pub fn meeting_ways() -> MeetingWays {
         MeetingWayPoint { x: MEETING_DOOR_X, z: 2.65 },
     ]
     let links: Vec<MeetingWayLink> = [
-        MeetingWayLink { a: 0, b: 1 },
-        MeetingWayLink { a: 1, b: 2 },
-        MeetingWayLink { a: 2, b: 3 },
-        MeetingWayLink { a: 3, b: 4 },
-        MeetingWayLink { a: 4, b: 5 },
-        MeetingWayLink { a: 5, b: 6 },
-        MeetingWayLink { a: 0, b: 7 },
-        MeetingWayLink { a: 7, b: 8 },
-        MeetingWayLink { a: 8, b: 9 },
-        MeetingWayLink { a: 9, b: 13 },
-        MeetingWayLink { a: 6, b: 10 },
-        MeetingWayLink { a: 10, b: 11 },
-        MeetingWayLink { a: 11, b: 12 },
-        MeetingWayLink { a: 12, b: 20 },
-        MeetingWayLink { a: 13, b: 14 },
-        MeetingWayLink { a: 14, b: 15 },
-        MeetingWayLink { a: 15, b: 16 },
-        MeetingWayLink { a: 16, b: 17 },
-        MeetingWayLink { a: 17, b: 18 },
-        MeetingWayLink { a: 18, b: 19 },
-        MeetingWayLink { a: 19, b: 20 },
-        MeetingWayLink { a: 14, b: 21 },
+        MeetingWayLink { from_point: 0, to_point: 1 },
+        MeetingWayLink { from_point: 1, to_point: 2 },
+        MeetingWayLink { from_point: 2, to_point: 3 },
+        MeetingWayLink { from_point: 3, to_point: 4 },
+        MeetingWayLink { from_point: 4, to_point: 5 },
+        MeetingWayLink { from_point: 5, to_point: 6 },
+        MeetingWayLink { from_point: 0, to_point: 7 },
+        MeetingWayLink { from_point: 7, to_point: 8 },
+        MeetingWayLink { from_point: 8, to_point: 9 },
+        MeetingWayLink { from_point: 9, to_point: 13 },
+        MeetingWayLink { from_point: 6, to_point: 10 },
+        MeetingWayLink { from_point: 10, to_point: 11 },
+        MeetingWayLink { from_point: 11, to_point: 12 },
+        MeetingWayLink { from_point: 12, to_point: 20 },
+        MeetingWayLink { from_point: 13, to_point: 14 },
+        MeetingWayLink { from_point: 14, to_point: 15 },
+        MeetingWayLink { from_point: 15, to_point: 16 },
+        MeetingWayLink { from_point: 16, to_point: 17 },
+        MeetingWayLink { from_point: 17, to_point: 18 },
+        MeetingWayLink { from_point: 18, to_point: 19 },
+        MeetingWayLink { from_point: 19, to_point: 20 },
+        MeetingWayLink { from_point: 14, to_point: 21 },
     ]
-    let place_point: Vec<u64> = [2, 11, 16, 3, 18, 8, 4, 17, 1, 19, 7, 12, 5, 9, 10, 15]
-    MeetingWays { points: points, links: links, door: 21, place_point: place_point }
+    let point_of_place: Vec<u64> = [2, 11, 16, 3, 18, 8, 4, 17, 1, 19, 7, 12, 5, 9, 10, 15]
+    MeetingWays { points: points, links: links, door_point: 21, point_of_place: point_of_place }
 }
 
 priv const TABLE_WOOD: Vec3 = Vec3 { x: 0.896, y: 0.602, z: 0.393 }
 priv const TABLE_DARK: Vec3 = Vec3 { x: 0.678, y: 0.456, z: 0.299 }
 priv const RUG_COLOR: Vec3 = Vec3 { x: 0.36, y: 0.45, z: 0.58 }
 
-/// Where the room's own corner turns into a place in the building.
-priv fn meeting_stance(base: Stance, x: f32, z: f32, heading: f32) -> Stance {
+priv fn stance_from_room_corner(base: Stance, x: f32, z: f32, heading: f32) -> Stance {
     Stance {
         x: base.x + x * UNIT,
         z: base.z + z * UNIT,
@@ -204,18 +188,10 @@ priv fn meeting_stance(base: Stance, x: f32, z: f32, heading: f32) -> Stance {
     }
 }
 
-/// Puts a meeting room of `MEETING_WIDTH` by `MEETING_DEPTH` at cell `left`, `far` of the building: glass walls with
-/// its door in the near wall at the near left, a long table with eight chairs on a rug, and a low bookcase and a
-/// plant along the far wall.
 pub fn put_meeting_room(mut out: Furniture, kit: Kit, b: Building, left: u64, far: u64) {
     let base = corner_stance(b, left, far)
     let width = MEETING_WIDTH.to_f32()
     let depth = MEETING_DEPTH.to_f32()
-    if left + MEETING_WIDTH == b.width {
-        put_block(
-            mut out.solid, base, width, 0.0, 0.0, vec3(0.08, WALL_HEIGHT * UNIT, depth), vec3(0.82, 0.83, 0.84),
-        )
-    }
     if far == 0 {
         put_block(
             mut out.solid, base, 0.0, 0.0, 0.0, vec3(width, WALL_HEIGHT * UNIT, 0.08), vec3(0.82, 0.83, 0.84),
@@ -240,7 +216,7 @@ pub fn put_meeting_room(mut out: Furniture, kit: Kit, b: Building, left: u64, fa
         }
     }
     for chair in CHAIRS {
-        let s = meeting_stance(base, chair.x, chair.z, chair.heading)
+        let s = stance_from_room_corner(base, chair.x, chair.z, chair.heading)
         put(mut out.solid, kit.chair, s, vec3(-0.167, 0.0, 0.157))
     }
     put(mut out.solid, kit.low_bookcase, base, vec3(1.5, 0.0, 0.27))
@@ -250,8 +226,7 @@ pub fn put_meeting_room(mut out: Furniture, kit: Kit, b: Building, left: u64, fa
 
 priv fn meeting_near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.0001 }
 
-/// Whether a straight piece along x or z meets the inside of a rectangle.
-priv fn crosses(x: f32, z: f32, ex: f32, ez: f32, x0: f32, x1: f32, z0: f32, z1: f32) -> bool {
+priv fn axis_segment_crosses_rect(x: f32, z: f32, ex: f32, ez: f32, x0: f32, x1: f32, z0: f32, z1: f32) -> bool {
     if meeting_near(z, ez) {
         let lo = std.f32.min(x, ex)
         let hi = std.f32.max(x, ex)
@@ -265,15 +240,13 @@ priv fn crosses(x: f32, z: f32, ex: f32, ez: f32, x0: f32, x1: f32, z0: f32, z1:
     }
 }
 
-/// Whether a piece meets a chair, grown by `margin`.
-priv fn hits_chair(x: f32, z: f32, ex: f32, ez: f32, chair: Spot, margin: f32) -> bool {
+priv fn segment_hits_chair(x: f32, z: f32, ex: f32, ez: f32, chair: Spot) -> bool {
     let across = std.f32.abs(std.f32.sin(chair.heading)) > 0.5
     let hx: f32 = if across { 0.157 } else { 0.167 }
     let hz: f32 = if across { 0.167 } else { 0.157 }
-    crosses(x, z, ex, ez, chair.x - hx - margin, chair.x + hx + margin, chair.z - hz - margin, chair.z + hz + margin)
+    axis_segment_crosses_rect(x, z, ex, ez, chair.x - hx, chair.x + hx, chair.z - hz, chair.z + hz)
 }
 
-/// Whether the horizontal ray from `spot` along its heading reaches the table.
 priv fn faces_table(spot: Spot) -> bool {
     let dx = std.f32.sin(spot.heading)
     let dz = std.f32.cos(spot.heading)
@@ -319,14 +292,13 @@ test "the first eight sit on their chairs and everyone faces the table" {
     let used: Vec<(u64, u64)> = []
     for n in 0..8 {
         let place = places[n]
-        assert place.seat
+        assert place.is_seat
         let s = place.spot
-        // Seated, `stance` moves someone one `SEAT_DEPTH` ahead.
-        let x = s.x + std.f32.sin(s.heading) * SEAT_DEPTH
-        let z = s.z + std.f32.cos(s.heading) * SEAT_DEPTH
+        let seated_x = s.x + std.f32.sin(s.heading) * SEAT_DEPTH
+        let seated_z = s.z + std.f32.cos(s.heading) * SEAT_DEPTH
         let on_chair = false
         for chair in CHAIRS {
-            if std.f32.hypot(chair.x - x, chair.z - z) < 0.0001 {
+            if std.f32.hypot(chair.x - seated_x, chair.z - seated_z) < 0.0001 {
                 on_chair = true
                 let at = (((chair.x + 4.0) * 100.0).to_u64(), ((chair.z + 4.0) * 100.0).to_u64())
                 assert !used.contains(at)
@@ -334,14 +306,14 @@ test "the first eight sit on their chairs and everyone faces the table" {
             }
         }
         assert on_chair && faces_table(s)
-        let tx = std.f32.clamp(x, TABLE_LEFT, TABLE_RIGHT)
-        let tz = std.f32.clamp(z, TABLE_FAR, TABLE_NEAR)
-        let want = std.f32.atan2(tx - x, tz - z)
+        let tx = std.f32.clamp(seated_x, TABLE_LEFT, TABLE_RIGHT)
+        let tz = std.f32.clamp(seated_z, TABLE_FAR, TABLE_NEAR)
+        let want = std.f32.atan2(tx - seated_x, tz - seated_z)
         let diff = std.f32.abs(std.f32.rem_euclid(want - s.heading + std.f32.PI, std.f32.TAU) - std.f32.PI)
         assert diff < 0.02
     }
     for n in 8..MEETING_PLACES {
-        assert !places[n].seat && faces_table(places[n].spot)
+        assert !places[n].is_seat && faces_table(places[n].spot)
         let s = places[n].spot
         assert s.x > 1.0 || s.z <= 2.4
         for chair in CHAIRS {
@@ -357,19 +329,19 @@ test "the first eight sit on their chairs and everyone faces the table" {
 
 test "every place is reached from the door without crossing the table, a chair or a wall" {
     let ways = meeting_ways()
-    assert ways.points.len() > 0 && ways.place_point.len() == MEETING_PLACES
-    let reached: Vec<u64> = [ways.door]
+    assert ways.points.len() > 0 && ways.point_of_place.len() == MEETING_PLACES
+    let reached: Vec<u64> = [ways.door_point]
     let grew = true
     while grew {
         grew = false
         for link in ways.links {
-            let a = reached.contains(link.a)
-            let b = reached.contains(link.b)
+            let a = reached.contains(link.from_point)
+            let b = reached.contains(link.to_point)
             if a && !b {
-                reached.push(link.b)
+                reached.push(link.to_point)
                 grew = true
             } else if b && !a {
-                reached.push(link.a)
+                reached.push(link.from_point)
                 grew = true
             }
         }
@@ -377,10 +349,9 @@ test "every place is reached from the door without crossing the table, a chair o
     assert reached.len() == ways.points.len()
     for n in 0..MEETING_PLACES {
         let p = meeting_place(n)
-        let from = ways.points[ways.place_point[n]]
+        let from = ways.points[ways.point_of_place[n]]
         let s = p.spot
         assert meeting_near(s.x, from.x) || meeting_near(s.z, from.z)
-        // The nearest point to the place is the one it links to.
         let best: f32 = 1.0e9
         let nearest: u64 = 0
         for i in 0..ways.points.len() {
@@ -391,24 +362,23 @@ test "every place is reached from the door without crossing the table, a chair o
                 nearest = i
             }
         }
-        assert nearest == ways.place_point[n]
+        assert nearest == ways.point_of_place[n]
         assert reached.contains(nearest)
-        // The link from the place to its point crosses no table, chair or wall.
-        assert !crosses(s.x, s.z, from.x, from.z, TABLE_LEFT, TABLE_RIGHT, TABLE_FAR, TABLE_NEAR)
+        assert !axis_segment_crosses_rect(s.x, s.z, from.x, from.z, TABLE_LEFT, TABLE_RIGHT, TABLE_FAR, TABLE_NEAR)
         assert s.x > 0.0 && s.x < MEETING_WIDTH.to_f32() && s.z > 0.0 && s.z < MEETING_DEPTH.to_f32()
         for chair in CHAIRS {
-            assert !hits_chair(s.x, s.z, from.x, from.z, chair, 0.0)
+            assert !segment_hits_chair(s.x, s.z, from.x, from.z, chair)
         }
     }
     for link in ways.links {
-        let a = ways.points[link.a]
-        let b = ways.points[link.b]
+        let a = ways.points[link.from_point]
+        let b = ways.points[link.to_point]
         assert meeting_near(a.x, b.x) || meeting_near(a.z, b.z)
         assert a.x > 0.0 && a.x < MEETING_WIDTH.to_f32() && a.z > 0.0 && a.z < MEETING_DEPTH.to_f32()
         assert b.x > 0.0 && b.x < MEETING_WIDTH.to_f32() && b.z > 0.0 && b.z < MEETING_DEPTH.to_f32()
-        assert !crosses(a.x, a.z, b.x, b.z, TABLE_LEFT, TABLE_RIGHT, TABLE_FAR, TABLE_NEAR)
+        assert !axis_segment_crosses_rect(a.x, a.z, b.x, b.z, TABLE_LEFT, TABLE_RIGHT, TABLE_FAR, TABLE_NEAR)
         for chair in CHAIRS {
-            assert !hits_chair(a.x, a.z, b.x, b.z, chair, 0.0)
+            assert !segment_hits_chair(a.x, a.z, b.x, b.z, chair)
         }
     }
 }

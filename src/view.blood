@@ -267,7 +267,7 @@ test "an eye above the furthest height stays there until zoomed in after the win
     let lowered = view_eye(tall, b, wide).y
     assert lowered < above_new && lowered > camera_eye(size(b), wide).y * FURTHEST_PER_AUTOMATIC_HEIGHT
 
-    let big = building_with_all_idle(test_places(16, 2))
+    let big = building_with_all_idle(test_places(32, 4))
     let small = building_with_all_idle(test_places(2, 0))
     let aspect: f32 = 1.6
     let high = no_view()

@@ -1,4 +1,3 @@
-/// Turns the errands of a round into visits and meetings between the people in the office.
 namespace meat_factory
 
 priv fn errand_slot(people: [Person], thread: str) -> Option<u32> {
@@ -9,8 +8,7 @@ priv fn errand_slot(people: [Person], thread: str) -> Option<u32> {
     .None
 }
 
-/// Starts every errand of `round` whose sender and at least one recipient are in `people`, by their place there.
-pub fn apply_round(round: [Errand], people: [Person], mut errands: Errands) {
+pub fn begin_round_errands(round: [Errand], people: [Person], mut errands: Errands) {
     for errand in round {
         let .Some(sender) = errand_slot(people, errand.sender) else { continue }
         let recipients: Vec<u32> = []
@@ -24,25 +22,45 @@ pub fn apply_round(round: [Errand], people: [Person], mut errands: Errands) {
     }
 }
 
-pub fn round_errands(framed: bool, round: [Errand], people: [Person], mut errands: Errands) {
-    if framed {
-        apply_round(round, people, mut errands)
+pub fn round_errands(framed_since_round: bool, round: [Errand], people: [Person], mut errands: Errands) {
+    if framed_since_round {
+        begin_round_errands(round, people, mut errands)
     } else {
         errands = Errands {}
     }
 }
 
-/// The thread in each place in `people`, to compare with after `admit`.
-priv fn slots_of(people: [Person]) -> [u64; 256] {
+priv fn threads_by_slot(people: [Person]) -> [u64; 256] {
     let slots: [u64; 256] = [0; 256]
     for i in 0..std.num.min(people.len(), 256) { slots[i] = people[i].thread }
     slots
 }
 
-/// Ends the errands of everyone whose place in `people` was emptied or given to another thread.
-priv fn leave_changed(before: [u64; 256], people: [Person], mut errands: Errands) {
+priv fn person_in_errands(errands: Errands, person: u32) -> bool {
+    let who = person.to_u8()
+    if errands.visits[person.to_u64()].state != 0 { return true }
+    for i in 0..MAX_PEOPLE {
+        if errands.visits[i].state != 0 && errands.visits[i].target == who { return true }
+    }
+    for r in 0..MEETING_ROOMS {
+        let room = errands.rooms[r]
+        if room.phase == ROOM_FREE { continue }
+        for j in 0..room.count.to_u64() { if room.members[j].person == who { return true } }
+    }
+    for i in 0..errands.waiting_count.to_u64() {
+        let waiting = errands.waiting[i]
+        if waiting.kind == WAITING_VISIT && (waiting.people[0] == who || waiting.people[1] == who) { return true }
+        if waiting.kind == WAITING_MEETING {
+            for j in 0..waiting.count.to_u64() { if waiting.people[j] == who { return true } }
+        }
+    }
+    false
+}
+
+priv fn end_errands_of_changed_slots(before: [u64; 256], people: [Person], mut errands: Errands) {
     for i in 0..std.num.min(people.len(), 256) {
-        if before[i] != 0 && (people[i].thread != before[i] || people[i].leaving) {
+        if before[i] != 0 && (people[i].thread != before[i] || people[i].leaving) &&
+            person_in_errands(errands, i.to_u32()) {
             leave(mut errands, i.to_u32())
         }
     }
@@ -81,7 +99,7 @@ pub fn person_errand(errands: Errands, person: u64, p: Person) -> Goal {
 
 pub fn errand_seat(errands: Errands, person: u32) -> bool {
     match goal_of(errands, person) {
-        .Meeting(_, place) => meeting_place(place.to_u64()).seat,
+        .Meeting { room: _, place: place } => meeting_place(place.to_u64()).is_seat,
         _ => false,
     }
 }
@@ -92,14 +110,14 @@ pub fn errand_aim(
     let p = people[person]
     let changed = p.errand != wish
     match wish {
-        .Meeting(room, place) => {
+        .Meeting { room: room, place: place } => {
             let at = meeting_place_at(b, room, place).spot
             ErrandAim {
                 kind: GOAL_MEETING, goal: at,
                 reset: changed || p.goal_kind != GOAL_MEETING || !spot_same(p.goal, at), stop: false,
             }
         }
-        .Beside(target) => {
+        .Beside { person: target } => {
             let t = people[target.to_u64()]
             let body_t = body_spot(t)
             let body_p = body_spot(p)
@@ -131,19 +149,37 @@ pub fn errand_aim(
     }
 }
 
-priv fn mutual_stop(errands: Errands, people: [Person], visitor: u64, target: u64) -> bool {
+priv fn beside_connected(people: [Person], b: Building, a: u64, c: u64) -> bool {
+    let a_at = body_spot(people[a])
+    let c_at = body_spot(people[c])
+    if room_at(b, a_at) != room_at(b, c_at) { return false }
+    !link_crosses_wall(a_at, c_at, walls(b))
+}
+
+priv fn mutual_stop(errands: Errands, people: [Person], b: Building, visitor: u64, target: u64) -> bool {
     visit_staying_to(errands, target.to_u32(), visitor.to_u32())
         && apart(body_spot(people[visitor]), body_spot(people[target])) <= BESIDE_REACH
+        && beside_connected(people, b, visitor, target)
+}
+
+pub fn visitor_beside(people: [Person], b: Building, errands: Errands, target: u64) -> Option<u32> {
+    let count = std.num.min(people.len(), 256)
+    if target >= count { return .None }
+    let t = people[target]
+    if t.thread == NOBODY || t.gone || t.leaving || t.delay > 0.0 || !t.entered { return .None }
+    for v in 0..count {
+        if v == target { continue }
+        let p = people[v]
+        if p.thread == NOBODY || p.gone || p.leaving || p.delay > 0.0 || !p.entered { continue }
+        if !visit_staying_to(errands, v.to_u32(), target.to_u32()) { continue }
+        if apart(body_spot(p), body_spot(t)) > BESIDE_REACH { continue }
+        if beside_connected(people, b, v, target) { return .Some(v.to_u32()) }
+    }
+    .None
 }
 
 priv fn same_room(target_room: Option<u32>, b: Building, point: Spot) -> bool {
-    if target_room is .Some(a) {
-        return match room_at(b, point) {
-            .Some(c) => a == c,
-            .None => false,
-        }
-    }
-    true
+    room_at(b, point) == target_room
 }
 
 priv fn on_break_place(b: Building, point: Spot) -> bool {
@@ -175,46 +211,101 @@ priv fn in_forbidden(forbidden: [Spot], point: Spot) -> bool {
     false
 }
 
-priv fn free_point_ways(ways: Ways, b: Building, target: Person, forbidden: [Spot]) -> Spot {
-    let body = body_spot(target)
-    let target_room = room_at(b, target.spot)
-    let zero = Spot { x: body.x, z: body.z, heading: 0.0 }
-    let chosen = zero
-    let found = false
-    let best_d: f32 = 0.0
-    for idx in 0..ways.points.len() {
-        let point = ways.points[idx]
-        let d = apart(point, body)
-        if d < BESIDE_MIN || !same_room(target_room, b, point) { continue }
-        if target_room is .Some(BREAK_ROOM_NUMBER) && on_break_place(b, point) { continue }
-        if in_forbidden(forbidden, point) { continue }
-        if !found || d < best_d {
-            found = true
-            best_d = d
-            chosen = point
+priv fn on_door(b: Building, point: Spot) -> bool {
+    for r in b.rooms {
+        let left = r.left.to_f32()
+        let near = r.far.to_f32() + r.depth.to_f32()
+        let door = if r.number == BREAK_ROOM_NUMBER {
+            Spot { x: left + BREAK_DOOR_X, z: near, heading: 0.0 }
+        } else if is_meeting_room(r.number) {
+            Spot { x: left + MEETING_DOOR_X, z: near, heading: 0.0 }
+        } else if r.office {
+            Spot { x: left + LEFT_MARGIN, z: near, heading: 0.0 }
+        } else {
+            continue
         }
+        if spot_same(point, door) { return true }
     }
-    Spot { x: chosen.x, z: chosen.z, heading: 0.0 }
+    spot_same(point, building_door(b))
 }
 
-priv fn free_point_network(net: Network, b: Building, target: Person, forbidden: [Spot]) -> Spot {
+priv fn on_chair(b: Building, point: Spot) -> bool {
+    for r in b.rooms {
+        let left = r.left.to_f32()
+        let far = r.far.to_f32()
+        if r.number == OPEN_SPACE_ROOM_NUMBER {
+            for island in 0..r.islands.len() {
+                let rows = std.num.max((r.islands[island] + 1) / 2, 1)
+                for seat in 0..rows * 2 {
+                    let d = desk_spot(r, island, seat)
+                    if spot_same(point, Spot { x: left + d.x, z: far + d.z, heading: 0.0 }) { return true }
+                }
+            }
+        } else if r.office {
+            let d = desk_spot(r, 0, 0)
+            if spot_same(point, Spot { x: left + d.x, z: far + d.z, heading: 0.0 }) { return true }
+        } else if is_meeting_room(r.number) {
+            for n in 0..MEETING_PLACES {
+                let at = meeting_place(n).spot
+                if spot_same(point, Spot { x: left + at.x, z: far + at.z, heading: 0.0 }) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn free_point(net: Network, b: Building, target: Person, forbidden: [Spot]) -> Spot {
     let body = body_spot(target)
     let target_room = room_at(b, target.spot)
-    let zero = Spot { x: body.x, z: body.z, heading: 0.0 }
-    let chosen = zero
-    let found = false
-    let best_d: f32 = 0.0
+    let inf = std.f32.INFINITY
+    let zero = Spot { x: 0.0, z: 0.0, heading: 0.0 }
+    let free_ok = false
+    let free_ok_spot = zero
+    let free_ok_d = inf
+    let any_ok = false
+    let any_ok_spot = zero
+    let any_ok_d = inf
+    let free_any = false
+    let free_any_spot = zero
+    let free_any_d = inf
+    let any_any = false
+    let any_any_spot = zero
+    let any_any_d = inf
     for idx in 0..net.point_count.to_u64() {
         let point = net.points[idx]
         let d = apart(point, body)
         if d < BESIDE_MIN || !same_room(target_room, b, point) { continue }
         if target_room is .Some(BREAK_ROOM_NUMBER) && on_break_place(b, point) { continue }
-        if in_forbidden(forbidden, point) { continue }
-        if !found || d < best_d {
-            found = true
-            best_d = d
-            chosen = point
+        let undesirable = on_door(b, point) || on_chair(b, point)
+        let taken = in_forbidden(forbidden, point)
+        if d < any_any_d {
+            any_any = true
+            any_any_spot = point
+            any_any_d = d
         }
+        if !taken && d < free_any_d {
+            free_any = true
+            free_any_spot = point
+            free_any_d = d
+        }
+        if undesirable { continue }
+        if d < any_ok_d {
+            any_ok = true
+            any_ok_spot = point
+            any_ok_d = d
+        }
+        if !taken && d < free_ok_d {
+            free_ok = true
+            free_ok_spot = point
+            free_ok_d = d
+        }
+    }
+    let chosen = if free_ok { free_ok_spot } else if any_ok { any_ok_spot } else if free_any {
+        free_any_spot
+    } else if any_any {
+        any_any_spot
+    } else {
+        network_nearest_point(net, body.x, body.z)
     }
     Spot { x: chosen.x, z: chosen.z, heading: 0.0 }
 }
@@ -226,7 +317,7 @@ priv fn other_visitor_spots(
     let target_spot = people[target.to_u64()].spot
     for j in 0..count {
         if j == visitor { continue }
-        if person_errand(errands, j, people[j]) != Goal.Beside(target) { continue }
+        if person_errand(errands, j, people[j]) != (Goal.Beside { person: target }) { continue }
         if chosen.put[j] {
             forbidden.push(chosen.spots[j])
         } else if people[j].goal_kind == GOAL_BESIDE && !spot_same(people[j].goal, target_spot) {
@@ -236,34 +327,7 @@ priv fn other_visitor_spots(
     forbidden
 }
 
-pub fn beside_goals(people: [Person], b: Building, ways: Ways, errands: Errands) -> BesideGoals {
-    let zero = Spot { x: 0.0, z: 0.0, heading: 0.0 }
-    let out = BesideGoals { spots: [zero; 256], put: [false; 256] }
-    let count = std.num.min(people.len(), 256)
-    for i in 0..count {
-        let p = people[i]
-        if p.goal_kind != GOAL_BESIDE || p.thread == NOBODY || p.gone || p.leaving { continue }
-        let wish = goal_of(errands, i.to_u32())
-        let target: u64 = match wish {
-            .Beside(who) => who.to_u64(),
-            _ => { continue },
-        }
-        if target >= count { continue }
-        let t = people[target]
-        if t.thread == NOBODY || t.gone || t.leaving || target_moving(t) { continue }
-        if !spot_same(p.goal, t.spot) { continue }
-        if mutual_stop(errands, people, i, target) { continue }
-        let forbidden = other_visitor_spots(people, errands, target.to_u32(), i, count, out)
-        let spot = free_point_ways(ways, b, t, forbidden)
-        let body_t = body_spot(t)
-        let goal = Spot { x: spot.x, z: spot.z, heading: facing(spot, body_t) }
-        out.spots[i] = goal
-        out.put[i] = true
-    }
-    out
-}
-
-pub fn beside_goals_network(
+pub fn beside_goals(
     people: [Person], b: Building, net: Network, errands: Errands,
 ) -> BesideGoals {
     let zero = Spot { x: 0.0, z: 0.0, heading: 0.0 }
@@ -274,16 +338,16 @@ pub fn beside_goals_network(
         if p.goal_kind != GOAL_BESIDE || p.thread == NOBODY || p.gone || p.leaving { continue }
         let wish = goal_of(errands, i.to_u32())
         let target: u64 = match wish {
-            .Beside(who) => who.to_u64(),
+            .Beside { person: who } => who.to_u64(),
             _ => { continue },
         }
         if target >= count { continue }
         let t = people[target]
         if t.thread == NOBODY || t.gone || t.leaving || target_moving(t) { continue }
         if !spot_same(p.goal, t.spot) { continue }
-        if mutual_stop(errands, people, i, target) { continue }
+        if mutual_stop(errands, people, b, i, target) { continue }
         let forbidden = other_visitor_spots(people, errands, target.to_u32(), i, count, out)
-        let spot = free_point_network(net, b, t, forbidden)
+        let spot = free_point(net, b, t, forbidden)
         let body_t = body_spot(t)
         let goal = Spot { x: spot.x, z: spot.z, heading: facing(spot, body_t) }
         out.spots[i] = goal
@@ -301,20 +365,22 @@ pub fn errand_arrivals(people: [Person], b: Building, errands: Errands) -> [bool
         let wish = goal_of(errands, i.to_u32())
         match wish {
             .Own => {}
-            .Meeting(room, place) => {
+            .Meeting { room: room, place: place } => {
                 let at = meeting_place_at(b, room, place)
                 if spot_same(p.spot, at.spot) {
-                    arrived[i] = if at.seat { p.seated >= 0.999 } else { p.seated <= 0.001 }
+                    arrived[i] = if at.is_seat { p.seated >= 0.999 } else { p.seated <= 0.001 }
                 }
             }
-            .Beside(target) => {
+            .Beside { person: target } => {
                 let other = target.to_u64()
                 if other >= count { continue }
                 let t = people[other]
                 if t.thread == NOBODY || t.gone || t.delay > 0.0 || !t.entered || t.leaving ||
                     p.seated > 0.001 { continue }
                 if target_moving(t) {
-                    if apart(body_spot(p), body_spot(t)) <= BESIDE_REACH { arrived[i] = true }
+                    if apart(body_spot(p), body_spot(t)) <= BESIDE_REACH && beside_connected(people, b, i, other) {
+                        arrived[i] = true
+                    }
                 } else if p.goal_kind == GOAL_BESIDE && spot_same(p.spot, p.goal) {
                     arrived[i] = true
                 }
@@ -324,32 +390,18 @@ pub fn errand_arrivals(people: [Person], b: Building, errands: Errands) -> [bool
     arrived
 }
 
-pub fn step_people_and_errands(
-    mut people: [Person], b: Building, mut errands: Errands, seconds: f32,
-) {
-    let count = std.num.min(people.len(), 256)
-    let waiting: [bool; 256] = [false; 256]
-    for i in 0..count {
-        if people[i].leaving { leave(mut errands, i.to_u32()) }
-        if people[i].thread != NOBODY && !people[i].entered { waiting[i] = true }
-    }
-    step_with_errands(mut people, b, seconds, errands)
-    let arrived = errand_arrivals(people, b, errands)
-    step_errands_waiting(mut errands, seconds, arrived, waiting)
-}
-
 pub fn step_network_people_and_errands(
     mut people: [Person], b: Building, mut net: Network, mut errands: Errands, seconds: f32,
 ) {
     let count = std.num.min(people.len(), 256)
     let waiting: [bool; 256] = [false; 256]
     for i in 0..count {
-        if people[i].leaving { leave(mut errands, i.to_u32()) }
         if people[i].thread != NOBODY && !people[i].entered { waiting[i] = true }
     }
     step_network_with_errands(mut people, b, mut net, seconds, errands)
     let arrived = errand_arrivals(people, b, errands)
-    step_errands_waiting(mut errands, seconds, arrived, waiting)
+    let longest_walk = (b.width + b.depth).to_f32() / SPEED
+    step_errands_waiting(mut errands, seconds, arrived, waiting, longest_walk)
 }
 
 priv fn trial_person(thread: u64) -> Person {
@@ -366,6 +418,7 @@ priv fn trial_person(thread: u64) -> Person {
         gone: false,
         entered: thread != 0,
         used: thread != 0,
+        slot_pending: false,
         goal_kind: 0,
         errand: Goal.Own,
         sits_backwards: false,
@@ -403,116 +456,116 @@ priv fn errand_of(sender: str, recipients: [str]) -> Errand {
 test "a sender outside the office starts nothing, and absent recipients are left out" {
     let people = people_of(["b"])
     let e = Errands {}
-    apply_round([errand_of("a", ["b"])], people, mut e)
-    for i in 0..PEOPLE { assert goal_of(e, i.to_u32()) == Goal.Own }
+    begin_round_errands([errand_of("a", ["b"])], people, mut e)
+    for i in 0..MAX_PEOPLE { assert goal_of(e, i.to_u32()) == Goal.Own }
 
     let here = people_of(["a"])
     let e2 = Errands {}
-    apply_round([errand_of("a", ["b"])], here, mut e2)
-    for i in 0..PEOPLE { assert goal_of(e2, i.to_u32()) == Goal.Own }
+    begin_round_errands([errand_of("a", ["b"])], here, mut e2)
+    for i in 0..MAX_PEOPLE { assert goal_of(e2, i.to_u32()) == Goal.Own }
 }
 
 test "one recipient left is a visit" {
     let people = people_of(["a", "b"])
     let e = Errands {}
-    apply_round([errand_of("a", ["b"])], people, mut e)
-    assert goal_of(e, 0) == Goal.Beside(1) && goal_of(e, 1) == Goal.Own
+    begin_round_errands([errand_of("a", ["b"])], people, mut e)
+    assert goal_of(e, 0) == Goal.Beside { person: 1 } && goal_of(e, 1) == Goal.Own
 }
 
 test "several recipients left are a meeting, and one among several present is a visit" {
     let people = people_of(["a", "b", "c"])
     let e = Errands {}
-    apply_round([errand_of("a", ["b", "c"])], people, mut e)
-    assert goal_of(e, 0) == Goal.Meeting(0, 0) && goal_of(e, 1) == Goal.Meeting(0, 1)
-    assert goal_of(e, 2) == Goal.Meeting(0, 2)
+    begin_round_errands([errand_of("a", ["b", "c"])], people, mut e)
+    assert goal_of(e, 0) == Goal.Meeting { room: 0, place: 0 } && goal_of(e, 1) == Goal.Meeting { room: 0, place: 1 }
+    assert goal_of(e, 2) == Goal.Meeting { room: 0, place: 2 }
 
     let one = Errands {}
-    apply_round([errand_of("a", ["b", "away"])], people, mut one)
-    assert goal_of(one, 0) == Goal.Beside(1) && goal_of(one, 1) == Goal.Own
+    begin_round_errands([errand_of("a", ["b", "away"])], people, mut one)
+    assert goal_of(one, 0) == Goal.Beside { person: 1 } && goal_of(one, 1) == Goal.Own
     assert goal_of(one, 2) == Goal.Own
 }
 
 test "the sender among its own recipients is left out" {
     let people = people_of(["a", "b"])
     let e = Errands {}
-    apply_round([errand_of("a", ["a"])], people, mut e)
-    for i in 0..PEOPLE { assert goal_of(e, i.to_u32()) == Goal.Own }
+    begin_round_errands([errand_of("a", ["a"])], people, mut e)
+    for i in 0..MAX_PEOPLE { assert goal_of(e, i.to_u32()) == Goal.Own }
 
     let visit = Errands {}
-    apply_round([errand_of("a", ["a", "b"])], people, mut visit)
-    assert goal_of(visit, 0) == Goal.Beside(1) && goal_of(visit, 1) == Goal.Own
+    begin_round_errands([errand_of("a", ["a", "b"])], people, mut visit)
+    assert goal_of(visit, 0) == Goal.Beside { person: 1 } && goal_of(visit, 1) == Goal.Own
 }
 
 test "the same recipient twice counts once" {
     let people = people_of(["a", "b"])
     let e = Errands {}
-    apply_round([errand_of("a", ["b", "b"])], people, mut e)
-    assert goal_of(e, 0) == Goal.Beside(1) && goal_of(e, 1) == Goal.Own
+    begin_round_errands([errand_of("a", ["b", "b"])], people, mut e)
+    assert goal_of(e, 0) == Goal.Beside { person: 1 } && goal_of(e, 1) == Goal.Own
 }
 
 test "all 256 people in the office take part by their place" {
     let people = full_office()
     let e = Errands {}
-    apply_round(
+    begin_round_errands(
         [errand_of("t255", ["t0"]), errand_of("t254", ["t1", "t2"]), errand_of("t3", ["t3", "t4"])],
         people,
         mut e,
     )
-    assert goal_of(e, 255) == Goal.Beside(0) && goal_of(e, 0) == Goal.Own
-    assert goal_of(e, 254) == Goal.Meeting(0, 0) && goal_of(e, 1) == Goal.Meeting(0, 1)
-    assert goal_of(e, 2) == Goal.Meeting(0, 2)
-    assert goal_of(e, 3) == Goal.Beside(4) && goal_of(e, 4) == Goal.Own
+    assert goal_of(e, 255) == Goal.Beside { person: 0 } && goal_of(e, 0) == Goal.Own
+    assert goal_of(e, 254) == Goal.Meeting { room: 0, place: 0 } && goal_of(e, 1) == Goal.Meeting { room: 0, place: 1 }
+    assert goal_of(e, 2) == Goal.Meeting { room: 0, place: 2 }
+    assert goal_of(e, 3) == Goal.Beside { person: 4 } && goal_of(e, 4) == Goal.Own
 }
 
 test "a slot that becomes empty leaves its errands" {
     let people = people_of(["a", "b"])
     let e = Errands {}
-    apply_round([errand_of("a", ["b"])], people, mut e)
-    assert goal_of(e, 0) == Goal.Beside(1)
-    let before = slots_of(people)
+    begin_round_errands([errand_of("a", ["b"])], people, mut e)
+    assert goal_of(e, 0) == Goal.Beside { person: 1 }
+    let before = threads_by_slot(people)
     people[0].thread = 0
-    leave_changed(before, people, mut e)
+    end_errands_of_changed_slots(before, people, mut e)
     assert goal_of(e, 0) == Goal.Own && goal_of(e, 1) == Goal.Own
 
     let keep = Errands {}
     let people2 = people_of(["a", "b"])
-    apply_round([errand_of("a", ["b"])], people2, mut keep)
-    let same = slots_of(people2)
+    begin_round_errands([errand_of("a", ["b"])], people2, mut keep)
+    let same = threads_by_slot(people2)
     people2[1].thread = 0
-    leave_changed(same, people2, mut keep)
+    end_errands_of_changed_slots(same, people2, mut keep)
     assert goal_of(keep, 0) == Goal.Own && goal_of(keep, 1) == Goal.Own
 }
 
 test "a slot unchanged keeps its errands" {
     let people = people_of(["a", "b"])
     let e = Errands {}
-    apply_round([errand_of("a", ["b"])], people, mut e)
-    let before = slots_of(people)
-    leave_changed(before, people, mut e)
-    assert goal_of(e, 0) == Goal.Beside(1) && goal_of(e, 1) == Goal.Own
+    begin_round_errands([errand_of("a", ["b"])], people, mut e)
+    let before = threads_by_slot(people)
+    end_errands_of_changed_slots(before, people, mut e)
+    assert goal_of(e, 0) == Goal.Beside { person: 1 } && goal_of(e, 1) == Goal.Own
 }
 
 test "a slot taken over by another thread ends the old errands before the new begin" {
     let people = full_office()
     let e = Errands {}
-    apply_round([errand_of("t255", ["t0"])], people, mut e)
-    assert goal_of(e, 255) == Goal.Beside(0)
-    let before = slots_of(people)
+    begin_round_errands([errand_of("t255", ["t0"])], people, mut e)
+    assert goal_of(e, 255) == Goal.Beside { person: 0 }
+    let before = threads_by_slot(people)
     people[255].thread = thread_key("new")
-    leave_changed(before, people, mut e)
+    end_errands_of_changed_slots(before, people, mut e)
     assert goal_of(e, 255) == Goal.Own && goal_of(e, 0) == Goal.Own
-    apply_round([errand_of("new", ["t0"])], people, mut e)
-    assert goal_of(e, 255) == Goal.Beside(0) && goal_of(e, 0) == Goal.Own
+    begin_round_errands([errand_of("new", ["t0"])], people, mut e)
+    assert goal_of(e, 255) == Goal.Beside { person: 0 } && goal_of(e, 0) == Goal.Own
 }
 
 test "an empty slot filled by someone new does not end the others' errands" {
     let people = people_of(["a", "b"])
     let e = Errands {}
-    apply_round([errand_of("a", ["b"])], people, mut e)
-    let before = slots_of(people)
+    begin_round_errands([errand_of("a", ["b"])], people, mut e)
+    let before = threads_by_slot(people)
     people[2].thread = thread_key("c")
-    leave_changed(before, people, mut e)
-    assert goal_of(e, 0) == Goal.Beside(1) && goal_of(e, 2) == Goal.Own
-    apply_round([errand_of("c", ["a"])], people, mut e)
-    assert goal_of(e, 2) == Goal.Beside(0) && goal_of(e, 0) == Goal.Beside(1)
+    end_errands_of_changed_slots(before, people, mut e)
+    assert goal_of(e, 0) == Goal.Beside { person: 1 } && goal_of(e, 2) == Goal.Own
+    begin_round_errands([errand_of("c", ["a"])], people, mut e)
+    assert goal_of(e, 2) == Goal.Beside { person: 0 } && goal_of(e, 0) == Goal.Beside { person: 1 }
 }
