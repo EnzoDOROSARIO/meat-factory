@@ -20,7 +20,7 @@ export default definePlugin({
             plugin: 'meat-factory',
             id: 'meat-factory.office',
             title: 'Meat factory',
-            description: 'An office where working agents are people at their desks, pinned agents stay at their own desk in glass offices against the far wall, also when idle, and idle agents who are not pinned rest in the open break area; people come in and go out through the door, visit the one they wrote to, or meet in a room when they wrote to several.',
+            description: 'An office where working agents are people at their desks, and idle agents rest in the break area.',
             icon: 'panel',
             multiple: false,
             opensIn: 'main',
