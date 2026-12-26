@@ -1,23 +1,24 @@
 # meat-factory
 
 A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
-random character. Everyone has a desk: who works sits at it, who is idle walks around in their room.
+random character. Everyone has a desk: who works sits at it, who is idle walks around.
 
-- Every project has a room, an open space with low walls. A sign beside each room's door says the project's name.
-- In it, a thread and the subagents below it share an island of desks. A subagent of another project sits in that
-  project's room.
-- Every pinned thread has an office of its own. Its subagents share an island in their project's room.
+- The office is one open space, without walls between the projects.
+- A thread and the subagents below it share an island of desks. The rug under it has the project's colour, and a sign
+  above it says the project's name. Islands of one project stand near each other when there is space.
+- Every pinned thread has an office of its own behind glass walls, without a sign. Its subagents share an island in the
+  open space.
 
 Idle are the threads the thread list shows under "Earlier", and the ones you pinned. Threads that are done, snoozed or
 archived are not in the office. NOTREcode counts a thread as done when nothing was written in it for a while (6 hours,
-unless you changed that). A subagent is there while it works, and so are the threads above it. Rooms come, grow and go
-with their agents, up to 256.
+unless you changed that). A subagent is there while it works, and so are the threads above it. The
+open space grows with its islands, and offices come and go with the pinned threads, for up to 256 people.
 
 | Path | What it is |
 | --- | --- |
 | `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, who walks where, and how they look doing it |
-| `src/plan.blood` | The floor plan: the rooms, the islands in them, and where one can walk |
-| `src/furniture.blood` | The walls, the desks and the other furniture |
+| `src/plan.blood` | The floor plan: the open space with its islands, the offices, and where one can walk |
+| `src/furniture.blood` | The walls, the desks, the signs and the other furniture |
 | `src/model.blood` | Reads Kenney's furniture models (`.glb`) |
 | `src/geometry.blood` | Points, light and the camera |
 | `src/presence.blood` | Which agents are in the office: what to ask the server, every 2 seconds, and what its replies mean |

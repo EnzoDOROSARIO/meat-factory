@@ -10,3 +10,4 @@ node_modules/
 build/
 plugin/ui/
 plugin/node_modules/
+.tmp/

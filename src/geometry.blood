@@ -58,9 +58,13 @@ priv fn vertex(s: Stance, at: Vec3, color: Vec3, texture: Texel) -> Vertex {
     Vertex { x: p.x + s.x, y: p.y, z: p.z + s.z, r: color.x, g: color.y, b: color.z, u: texture.x, v: texture.y }
 }
 
+/// The way someone faces who looks at the camera.
+pub const CAMERA_HEADING: f32 = 0.666
+
 /// The view of a box of size `room` that stands on the floor around the origin, from above its near right corner:
 /// WebGL's matrix, column by column. All of the box is in a view `aspect` times as wide as it is high.
 pub fn camera(room: Vec3, aspect: f32) -> Vec<f32> {
+    // `CAMERA_HEADING` is the way back along this.
     let ahead = unit(vec3(-11.0, -10.6, -14.0))
     let right = unit(cross(ahead, vec3(0.0, 1.0, 0.0)))
     let up = cross(right, ahead)

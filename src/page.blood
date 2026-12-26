@@ -30,11 +30,15 @@ extern service WebGl {
     fn texture_pixels(target: u32, x: u32, y: u32, width: u32, height: u32, rgba: [u8]) = "gl_tex_sub_image_pixels";
     /// Puts the texture of character `character` in the bound texture, its top left corner at `x`, `y`.
     fn texture_character(target: u32, x: u32, y: u32, character: u32) = "gl_tex_sub_image_character";
-    /// Writes `text` on white in the bound texture, in a rectangle with its top left corner at `x`, `y`.
-    fn texture_text(target: u32, x: u32, y: u32, width: u32, height: u32, text: [u8]) = "gl_tex_sub_image_text";
+    /// Writes `text` on white in the bound texture, in a rectangle with its top left corner at `x`, `y`. Gives how much of
+    /// `width` it took.
+    fn texture_text(target: u32, x: u32, y: u32, width: u32, height: u32, text: [u8]) -> u32 = "gl_tex_sub_image_text";
     fn texture_parameter(target: u32, name: u32, value: u32) = "gl_tex_parameteri";
     fn generate_mipmap(target: u32) = "gl_generate_mipmap";
     fn enable(capability: u32) = "gl_enable";
+    fn disable(capability: u32) = "gl_disable";
+    fn blend_color(r: f32, g: f32, b: f32, a: f32) = "gl_blend_color";
+    fn blend_function(source: u32, destination: u32) = "gl_blend_func";
     fn viewport(x: u32, y: u32, width: u32, height: u32) = "gl_viewport";
     fn clear(buffers: u32) = "gl_clear";
     fn draw_arrays(mode: u32, first: u32, count: u32) = "gl_draw_arrays";
@@ -57,8 +61,14 @@ priv const TEXTURE_2D: u32 = 0x0DE1
 priv const TEXTURE_MIN_FILTER: u32 = 0x2801
 priv const LINEAR_MIPMAP_LINEAR: u32 = 0x2703
 priv const DEPTH_TEST: u32 = 0x0B71
+priv const BLEND: u32 = 0x0BE2
+priv const CONSTANT_ALPHA: u32 = 0x8003
+priv const ONE_MINUS_CONSTANT_ALPHA: u32 = 0x8004
 priv const COLOR_AND_DEPTH: u32 = 0x4100
 priv const TRIANGLES: u32 = 4
+
+/// How much of the light glass gives itself; the rest comes from behind it.
+priv const GLASS_ALPHA: f32 = 0.16
 
 /// Pixels along the side of a cell of the uploaded texture: half the size of Kenney's textures, which keeps the whole at
 /// 4096 pixels, a size every GPU takes. `web/loader.js` shrinks the characters to it.
@@ -148,7 +158,6 @@ priv fn load_kit() -> Kit needs { Page } {
         plant: load("pottedPlant"),
         cabinet: load("kitchenCabinet"),
         coffee_machine: load("kitchenCoffeeMachine"),
-        coat_rack: load("coatRackStanding"),
         low_bookcase: load("bookcaseOpenLow"),
         laptop: load("laptop"),
         lamp: load("lampRoundFloor"),
@@ -158,34 +167,44 @@ priv fn load_kit() -> Kit needs { Page } {
     }
 }
 
-/// Writes the signs in the characters' texture, where `sign_corner` says.
-priv fn upload_signs(signs: [Sign]) needs { WebGl } {
+/// Writes the signs in the characters' texture, where `sign_corner` says. Gives how many texels each one's text takes.
+priv fn upload_signs(signs: [Sign]) -> Vec<f32> needs { WebGl } {
+    let written: Vec<f32> = []
     let pixels = CELL_PIXELS.to_f32() / CELL_SIZE
     for n in 0..std.num.min(signs.len(), SIGNS) {
         let at = sign_corner(n)
-        WebGl.texture_text(
+        let width = WebGl.texture_text(
             TEXTURE_2D, (at.x * pixels).to_u32(), (at.y * pixels).to_u32(), (SIGN_WIDTH * pixels).to_u32(),
             (SIGN_HEIGHT * pixels).to_u32(), signs[n].text,
         )
+        written.push(width.to_f32() / pixels)
     }
     WebGl.generate_mipmap(TEXTURE_2D)
+    written
 }
 
 /// A number that changes when a sign does.
 priv fn signs_key(signs: [Sign]) -> u64 {
     let texts: Vec<str> = []
-    for sign in signs { texts.push("${sign.room} ${sign.text}") }
+    for sign in signs {
+        texts.push("${sign.color} ${sign.text}")
+        for island in sign.islands { texts.push("$island") }
+    }
     thread_key(std.text.join(texts, "\n"))
 }
 
-/// Furnishes the building; that stays in the GPU's memory until its rooms or their signs change.
+/// Furnishes the building; that stays in the GPU's memory until the desks, the offices or the signs change.
 priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, Page } {
-    upload_signs(signs)
+    let written = upload_signs(signs)
     office.signs = signs_key(signs)
-    let vertices = furnish(load_kit(), b, signs)
+    let furniture = furnish(load_kit(), b, signs, written)
+    office.solid_vertices = furniture.solid.len().to_u32()
+    office.glass_vertices = furniture.glass.len().to_u32()
+    // One buffer has both, the glass last.
+    let vertices = move furniture.solid
+    for v in furniture.glass { vertices.push(v) }
     bind_vertices(office.furniture)
     upload(vertices, STATIC_DRAW)
-    office.furniture_vertices = vertices.len().to_u32()
 }
 
 priv fn send(question: Question) needs { Page } {
@@ -197,13 +216,14 @@ priv fn send(question: Question) needs { Page } {
 pub struct Office {
     /// The most the office holds; whoever comes after them waits outside.
     people: [Person; 256]
-    /// The `signs_key` of the signs on its rooms.
+    /// The `signs_key` of the signs above its islands.
     signs: u64
     /// WebGL's numbers for the camera and for the two buffers of vertices.
     camera: u32
     furniture: u32
     crowd: u32
-    furniture_vertices: u32
+    solid_vertices: u32
+    glass_vertices: u32
 }
 
 /// The size of the `Office`.
@@ -224,6 +244,8 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
     WebGl.link_program(program)
     WebGl.use_program(program)
     WebGl.enable(DEPTH_TEST)
+    WebGl.blend_color(0.0, 0.0, 0.0, GLASS_ALPHA)
+    WebGl.blend_function(CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA)
     upload_characters()
     office.camera = WebGl.uniform(program, "camera")
     office.furniture = WebGl.create_buffer()
@@ -243,11 +265,16 @@ pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) n
     WebGl.clear(COLOR_AND_DEPTH)
     WebGl.uniform_matrix(office.camera, camera(size(b), width.to_f32() / height.to_f32()))
     bind_vertices(office.furniture)
-    WebGl.draw_arrays(TRIANGLES, 0, office.furniture_vertices)
+    WebGl.draw_arrays(TRIANGLES, 0, office.solid_vertices)
     let vertices = draw(office.people, b)
     bind_vertices(office.crowd)
     upload(vertices, STREAM_DRAW)
     WebGl.draw_arrays(TRIANGLES, 0, vertices.len().to_u32())
+    // Glass comes last, over what is behind it.
+    WebGl.enable(BLEND)
+    bind_vertices(office.furniture)
+    WebGl.draw_arrays(TRIANGLES, office.solid_vertices, office.glass_vertices)
+    WebGl.disable(BLEND)
 }
 
 /// Takes the server's `reply` to the question that came with `notes`, empty when there was none, and asks the next one.

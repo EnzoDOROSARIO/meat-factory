@@ -8,7 +8,7 @@ namespace meat_factory
 pub struct Person {
     /// `thread_key` of the agent's thread, or `NOBODY`.
     thread: u64
-    /// A number for whose room they are in, their project's or their own, and one for whose island.
+    /// A number for the project of their island, or for themselves in an office of their own; and one for whose island.
     home: u64
     lead: u64
     /// Which of the `CHARACTERS` they look like.
@@ -289,46 +289,46 @@ pub fn building_of(people: [Person]) -> Building {
     building(places)
 }
 
-/// The first number that is not in `taken`.
-priv fn first_free(taken: Vec<u32>) -> u32 {
-    let n: u32 = 0
-    while taken.contains(n) { n += 1 }
-    n
-}
-
-/// The first free desk for `p`: in the room and at the island of their own people when those have one already.
+/// The first free desk for `p`: an office of their own, or one at the island of their team when it has one already.
 /// `seated` are the people who have a place.
 priv fn free_place(p: Person, seated: [Person], office: bool) -> Place {
-    let place = Place { room: 0, island: 0, seat: 0, office: office }
-    let (rooms, islands, seats): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
-    let (has_room, has_island) = (false, false)
-    for other in seated {
-        rooms.push(other.place.room)
-        if other.home == p.home {
-            place.room = other.place.room
-            has_room = true
-        }
+    if office {
+        let rooms: Vec<u32> = [OPEN_SPACE]
+        for other in seated { rooms.push(other.place.room) }
+        return Place { room: first_free(rooms), island: 0, seat: 0, office: true }
     }
-    if !has_room { place.room = first_free(rooms) }
+    let (islands, own, seats): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
     for other in seated {
-        if other.place.room != place.room { continue }
+        if other.place.office { continue }
         islands.push(other.place.island)
-        if other.lead == p.lead {
-            place.island = other.place.island
-            has_island = true
-        }
+        if other.home != p.home { continue }
+        own.push(other.place.island)
+        if other.lead == p.lead { seats.push(other.place.seat) }
     }
-    if !has_island { place.island = first_free(islands) }
+    let place = Place { room: OPEN_SPACE, island: free_island(islands, own), seat: first_free(seats), office: false }
     for other in seated {
-        if other.place.room == place.room && other.place.island == place.island { seats.push(other.place.seat) }
+        if !other.place.office && other.home == p.home && other.lead == p.lead { place.island = other.place.island }
     }
-    place.seat = first_free(seats)
     place
 }
 
-/// What the sign of room `room` says.
+/// The project of every member's island: the one of the thread at the top of their team, unless that one is pinned and
+/// sits elsewhere.
+priv fn island_projects(members: [Member]) -> Vec<str> {
+    let projects: Vec<str> = []
+    for m in members {
+        let project = m.project.clone()
+        for lead in members { if lead.thread == m.lead && !lead.pinned { project = lead.project.clone() } }
+        projects.push(project)
+    }
+    projects
+}
+
+/// A project's name and its colour, one of `COLORS`, for the signs above its islands and the rugs below them.
 @derive(Eq)
-pub struct Sign { room: u32, text: str }
+pub struct Sign { text: str, color: u64, islands: Vec<u32> }
+
+pub const COLORS: u64 = 8
 
 /// The name of a project as NOTREcode shows it: the last part of its path, with the one before it when another of
 /// `projects` has the same.
@@ -351,26 +351,36 @@ priv fn path_parts(path: str) -> Vec<str> {
     parts
 }
 
-/// The signs of the rooms these people are in: each says its project's name.
+/// The signs of the open space, one for every project.
 pub fn signs_of(b: Building, people: [Person], members: [Member]) -> Vec<Sign> {
-    let projects: Vec<str> = []
-    for m in members { projects.push(m.project.clone()) }
+    let projects = island_projects(members)
+    let homes: Vec<u64> = []
+    for project in projects { homes.push(thread_key(project)) }
+    let shown: Vec<u64> = []
+    let colors: Vec<u64> = []
     let signs: Vec<Sign> = []
-    for r in b.rooms {
-        for m in members {
-            let thread = thread_key(m.thread)
-            let here = false
-            for p in people { here = here || p.thread == thread && p.place.room == r.number }
-            if !here { continue }
-            signs.push(Sign { room: r.number, text: project_name(m.project, projects) })
-            break
+    for island in 0..b.rooms[0].islands.len().to_u32() {
+        let home = NOBODY
+        for p in people { if p.thread != NOBODY && !p.place.office && p.place.island == island { home = p.home } }
+        let member = homes.index_of(home) ?? { continue }
+        let sign = shown.index_of(home) ?? NOWHERE
+        if sign == NOWHERE {
+            // A project has the same colour every time, unless another one was first.
+            let color = home % COLORS
+            while colors.len() < COLORS && colors.contains(color) { color = (color + 1) % COLORS }
+            shown.push(home)
+            colors.push(color)
+            signs.push(Sign { text: project_name(projects[member], projects), color: color, islands: [island] })
+        } else {
+            signs[sign].islands.push(island)
         }
     }
     signs
 }
 
-/// Lets in who is new, while there is room, and out who is not in `members`. Everyone keeps their desk until their room
-/// or their island is another one: then they come in through that room's door.
+/// Lets in who is new, while there is room, and out who is not in `members`. Everyone keeps their desk until
+/// their team or its project is another one, or until most of the open space is empty. Then they walk to the new one, or
+/// come in through the door when it is in another room.
 pub fn admit(mut people: [Person], members: [Member], seed: u32) {
     let threads: Vec<u64> = []
     for m in members { threads.push(thread_key(m.thread)) }
@@ -381,7 +391,10 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
     }
     let s = seed
     let arrived: Vec<u64> = []
-    let moved: Vec<u64> = []
+    let used: Vec<u32> = []
+    for p in people { if p.thread != NOBODY && !p.place.office && !used.contains(p.place.island) { used.push(p.place.island) } }
+    let too_far = used.len().to_u32() * 2 + 2
+    let projects = island_projects(members)
     // The heads of the islands choose first.
     let heads: Vec<u64> = []
     let others: Vec<u64> = []
@@ -395,11 +408,11 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
             arrived.push(found)
         }
         let m = members[i]
-        let home = if m.pinned { threads[i] } else { thread_key(m.project) }
+        let home = if m.pinned { threads[i] } else { thread_key(projects[i]) }
         let lead = thread_key(m.lead)
         people[found].works = m.working
-        if people[found].home == home && people[found].lead == lead { continue }
-        if people[found].home != home { moved.push(found) }
+        let near = people[found].place.island < too_far
+        if people[found].home == home && people[found].lead == lead && near { continue }
         people[found].home = home
         people[found].lead = lead
         if lead == threads[i] { heads.push(i) } else { others.push(i) }
@@ -425,7 +438,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
         let r = b.rooms[room_index(b, people[i].place.room)]
         if arrived.contains(i) {
             settle(mut people[i], r)
-        } else if moved.contains(i) {
+        } else if people[i].place.room != before[i].room {
             people[i].spot = door_spot(r)
             people[i].seated = 0.0
             pick_goal(mut people[i], r)
@@ -518,34 +531,50 @@ priv fn on_the_way(p: Person, r: Room) -> bool {
     inside && (in_aisle(r, p.spot.x) || in_row(r, p.spot.z))
 }
 
-test "a room for every project, an island for every parent, an office for every pinned thread" {
+test "an island for every team, near its project's others, and an office for every pinned thread" {
     let people = Vec.filled<Person>(20, enter(NOBODY, 0))
     let members = [
         member("child", "x", "parent", true), member("other", "x", "other", true), member("parent", "x", "parent", false),
-        member("third", "x", "parent", true), member("far", "y", "parent", true), pinned("boss", true), pinned("b2", false),
+        member("far", "y", "parent", true), member("alone", "y", "alone", true), pinned("boss", true), pinned("b2", false),
+        member("hand", "y", "boss", true),
     ]
     admit(mut people, members, 7)
-    assert person(people, "parent").place.seat == 0 && person(people, "child").place.seat == 1 && person(people, "third").place.seat == 2
-    assert person(people, "child").place.island == person(people, "parent").place.island && person(people, "other").place.island != person(people, "parent").place.island
-    assert person(people, "child").place.room == person(people, "other").place.room && person(people, "far").place.room != person(people, "child").place.room
-    assert person(people, "boss").place.office && person(people, "b2").place.office && !person(people, "child").place.office
-    let b = building_of(people)
-    assert b.rooms.len() == 4
-    for m in members {
-        let mates: u64 = 0
-        for other in people { if other.thread != NOBODY && other.place.room == person(people, m.thread).place.room { mates += 1 } }
-        assert !m.pinned || mates == 1
+    let of_parent = person(people, "parent").place
+    assert of_parent.seat == 0 && person(people, "child").place.seat == 1 && person(people, "far").place.seat == 2
+    assert person(people, "child").place.island == of_parent.island && person(people, "far").place.island == of_parent.island
+    let islands: Vec<u32> = []
+    for thread in ["parent", "other", "alone", "hand"] {
+        assert person(people, thread).place.room == OPEN_SPACE && !islands.contains(person(people, thread).place.island)
+        islands.push(person(people, thread).place.island)
     }
+    let (boss, second) = (person(people, "boss").place, person(people, "b2").place)
+    assert boss.office && second.office && boss.room != second.room && boss.room != OPEN_SPACE && second.room != OPEN_SPACE
+    assert building_of(people).rooms.len() == 3
 
     // Pinning someone gives them an office, which they enter by the door; nobody else gets another desk.
     let before = people.clone()
     members[1] = pinned("other", true)
     admit(mut people, members, 8)
-    assert person(people, "other").place.office && person(people, "other").place.room != person(people, "boss").place.room
+    assert person(people, "other").place.office && person(people, "other").place.room != boss.room
     let after = building_of(people)
     let door = door_spot(after.rooms[room_index(after, person(people, "other").place.room)])
     assert person(people, "other").spot.x == door.x && person(people, "other").spot.z == door.z
     for m in members { assert m.thread == "other" || person(before, m.thread).place == person(people, m.thread).place }
+}
+
+test "the last ones move together when the open space is nearly empty" {
+    let people = Vec.filled<Person>(20, enter(NOBODY, 0))
+    let members: Vec<Member> = []
+    for i in 0..12 { members.push(member("t$i", "x", "t$i", true)) }
+    admit(mut people, members, 7)
+    let last = members[0].clone()
+    for m in members { if person(people, m.thread).place.island == 11 { last = m.clone() } }
+    admit(mut people, [last.clone()], 8)
+    assert person(people, last.thread).place.island == 0 && person(people, last.thread).seated == 1.0
+    let b = building_of(people)
+    for _ in 0..600 { step(mut people, b, 0.05) }
+    let p = person(people, last.thread)
+    assert p.seated == 1.0 && p.spot.x == own_desk(p, b.rooms[0]).x && p.spot.z == own_desk(p, b.rooms[0]).z
 }
 
 test "who works sits at their desk, and the others walk around in their room" {
@@ -614,17 +643,26 @@ test "people stay, leave and come in" {
     for p in people { assert p.thread == NOBODY }
 }
 
-test "every room has a sign with its project's name" {
+test "every island has a sign with its project's name, and the offices have none" {
     let people = Vec.filled<Person>(9, enter(NOBODY, 0))
     let members = [
-        member("a", "/home/me/shop", "a", true), member("b", "/home/me/shop", "a", true), pinned("c", true),
-        member("d", "/home/work/shop", "d", true), member("e", "notes", "e", true),
+        member("a", "/home/me/shop", "a", true), member("b", "notes", "a", true), pinned("c", true),
+        member("d", "/home/work/shop", "d", true), member("e", "", "e", true), member("f", "/home/me/shop", "f", true),
     ]
     admit(mut people, members, 7)
     let texts: Vec<str> = []
-    for sign in signs_of(building_of(people), people, members) { texts.push(sign.text.clone()) }
+    let islands: Vec<u32> = []
+    let colors: Vec<u64> = []
+    for sign in signs_of(building_of(people), people, members) {
+        texts.push(sign.text.clone())
+        assert !colors.contains(sign.color) && sign.color < COLORS
+        colors.push(sign.color)
+        for island in sign.islands { islands.push(island) }
+    }
     texts.sort()
-    assert std.text.join(texts, ", ") == "No project, me/shop, notes, work/shop"
+    islands.sort()
+    assert std.text.join(texts, ", ") == "No project, me/shop, work/shop"
+    assert islands.len() == 4
 }
 
 test "signs are beside each other in the texture, not on the characters or the white cell" {

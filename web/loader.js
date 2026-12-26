@@ -21,20 +21,21 @@ const characters = await Promise.all(
   ),
 )
 
-/** A canvas with `text` in dark letters on white, from the left, smaller when it would not fit. */
+/** A canvas with `text` in dark letters on white, from the left, smaller when it would not fit; and how wide the text is. */
 const writeSign = (text, width, height) => {
   const canvas = Object.assign(document.createElement('canvas'), { width, height })
   const context = canvas.getContext('2d')
   const use = size => (context.font = `600 ${size}px system-ui, sans-serif`)
-  const largest = height * 0.8
+  const largest = height * 0.7
+  const margin = height * 0.3
   use(largest)
-  use(Math.min(largest, (largest * width * 0.96) / context.measureText(text).width))
+  use(Math.min(largest, (largest * (width - 2 * margin)) / context.measureText(text).width))
   context.fillStyle = '#fff'
   context.fillRect(0, 0, width, height)
   context.fillStyle = '#1d2129'
   context.textBaseline = 'middle'
-  context.fillText(text, width * 0.02, height / 2)
-  return canvas
+  context.fillText(text, margin, height / 2)
+  return { canvas, written: Math.min(width, Math.ceil(context.measureText(text).width + 2 * margin)) }
 }
 
 /** The functions `src/page.blood` declares in `WebGl` and `Page`. Blood knows a WebGL object by its place in `objects`. */
@@ -82,11 +83,17 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
       gl.texSubImage2D(target, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes(pointer, length)),
     gl_tex_sub_image_character: (target, x, y, character) =>
       gl.texSubImage2D(target, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, characters[character]),
-    gl_tex_sub_image_text: (target, x, y, width, height, pointer, length) =>
-      gl.texSubImage2D(target, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, writeSign(text(pointer, length), width, height)),
+    gl_tex_sub_image_text: (target, x, y, width, height, pointer, length) => {
+      const { canvas, written } = writeSign(text(pointer, length), width, height)
+      gl.texSubImage2D(target, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, canvas)
+      return written
+    },
     gl_tex_parameteri: (target, name, value) => gl.texParameteri(target, name, value),
     gl_generate_mipmap: target => gl.generateMipmap(target),
     gl_enable: capability => gl.enable(capability),
+    gl_disable: capability => gl.disable(capability),
+    gl_blend_color: (r, g, b, a) => gl.blendColor(r, g, b, a),
+    gl_blend_func: (source, destination) => gl.blendFunc(source, destination),
     gl_viewport: (x, y, width, height) => gl.viewport(x, y, width, height),
     gl_clear: buffers => gl.clear(buffers),
     gl_draw_arrays: (mode, first, count) => gl.drawArrays(mode, first, count),
@@ -184,7 +191,7 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
       webGl
         ? h.canvas
             .attr('role', 'img')
-            .attr('aria-label', 'An office with a room for every project, where working agents are people at their desks, and idle ones walk around')
+            .attr('aria-label', 'An open-space office where working agents are people at their desks, and idle ones walk around')
             .style({ display: 'block', width: '100%', height: '100%' })
             .onMount(Office({}))
         : h.p
