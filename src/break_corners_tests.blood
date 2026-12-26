@@ -258,6 +258,72 @@ priv fn break_test_check_scene(b: Building, people: Vec<Person>, resting_count: 
     assert overflow == resting_count - in_break
 }
 
+priv fn break_test_body(b: Building, slot: u32) -> Spot {
+    let place = break_place(b, slot)
+    let p = break_spot(slot)
+    if !p.seat { return place.spot }
+    let ahead = if p.backwards { -SEAT_DEPTH } else { SEAT_DEPTH }
+    let (sin, cos) = std.f32.sin_cos(p.heading)
+    Spot {
+        x: place.spot.x + sin * ahead,
+        z: place.spot.z + cos * ahead,
+        heading: p.heading,
+    }
+}
+
+priv fn break_test_entrance(b: Building) -> Spot {
+    let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    Spot { x: break_test_origin_x(b) + 0.5, z: r.far.to_f32() + BREAK_WALK_Z, heading: 0.0 }
+}
+
+priv fn break_test_path_clearance(w: Ways, start: u32, goal: u32, b: Building, exclude: u32) -> f32 {
+    let n = w.points.len()
+    let dist = Vec.filled<f32>(n, std.f32.INFINITY)
+    let used = Vec.filled<bool>(n, false)
+    let prev = Vec.filled<u32>(n, 0xFFFF_FFFFu32)
+    dist[start.to_u64()] = 0.0
+    for _ in 0..n {
+        let u = 0u64
+        let least = std.f32.INFINITY
+        for i in 0..n {
+            if !used[i] && dist[i] < least {
+                least = dist[i]
+                u = i
+            }
+        }
+        if least == std.f32.INFINITY { break }
+        used[u] = true
+        if u == goal.to_u64() { break }
+        for k in w.starts[u]..w.starts[u + 1] {
+            let v = w.around[k]
+            let next = dist[u] + w.costs[k]
+            if next < dist[v.to_u64()] {
+                dist[v.to_u64()] = next
+                prev[v.to_u64()] = u.to_u32()
+            }
+        }
+    }
+    let worst = 1000.0f32
+    let cur = goal
+    let steps = 0u64
+    while cur != start && steps < n {
+        let p = prev[cur.to_u64()]
+        assert p != 0xFFFF_FFFFu32
+        let a = w.points[p.to_u64()]
+        let c = w.points[cur.to_u64()]
+        for slot in 0..BREAK_PLACES {
+            if slot == exclude { continue }
+            let body = break_test_body(b, slot)
+            let d = break_test_point_segment_distance(body.x, body.z, a, c)
+            if d < worst { worst = d }
+        }
+        cur = p
+        steps += 1
+    }
+    assert cur == start
+    worst
+}
+
 priv fn break_test_same_draw(a: Vec<Vertex>, b: Vec<Vertex>) -> bool {
     if a.len() != b.len() { return false }
     let eps: f32 = 0.00001
@@ -626,12 +692,14 @@ test "strollers do not choose the same point or a point someone occupies" {
 }
 
 test "a visitor refuses points within a body width of a break place" {
-    let b = building_for([Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }])
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    admit(mut people, break_test_resting_members(22), 7)
+    let b = building_of(people)
     let middle = break_place(b, 16).spot
     let near = Spot { x: middle.x + 0.02, z: middle.z, heading: 0.0 }
-    assert on_break_place(b, middle)
-    assert on_break_place(b, near)
-    assert !on_break_place(b, break_place(b, 21).walkway_point)
+    assert on_break_place(b, middle, people)
+    assert on_break_place(b, near, people)
+    assert !on_break_place(b, break_place(b, 21).walkway_point, people)
 }
 
 test "every break place has a free stop within reach and standing people turn to visitors" {
@@ -642,11 +710,15 @@ test "every break place has a free stop within reach and standing people turn to
     let b = building_of(people)
     let w = ways(b)
     let net = test_network(b)
+    let last = break_stops()[21]
+    let last_place = break_spot(21)
+    assert last.x <= 7.80
+    assert std.f32.hypot(last.x - last_place.x, last.z - last_place.z) >= BESIDE_MIN
     for slot in 0..BREAK_PLACES {
         let at = slot_of(people, "r$slot")
         assert people[at].break_slot == slot
         let target = people[at]
-        let stop = free_point(net, b, target, [])
+        let stop = free_point(net, b, target, [], people)
         let body = body_spot(target)
         let near = std.f32.hypot(stop.x - body.x, stop.z - body.z)
         assert near >= BESIDE_MIN && near <= BESIDE_REACH
@@ -666,7 +738,7 @@ test "every break place has a free stop within reach and standing people turn to
             let fb = building_of(fresh)
             let visitor = slot_of(fresh, "visitor")
             let target_at = slot_of(fresh, "r$slot")
-            let stop = free_point(test_network(fb), fb, fresh[target_at], [])
+            let stop = free_point(test_network(fb), fb, fresh[target_at], [], fresh)
             let errands = Errands {}
             begin(mut errands, visitor.to_u32(), [target_at.to_u32()])
             fresh[visitor].spot = stop
@@ -698,6 +770,100 @@ test "every break place has a free stop within reach and standing people turn to
             assert diff < 0.05
         }
     }
+}
+
+test "every break visit stop path keeps clearance from the other places" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    admit(mut people, break_test_resting_members(22), 7)
+    let b = building_of(people)
+    let w = ways(b)
+    let net = test_network(b)
+    let entrance_spot = break_test_entrance(b)
+    let entrance = w.ids.lookup(key_of(entrance_spot.x, entrance_spot.z)) ?? { assert false; 0 }
+    let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    let origin_x = break_test_origin_x(b)
+    let origin_z = r.far.to_f32()
+    for slot in 0..BREAK_PLACES {
+        let at = slot_of(people, "r$slot")
+        let stop = free_point(net, b, people[at], [], people)
+        let goal = w.ids.lookup(key_of(stop.x, stop.z)) ?? { assert false; 0 }
+        let chosen_clear = break_test_path_clearance(w, entrance, goal, b, slot)
+        assert chosen_clear >= 0.30
+        let local = break_stops()[slot]
+        let dedicated = w.ids.lookup(key_of(origin_x + local.x, origin_z + local.z)) ?? { assert false; 0 }
+        let dedicated_clear = break_test_path_clearance(w, entrance, dedicated, b, slot)
+        assert dedicated_clear >= 0.30
+    }
+}
+
+test "two visitors stand apart for every place and for neighbouring places" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let members = break_test_resting_members(22)
+    members.push(member("v0", "pv0", "v0", true))
+    members.push(member("v1", "pv1", "v1", true))
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let net = test_network(b)
+    let v0 = slot_of(people, "v0")
+    let v1 = slot_of(people, "v1")
+    for slot in 0..BREAK_PLACES {
+        let target_at = slot_of(people, "r$slot")
+        let errands = Errands {}
+        begin(mut errands, v0.to_u32(), [target_at.to_u32()])
+        begin(mut errands, v1.to_u32(), [target_at.to_u32()])
+        for v in [v0, v1] {
+            people[v].goal_kind = GOAL_BESIDE
+            people[v].goal = people[target_at].spot
+            people[v].corner = people[target_at].spot
+        }
+        let goals = beside_goals(people, b, net, errands)
+        assert goals.put[v0] && goals.put[v1]
+        let a = goals.spots[v0]
+        let c = goals.spots[v1]
+        assert std.f32.hypot(a.x - c.x, a.z - c.z) >= BESIDE_MIN
+    }
+    for pair in [(2u32, 3u32), (1, 4), (13, 19)] {
+        let (first, second) = pair
+        let first_at = slot_of(people, "r$first")
+        let second_at = slot_of(people, "r$second")
+        let errands = Errands {}
+        begin(mut errands, v0.to_u32(), [first_at.to_u32()])
+        begin(mut errands, v1.to_u32(), [second_at.to_u32()])
+        people[v0].goal_kind = GOAL_BESIDE
+        people[v0].goal = people[first_at].spot
+        people[v0].corner = people[first_at].spot
+        people[v1].goal_kind = GOAL_BESIDE
+        people[v1].goal = people[second_at].spot
+        people[v1].corner = people[second_at].spot
+        let goals = beside_goals(people, b, net, errands)
+        assert goals.put[v0] && goals.put[v1]
+        let a = goals.spots[v0]
+        let c = goals.spots[v1]
+        assert std.f32.hypot(a.x - c.x, a.z - c.z) >= BESIDE_MIN
+    }
+}
+
+test "a strolling person of place 21 keeps only their own place blocked for visitors" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    admit(mut people, break_test_resting_members(22), 7)
+    let next: Vec<Member> = []
+    for i in 0..22 { next.push(member("r$i", "p$i", "r$i", i != 21)) }
+    admit(mut people, next, 8)
+    let b = building_of(people)
+    let target = slot_of(people, "r21")
+    assert people[target].break_slot == 21
+    assert people[slot_of(people, "r0")].break_slot == NO_BREAK
+    let walkway = break_place(b, 21).walkway_point
+    people[target].spot = walkway
+    people[target].goal = walkway
+    people[target].corner = walkway
+    people[target].has_corner = true
+    people[target].goal_kind = GOAL_STROLL
+    people[target].seated = 0.0
+    let stop = free_point(test_network(b), b, people[target], [], people)
+    let body = body_spot(people[target])
+    let d = std.f32.hypot(stop.x - body.x, stop.z - body.z)
+    assert d >= BESIDE_MIN && d <= BESIDE_REACH
 }
 
 test "plan changes never leave a resting person inside furniture or a closed room" {

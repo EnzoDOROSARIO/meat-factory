@@ -876,10 +876,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
         if people[i].leaving {
             target_kind = GOAL_PORCH
             target_spot = porch_spot(after)
-        } else if people[i].place.office || people[i].works {
-            target_kind = GOAL_DESK
-            target_spot = own_desk(after, people[i])
-        } else if people[i].break_slot == NO_BREAK {
+        } else if people[i].place.office || people[i].works || people[i].break_slot == NO_BREAK {
             target_kind = GOAL_DESK
             target_spot = own_desk(after, people[i])
         } else if old_kind == GOAL_STROLL && break_same {
@@ -2665,7 +2662,7 @@ test "256 people in many small teams each sit at a different desk" {
 }
 
 priv fn shadow_test_person() -> (Person, Building) {
-    let b = building_with_all_idle([Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }])
+    let b = building_for([Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }])
     let p = enter(thread_key("walker"), 7)
     p.spot = Spot { x: 1.2, z: -0.4, heading: 0.3 }
     p.seated = 0.0

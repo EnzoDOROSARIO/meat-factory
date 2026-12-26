@@ -204,10 +204,11 @@ priv fn same_room(target_room: Option<u32>, b: Building, point: Spot) -> bool {
     room_at(b, point) == target_room
 }
 
-priv fn on_break_place(b: Building, point: Spot) -> bool {
-    let r = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
-    for slot in 0..r.break_places.to_u32() {
-        let place = break_place(b, slot).spot
+priv fn on_break_place(b: Building, point: Spot, people: [Person]) -> bool {
+    for p in people {
+        if p.thread == NOBODY || p.gone || p.leaving { continue }
+        if p.break_slot == NO_BREAK || p.break_slot >= BREAK_PLACES { continue }
+        let place = break_place(b, p.break_slot).spot
         if std.f32.hypot(point.x - place.x, point.z - place.z) < BESIDE_MIN { return true }
     }
     false
@@ -215,7 +216,7 @@ priv fn on_break_place(b: Building, point: Spot) -> bool {
 
 priv fn in_forbidden(forbidden: [Spot], point: Spot) -> bool {
     for other in forbidden {
-        if spot_same(other, point) { return true }
+        if std.f32.hypot(point.x - other.x, point.z - other.z) < BESIDE_MIN { return true }
     }
     false
 }
@@ -262,7 +263,7 @@ priv fn on_chair(b: Building, point: Spot) -> bool {
     false
 }
 
-priv fn free_point(net: Network, b: Building, target: Person, forbidden: [Spot]) -> Spot {
+priv fn free_point(net: Network, b: Building, target: Person, forbidden: [Spot], people: [Person]) -> Spot {
     let body = body_spot(target)
     let target_room = room_at(b, target.spot)
     let inf = std.f32.INFINITY
@@ -283,7 +284,7 @@ priv fn free_point(net: Network, b: Building, target: Person, forbidden: [Spot])
         let point = net.points[idx]
         let d = apart(point, body)
         if d < BESIDE_MIN || !same_room(target_room, b, point) { continue }
-        if target_room is .Some(BREAK_ROOM_NUMBER) && on_break_place(b, point) { continue }
+        if target_room is .Some(BREAK_ROOM_NUMBER) && on_break_place(b, point, people) { continue }
         let undesirable = on_door(b, point) || on_chair(b, point)
         let taken = in_forbidden(forbidden, point)
         if d < any_any_d {
@@ -319,17 +320,22 @@ priv fn free_point(net: Network, b: Building, target: Person, forbidden: [Spot])
 }
 
 priv fn other_visitor_spots(
-    people: [Person], errands: Errands, target: u32, visitor: u64, count: u64, chosen: BesideGoals,
+    people: [Person], errands: Errands, visitor: u64, count: u64, chosen: BesideGoals,
 ) -> Vec<Spot> {
     let forbidden: Vec<Spot> = []
-    let target_spot = people[target.to_u64()].spot
     for j in 0..count {
         if j == visitor { continue }
-        if person_errand(errands, j, people[j]) != (Goal.Beside { person: target }) { continue }
+        let target: u64 = match person_errand(errands, j, people[j]) {
+            .Beside { person: who } => who.to_u64(),
+            _ => { continue },
+        }
         if chosen.put[j] {
             forbidden.push(chosen.spots[j])
-        } else if people[j].goal_kind == GOAL_BESIDE && !spot_same(people[j].goal, target_spot) {
-            forbidden.push(people[j].goal)
+        } else if people[j].goal_kind == GOAL_BESIDE && target < count {
+            let target_spot = people[target].spot
+            if !spot_same(people[j].goal, target_spot) {
+                forbidden.push(people[j].goal)
+            }
         }
     }
     forbidden
@@ -354,8 +360,8 @@ pub fn beside_goals(
         if t.thread == NOBODY || t.gone || t.leaving || target_moving(t) { continue }
         if !spot_same(p.goal, t.spot) { continue }
         if mutual_stop(errands, people, b, i, target) { continue }
-        let forbidden = other_visitor_spots(people, errands, target.to_u32(), i, count, out)
-        let spot = free_point(net, b, t, forbidden)
+        let forbidden = other_visitor_spots(people, errands, i, count, out)
+        let spot = free_point(net, b, t, forbidden, people)
         let body_t = body_spot(t)
         let goal = Spot { x: spot.x, z: spot.z, heading: facing(spot, body_t) }
         out.spots[i] = goal

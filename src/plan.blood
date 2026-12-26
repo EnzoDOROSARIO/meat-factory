@@ -243,10 +243,6 @@ pub fn building_for(places: [Place]) -> Building {
     arrange_at_width(offices, space, width)
 }
 
-priv fn building_with_all_idle(places: [Place]) -> Building {
-    building_for(places)
-}
-
 /// The index of room `number` in the building's `rooms`; everyone's room is one of them.
 pub fn room_index(b: Building, number: u32) -> u64 {
     for i in 0..b.rooms.len() { if b.rooms[i].number == number { return i } }
@@ -1094,7 +1090,7 @@ test "the offices, the break area, the open space and the meeting corner fill th
     let places: Vec<Place> = [place(OPEN_SPACE_ROOM_NUMBER, 4, 5, false)]
     for number in 2..15u32 {
         places.push(place(number, 0, 0, true))
-        let b = building_with_all_idle(places)
+        let b = building_for(places)
         assert b.rooms.len() == number.to_u64() + 1 + MEETING_ROOMS
         assert b.rooms[0].number == OPEN_SPACE_ROOM_NUMBER &&
             b.rooms[0].width == b.width - MEETING_WIDTH - MEETING_PASSAGE_WIDTH
@@ -1182,7 +1178,9 @@ test "break places are the fixed seats and standing places, spaced apart" {
     assert seats == BREAK_SEATS.to_u64() && standing == BREAK_STANDING.to_u64()
     let first = break_place(b, 0)
     assert first.seat && first.backwards
-    let small = building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let small = building_for([
+        place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false), place(OPEN_SPACE_ROOM_NUMBER, 0, 1, false),
+    ])
     let r2 = small.rooms[room_index(small, BREAK_ROOM_NUMBER)]
     assert small.width == b.width && small.depth == b.depth && r2.width == r.width && r2.depth == r.depth
     let origin = r.left.to_f32() + break_origin_x(r)
@@ -1208,7 +1206,7 @@ test "break places stay fixed, apart from each other, and on the ways" {
 test "walls leave a way through every door and enclose the rooms" {
     let places: Vec<Place> = []
     for number in 2..8u32 { places.push(place(number, 0, 0, true)) }
-    let b = building_with_all_idle(places)
+    let b = building_for(places)
     let all = walls(b)
     let doors = 0u64
     let left = open_walls_left(b, all)
@@ -1333,7 +1331,9 @@ test "the ways cross no wall and reach every desk, room, break place and the por
 
 test "the break area keeps its fixed size for any crowd" {
     let a = building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
-    let b = building_for([place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let b = building_for([
+        place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false), place(OPEN_SPACE_ROOM_NUMBER, 0, 1, false),
+    ])
     let ra = a.rooms[room_index(a, BREAK_ROOM_NUMBER)]
     let rb = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
     assert a.width == b.width && a.depth == b.depth

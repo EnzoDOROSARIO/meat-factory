@@ -1093,7 +1093,7 @@ test "a free door or chair point beats an occupied good point" {
         if on_door(b, p) || on_chair(b, p) { continue }
         forbidden.push(p)
     }
-    let chosen = free_point(net, b, target, forbidden)
+    let chosen = free_point(net, b, target, forbidden, people)
     let taken = false
     for p in forbidden { if close_point(p, chosen) { taken = true } }
     assert !taken && (on_door(b, chosen) || on_chair(b, chosen))

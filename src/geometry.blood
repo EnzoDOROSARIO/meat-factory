@@ -198,7 +198,7 @@ test "the whole room is in the view" {
 }
 
 test "the cast shadow matrix keeps the floor and moves height along the light" {
-    let b = building_with_all_idle(test_places(8, 1))
+    let b = building_for(test_places(8, 1))
     let all = size(b)
     let m = shadow_matrix(b, true)
     let fx = 1.234
@@ -227,7 +227,7 @@ test "the cast shadow matrix keeps the floor and moves height along the light" {
 
 test "the whole floor and porch of small, wide and deep buildings are inside the shadow maps" {
     for places in [test_places(1, 0), test_places(12, 4), test_places(48, 0)] {
-        let b = building_with_all_idle(places)
+        let b = building_for(places)
         let from = corner_stance(b, 0, 0)
         let to = corner_stance(b, b.width, b.depth)
         let left = from.x - PORCH_DEPTH * UNIT
