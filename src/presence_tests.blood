@@ -127,6 +127,7 @@ priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad
         for thread in threads { found.push(Thread { id: thread.clone(), project: second(s.projects, thread) }) }
         return std.json.encode(Known { threads: found })
     }
+    if operation == "agents.read" { return "[]" }
     assert operation == "threads.list"
     let from = std.json.Cursor.new(input).str_or("cursor", "0")?
     let start = std.num.parse_u64(from)?
@@ -182,7 +183,7 @@ test "working agents, and pinned threads that rest, are present" {
     assert s.asked > 7
     who = play(mut s, mut next)?
     assert who == "t0 t1 t2 / t249 t3"
-    assert s.asked == 4
+    assert s.asked == 5
 
     // One pin replaces another, a working thread is pinned, and its work ends.
     s.pins = ["t4", "t1"]
@@ -210,7 +211,7 @@ test "idle threads rest, done ones are not there" {
     s.idle = ["t7", "t249"]
     who = play(mut s, mut next)?
     assert who == "t0 / t249 t7"
-    assert s.asked == 4
+    assert s.asked == 5
 
     // One gets work while the one that worked stops: the count stays the same, but there is someone new.
     s.idle = ["t0", "t249"]
@@ -223,7 +224,7 @@ test "idle threads rest, done ones are not there" {
     s.pins = ["t249"]
     who = play(mut s, mut next)?
     assert who == "t7 / t0 t249"
-    assert s.asked == 4
+    assert s.asked == 5
 }
 
 test "only idle threads of the list's own rows rest" {
@@ -260,7 +261,7 @@ test "more pins than one question takes" {
     let _ = play(mut s, mut next)?
     let who = play(mut s, mut next)?
     assert who.split(" ").len() == 152
-    assert s.asked == 6
+    assert s.asked == 7
 }
 
 test "a failed question keeps the pins and starts over later" {
@@ -273,7 +274,7 @@ test "a failed question keeps the pins and starts over later" {
     assert retry.operation == "runs.list"
     let who = play(mut s, mut retry)?
     assert who == "t0 / t5"
-    assert s.asked == 4
+    assert s.asked == 5
 }
 
 test "teams are there with their leads and projects" {
@@ -300,7 +301,7 @@ test "a pinned subagent that nobody knew is found at once" {
     let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
-    assert s.asked == 4
+    assert s.asked == 5
 }
 
 test "an idle thread with a working child counts as working" {
@@ -385,16 +386,16 @@ test "the last child stops: the parent works for the delay, then rests, asking n
     let next = first_question()
     let who = play(mut s, mut next)?
     assert who == "t0 t1 / "
-    assert s.asked == 4
+    assert s.asked == 5
     s.subagents = []
     for _ in 0..15 {
         who = play(mut s, mut next)?
         assert who == "t0 / "
-        assert s.asked == 4
+        assert s.asked == 5
     }
     who = play(mut s, mut next)?
     assert who == " / t0"
-    assert s.asked == 4
+    assert s.asked == 5
 }
 
 test "a gap between children keeps the parent working in every round" {
@@ -549,7 +550,7 @@ test "a parent without facts ends" {
     for m in present { who.push("${m.thread} ${m.lead}${if m.working { "" } else { " rests" }}") }
     who.sort()
     assert std.text.join(who, ", ") == "t1 t1, t2 t1"
-    assert s.asked == 5
+    assert s.asked == 6
 }
 
 test "a thread with subagents leads its own island, and the others lead none" {

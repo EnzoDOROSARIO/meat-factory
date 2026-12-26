@@ -318,6 +318,8 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
             put_break_room(mut out, kit, b, r)
         } else if r.office {
             put_office(mut out, kit, b, r)
+        } else if is_meeting_room(r.number) {
+            put_meeting_room(mut out, kit, b, r.left, r.far)
         }
     }
     for nook in b.nooks { put_nook(mut out.solid, kit, b, nook) }

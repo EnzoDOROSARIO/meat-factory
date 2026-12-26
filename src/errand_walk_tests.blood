@@ -1,0 +1,627 @@
+namespace meat_factory
+
+priv fn walking_people(count: u64) -> Vec<Person> {
+    Vec.filled<Person>(count, trial_person(0))
+}
+
+priv fn step_office(
+    mut people: Vec<Person>, b: Building, mut errands: Errands, seconds: f32,
+) {
+    step_people_and_errands(mut people, b, mut errands, seconds)
+}
+
+priv fn close_point(a: Spot, c: Spot) -> bool {
+    std.f32.abs(a.x - c.x) < 0.002 && std.f32.abs(a.z - c.z) < 0.002
+}
+
+priv fn in_room(b: Building, at: Spot, number: u32) -> bool {
+    match room_at(b, at) {
+        .Some(here) => here == number,
+        .None => false,
+    }
+}
+
+priv fn is_meeting_goal(goal: Goal) -> bool {
+    match goal {
+        .Meeting(_, _) => true,
+        _ => false,
+    }
+}
+
+priv fn off_break_places(b: Building, at: Spot) -> bool {
+    let room = b.rooms[room_index(b, BREAK_ROOM_NUMBER)]
+    for slot in 0..room.break_places.to_u32() {
+        let place = break_place(b, slot)
+        if close_point(place.spot, at) { return false }
+    }
+    true
+}
+
+priv fn turned(a: Person, heading: f32) -> bool {
+    let diff = std.f32.abs(std.f32.rem_euclid(heading - a.spot.heading + std.f32.PI, std.f32.TAU) - std.f32.PI)
+    diff < 0.05
+}
+
+priv fn faces(a: Person, target: Spot) -> bool {
+    turned(a, std.f32.atan2(target.x - a.spot.x, target.z - a.spot.z))
+}
+
+priv fn visit_reaches(
+    mut people: Vec<Person>, b: Building, mut errands: Errands, visitor: u64, limit: u64,
+) -> bool {
+    for _ in 0..limit {
+        step_office(mut people, b, mut errands, 0.05)
+        if errand_arrivals(people, b, errands)[visitor] { return true }
+    }
+    false
+}
+
+test "a visitor walks to a person at their desk and stands beside them" {
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    assert goal_of(errands, 0) == Goal.Beside(1)
+    let reached = visit_reaches(mut people, b, mut errands, 0, 4000)
+    assert reached
+    for _ in 0..20 { step_office(mut people, b, mut errands, 0.05) }
+    let target = body_spot(people[1])
+    let apart = std.f32.hypot(people[0].spot.x - target.x, people[0].spot.z - target.z)
+    assert apart >= 0.45 && apart < 2.0
+    assert on_network(ways(b), people[0].spot)
+    assert off_break_places(b, people[0].spot)
+    assert faces(people[0], target)
+    assert people[1].seated == 1.0 &&
+        std.f32.abs(std.f32.hypot(people[1].spot.x - target.x, people[1].spot.z - target.z) - SEAT_DEPTH) < 0.002
+}
+
+test "a visitor to an idle person in the break room stands on a free way point and the person stays" {
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", false)], 7)
+    let b = building_of(people)
+    assert room_at(b, people[1].spot) is .Some(BREAK_ROOM_NUMBER)
+    let resting = people[1].spot
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    let reached = visit_reaches(mut people, b, mut errands, 0, 4000)
+    assert reached
+    for _ in 0..50 { step_office(mut people, b, mut errands, 0.05) }
+    assert close_point(people[1].spot, resting)
+    let target = body_spot(people[1])
+    let apart = std.f32.hypot(people[0].spot.x - target.x, people[0].spot.z - target.z)
+    assert apart >= 0.45 && apart < 2.0
+    assert on_network(ways(b), people[0].spot)
+    assert off_break_places(b, people[0].spot)
+    assert faces(people[0], target)
+}
+
+test "a visitor follows a person who walks, then stands beside them when they stop" {
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", false)], 8)
+    let desk = people[1].spot
+    for _ in 0..2000 {
+        step(mut people, b, 0.05)
+        let away = std.f32.hypot(people[1].spot.x - desk.x, people[1].spot.z - desk.z)
+        let left = std.f32.hypot(people[1].spot.x - people[1].goal.x, people[1].spot.z - people[1].goal.z)
+        if away > 0.5 && left < 2.2 && people[1].seated == 0.0 { break }
+    }
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    let saw_follow = false
+    for _ in 0..4000 {
+        step_office(mut people, b, mut errands, 0.05)
+        if people[0].goal_kind == GOAL_FOLLOW { saw_follow = true }
+        if errand_arrivals(people, b, errands)[0] && people[1].goal_kind == GOAL_BREAK { break }
+    }
+    assert saw_follow
+    for _ in 0..4000 {
+        step_office(mut people, b, mut errands, 0.05)
+        if errand_arrivals(people, b, errands)[0] && people[0].goal_kind == GOAL_BESIDE { break }
+    }
+    assert people[0].goal_kind == GOAL_BESIDE
+    for _ in 0..20 { step_office(mut people, b, mut errands, 0.05) }
+    assert faces(people[0], body_spot(people[1]))
+}
+
+test "several visitors of one person stand at different free points, turned towards them" {
+    let people = walking_people(8)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true),
+        member("c", "p", "c", true), member("d", "p", "d", true),
+    ], 7)
+    let b = building_of(people)
+    let errands = Errands {}
+    begin(mut errands, 0, [3])
+    begin(mut errands, 1, [3])
+    begin(mut errands, 2, [3])
+    let all_there = false
+    for _ in 0..4000 {
+        step_office(mut people, b, mut errands, 0.05)
+        let got = errand_arrivals(people, b, errands)
+        if got[0] && got[1] && got[2] { all_there = true; break }
+    }
+    assert all_there
+    for _ in 0..20 { step_office(mut people, b, mut errands, 0.05) }
+    let target = body_spot(people[3])
+    for i in 0..3 {
+        assert faces(people[i], target)
+        let apart = std.f32.hypot(people[i].spot.x - target.x, people[i].spot.z - target.z)
+        assert apart >= 0.45 && apart < 2.5
+        assert on_network(ways(b), people[i].spot)
+        assert off_break_places(b, people[i].spot)
+        for j in i + 1..3 {
+            let apart_other = std.f32.hypot(
+                people[i].spot.x - people[j].spot.x, people[i].spot.z - people[j].spot.z,
+            )
+            assert apart_other > 0.05
+        }
+    }
+}
+
+test "a pinned person can be visited and can visit" {
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), pinned("boss", false)], 7)
+    let b = building_of(people)
+    assert people[1].place.office && in_room(b, people[1].spot, people[1].place.room)
+    let boss_spot = people[1].spot
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    let reached = visit_reaches(mut people, b, mut errands, 0, 4000)
+    assert reached
+    for _ in 0..20 { step_office(mut people, b, mut errands, 0.05) }
+    assert in_room(b, people[0].spot, people[1].place.room)
+    assert faces(people[0], body_spot(people[1]))
+    assert close_point(people[1].spot, boss_spot) && people[1].seated == 1.0
+
+    let visiting = walking_people(8)
+    admit(mut visiting, [pinned("boss", false), member("c", "p", "c", true)], 7)
+    let b2 = building_of(visiting)
+    let office = visiting[0].place
+    let own = desk_in_building(b2, office)
+    let errands2 = Errands {}
+    begin(mut errands2, 0, [1])
+    let reached = visit_reaches(mut visiting, b2, mut errands2, 0, 4000)
+    assert reached
+    for _ in 0..20 { step_office(mut visiting, b2, mut errands2, 0.05) }
+    assert in_room(b2, visiting[0].spot, visiting[1].place.room)
+    assert faces(visiting[0], body_spot(visiting[1]))
+    for _ in 0..6000 {
+        step_office(mut visiting, b2, mut errands2, 0.05)
+        if goal_of(errands2, 0) == Goal.Own && close_point(visiting[0].spot, own) && visiting[0].seated == 1.0 {
+            break
+        }
+    }
+    assert goal_of(errands2, 0) == Goal.Own && close_point(visiting[0].spot, own) && visiting[0].seated == 1.0
+}
+
+test "two people who write to each other meet once and then go back" {
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let home_a = people[0].spot
+    let home_b = people[1].spot
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    begin(mut errands, 1, [0])
+    assert goal_of(errands, 0) == Goal.Beside(1) && goal_of(errands, 1) == Goal.Beside(0)
+    let together = false
+    let close = false
+    let times = 0u64
+    let worst: f32 = 0.0
+    for _ in 0..6000 {
+        step_office(mut people, b, mut errands, 0.05)
+        let both = goal_of(errands, 0) == Goal.Beside(1) && goal_of(errands, 1) == Goal.Beside(0)
+        let apart = std.f32.hypot(people[0].spot.x - people[1].spot.x, people[0].spot.z - people[1].spot.z)
+        if both && apart <= BESIDE_REACH {
+            if !close { times += 1; close = true }
+            together = true
+            if apart > worst { worst = apart }
+        } else if !both {
+            close = false
+        }
+    }
+    assert together
+    assert times == 1
+    assert worst <= BESIDE_REACH + 0.01
+    assert goal_of(errands, 0) == Goal.Own && goal_of(errands, 1) == Goal.Own
+    for _ in 0..6000 {
+        step_office(mut people, b, mut errands, 0.05)
+        if close_point(people[0].spot, home_a) && close_point(people[1].spot, home_b) &&
+            people[0].seated == 1.0 && people[1].seated == 1.0 { break }
+    }
+    assert close_point(people[0].spot, home_a) && close_point(people[1].spot, home_b)
+}
+
+test "a visit ends cleanly when the visitor or the visited person starts to leave" {
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    let reached = visit_reaches(mut people, b, mut errands, 0, 4000)
+    assert reached
+    admit(mut people, [member("b", "p", "b", true)], 8)
+    assert people[0].leaving
+    for _ in 0..2000 {
+        step_office(mut people, b, mut errands, 0.05)
+        if goal_of(errands, 0) == Goal.Own && goal_of(errands, 1) == Goal.Own { break }
+    }
+    assert goal_of(errands, 0) == Goal.Own && goal_of(errands, 1) == Goal.Own
+
+    let two = walking_people(8)
+    admit(mut two, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b2 = building_of(two)
+    let errands2 = Errands {}
+    begin(mut errands2, 0, [1])
+    let reached = visit_reaches(mut two, b2, mut errands2, 0, 4000)
+    assert reached
+    admit(mut two, [member("a", "p", "a", true)], 8)
+    assert two[1].leaving
+    for _ in 0..2000 {
+        step_office(mut two, b2, mut errands2, 0.05)
+        if goal_of(errands2, 0) == Goal.Own && goal_of(errands2, 1) == Goal.Own { break }
+    }
+    assert goal_of(errands2, 0) == Goal.Own && goal_of(errands2, 1) == Goal.Own
+}
+
+test "meetings of three and of sixteen sit and stand facing the table" {
+    let three = walking_people(8)
+    admit(mut three, [
+        member("a", "p", "p0", true), member("b", "p", "p1", true), member("c", "p", "p2", true),
+    ], 7)
+    let b3 = building_of(three)
+    let e3 = Errands {}
+    begin(mut e3, 0, [1, 2])
+    let met = false
+    for _ in 0..6000 {
+        step_office(mut three, b3, mut e3, 0.05)
+        let all = true
+        for i in 0..3 {
+            let goal = goal_of(e3, i.to_u32())
+            if goal != Goal.Meeting(0, i.to_u32()) { all = false; continue }
+            let at = meeting_place_at(b3, 0, i.to_u32())
+            if !close_point(three[i].spot, at.spot) || three[i].seated < 1.0 { all = false }
+            if !turned(three[i], at.spot.heading) { all = false }
+        }
+        if all { met = true; break }
+    }
+    assert met
+    for _ in 0..6000 {
+        step_office(mut three, b3, mut e3, 0.05)
+        let home = true
+        for i in 0..3 {
+            if goal_of(e3, i.to_u32()) != Goal.Own ||
+                !close_point(three[i].spot, desk_in_building(b3, three[i].place)) ||
+                three[i].seated != 1.0 { home = false }
+        }
+        if home { break }
+    }
+    for i in 0..3 {
+        assert goal_of(e3, i.to_u32()) == Goal.Own
+        assert close_point(three[i].spot, desk_in_building(b3, three[i].place))
+    }
+
+    let many = walking_people(24)
+    let members: Vec<Member> = []
+    for i in 0..16 { members.push(member("m$i", "p", "t${i % 4}", true)) }
+    admit(mut many, members, 7)
+    let b16 = building_of(many)
+    let e16 = Errands {}
+    let recipients: Vec<u32> = []
+    for i in 1..16 { recipients.push(i.to_u32()) }
+    begin(mut e16, 0, recipients)
+    let all_met = false
+    for _ in 0..6000 {
+        step_office(mut many, b16, mut e16, 0.05)
+        let ok = true
+        for i in 0..16 {
+            let goal = goal_of(e16, i.to_u32())
+            if goal != Goal.Meeting(0, i.to_u32()) { ok = false; continue }
+            let place = meeting_place_at(b16, 0, i.to_u32())
+            if !close_point(many[i].spot, place.spot) { ok = false }
+            if place.seat {
+                if many[i].seated < 1.0 { ok = false }
+            } else {
+                if many[i].seated > 0.001 || many[i].goal_kind != GOAL_MEETING { ok = false }
+            }
+            if !turned(many[i], place.spot.heading) { ok = false }
+        }
+        if ok { all_met = true; break }
+    }
+    assert all_met
+    for _ in 0..6000 {
+        step_office(mut many, b16, mut e16, 0.05)
+        let home = true
+        for i in 0..16 {
+            if goal_of(e16, i.to_u32()) != Goal.Own ||
+                !close_point(many[i].spot, desk_in_building(b16, many[i].place)) ||
+                many[i].seated != 1.0 { home = false }
+        }
+        if home { break }
+    }
+    for i in 0..16 {
+        assert goal_of(e16, i.to_u32()) == Goal.Own &&
+            close_point(many[i].spot, desk_in_building(b16, many[i].place)) && many[i].seated == 1.0
+    }
+}
+
+test "three meetings at once make the third wait for a room" {
+    let people = walking_people(16)
+    let members: Vec<Member> = []
+    for i in 0..9 { members.push(member("w$i", "p", "t${i % 3}", true)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let errands = Errands {}
+    begin(mut errands, 0, [1, 2])
+    begin(mut errands, 3, [4, 5])
+    begin(mut errands, 6, [7, 8])
+    assert goal_of(errands, 0) == Goal.Meeting(0, 0) && goal_of(errands, 3) == Goal.Meeting(1, 0)
+    assert goal_of(errands, 6) == Goal.Own
+    let waited_then_started = false
+    for _ in 0..8000 {
+        step_office(mut people, b, mut errands, 0.05)
+        if is_meeting_goal(goal_of(errands, 6)) { waited_then_started = true }
+        let home = true
+        for i in 0..9 {
+            if goal_of(errands, i.to_u32()) != Goal.Own ||
+                !close_point(people[i].spot, desk_in_building(b, people[i].place)) ||
+                people[i].seated != 1.0 { home = false }
+        }
+        if waited_then_started && home { break }
+    }
+    assert waited_then_started
+    for i in 0..9 {
+        assert goal_of(errands, i.to_u32()) == Goal.Own &&
+            close_point(people[i].spot, desk_in_building(b, people[i].place))
+    }
+}
+
+test "a round after which no frame ran drops its errands" {
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let errands = Errands {}
+    let round = [errand_of("a", ["b"])]
+    round_errands(true, round, people, mut errands)
+    assert goal_of(errands, 0) == Goal.Beside(1)
+    round_errands(false, round, people, mut errands)
+    for i in 0..PEOPLE { assert goal_of(errands, i.to_u32()) == Goal.Own }
+}
+
+test "two meeting rooms are always there, packed first with offices after them" {
+    let empty: Vec<Place> = []
+    let b0 = building_for(empty, 0)
+    assert b0.rooms.len() == 4
+    for m in 0..MEETING_ROOMS {
+        let r = b0.rooms[room_index(b0, meeting_room_number(m))]
+        assert r.width == MEETING_WIDTH && r.depth == MEETING_DEPTH && !r.office && r.number == meeting_room_number(m)
+    }
+    let space = open_space([0])
+    let none: Vec<u32> = []
+    let narrow = arrange(none, space, 6, 0)
+    let first = narrow.rooms[room_index(narrow, meeting_room_number(0))]
+    let second = narrow.rooms[room_index(narrow, meeting_room_number(1))]
+    assert first.far < second.far && first.left == HALL_WIDTH && second.left == HALL_WIDTH
+    let wide = arrange(none, space, 9, 0)
+    let a = wide.rooms[room_index(wide, meeting_room_number(0))]
+    let c = wide.rooms[room_index(wide, meeting_room_number(1))]
+    assert a.far == c.far && a.left == HALL_WIDTH && c.left == HALL_WIDTH + MEETING_WIDTH
+
+    let offices: Vec<u32> = [2, 3]
+    let mixed = arrange(offices, space, 16, 0)
+    let m0 = mixed.rooms[room_index(mixed, meeting_room_number(0))]
+    let m1 = mixed.rooms[room_index(mixed, meeting_room_number(1))]
+    let o2 = mixed.rooms[room_index(mixed, 2)]
+    let o3 = mixed.rooms[room_index(mixed, 3)]
+    assert m0.far == m1.far && m1.far == o2.far && o2.far == o3.far
+    assert m0.left == HALL_WIDTH && m1.left == HALL_WIDTH + MEETING_WIDTH
+    assert o2.left == HALL_WIDTH + 2 * MEETING_WIDTH && o3.left == o2.left + OFFICE_SIZE
+    assert mixed.nooks.len() == 1 &&
+        mixed.nooks[0].left == HALL_WIDTH + 2 * MEETING_WIDTH + 2 * OFFICE_SIZE
+
+    let places: Vec<Place> = []
+    for n in 0..12u32 { places.push(place(2 + n, 0, 0, true)) }
+    let b = building_for(places, 0)
+    let meets: Vec<Room> = []
+    for r in b.rooms { if is_meeting_room(r.number) { meets.push(r.clone()) } }
+    assert meets.len() == MEETING_ROOMS
+    for r in b.rooms {
+        if !r.office { continue }
+        for m in meets {
+            assert m.far < r.far || (m.far == r.far && m.left < r.left)
+        }
+    }
+}
+
+test "a meeting room on the outer wall has a solid wall there and glass elsewhere" {
+    let space = open_space([0])
+    let none: Vec<u32> = []
+    let b = arrange(none, space, 9, 0)
+    let r = b.rooms[room_index(b, meeting_room_number(1))]
+    assert r.left + r.width == b.width
+    let all = walls(b)
+    let solid = 0u64
+    for w in all {
+        if !w.along_x && w.x == b.width.to_f32() && w.z == r.far.to_f32() {
+            assert std.f32.abs(w.length - r.depth.to_f32()) < 0.001
+            if !w.glass { solid += 1 }
+        }
+    }
+    assert solid == 1
+    let near = r.far.to_f32() + r.depth.to_f32()
+    let near_glass: f32 = 0.0
+    for w in all {
+        if w.along_x && w.glass && std.f32.abs(w.z - near) < 0.001 &&
+            w.x >= r.left.to_f32() - 0.001 && w.x + w.length <= (r.left + r.width).to_f32() + 0.001 {
+            near_glass += w.length
+        }
+    }
+    assert std.f32.abs(near_glass - (r.width.to_f32() - MEETING_DOOR_WIDTH)) < 0.001
+    let net = ways(b)
+    let door = Spot { x: r.left.to_f32() + MEETING_DOOR_X, z: near, heading: 0.0 }
+    assert on_network(net, door)
+    assert next_corner(net, door, porch_spot(b)) is .Some(_)
+}
+
+test "an idle person leaves the break room for a visit and returns to their break place" {
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", false), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let own = break_place(b, people[0].break_slot).spot
+    assert room_at(b, people[0].spot) is .Some(BREAK_ROOM_NUMBER)
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    let reached = visit_reaches(mut people, b, mut errands, 0, 4000)
+    assert reached
+    assert people[0].goal_kind != GOAL_BREAK
+    for _ in 0..6000 {
+        step_office(mut people, b, mut errands, 0.05)
+        if goal_of(errands, 0) == Goal.Own && close_point(people[0].spot, own) &&
+            people[0].seated == 1.0 { break }
+    }
+    assert goal_of(errands, 0) == Goal.Own
+    assert close_point(people[0].spot, own)
+    assert room_at(b, people[0].spot) is .Some(BREAK_ROOM_NUMBER)
+}
+
+test "a person waiting outside the door starts the errand once inside" {
+    let people = walking_people(16)
+    admit(mut people, [member("a", "p", "a", true)], 7)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true), member("c", "p", "c", true),
+    ], 8)
+    let b = building_of(people)
+    let sa = slot_of(people, "a")
+    let sc = slot_of(people, "c")
+    people[sc].delay = 70.0
+    let porch = porch_spot(b)
+    let errands = Errands {}
+    apply_round([errand_of("c", ["a"])], people, mut errands)
+    assert goal_of(errands, sc.to_u32()) == Goal.Beside(sa.to_u32())
+    let saw_waiting = false
+    let saw_walk_in = false
+    let saw_errand = false
+    for _ in 0..4000 {
+        let before = people[sc].spot
+        step_office(mut people, b, mut errands, 0.05)
+        let after = people[sc].spot
+        assert std.f32.hypot(after.x - before.x, after.z - before.z) <= 0.05 + 0.003
+        if people[sc].delay > 0.0 {
+            assert close_point(after, porch)
+            saw_waiting = true
+            continue
+        }
+        if !people[sc].entered {
+            assert close_point(before, after) || after.x >= porch.x
+            if after.x < 0.0 { saw_walk_in = true }
+            if people[sc].goal_kind == GOAL_DESK { continue }
+        }
+        if people[sc].entered && people[sc].goal_kind != GOAL_DESK {
+            saw_errand = true
+        }
+        if errand_arrivals(people, b, errands)[sc] { break }
+    }
+    assert saw_waiting && saw_walk_in && saw_errand
+    assert people[sc].entered && errand_arrivals(people, b, errands)[sc]
+}
+
+test "arrived is true only when someone really stands or sits at the errand goal" {
+    let people = walking_people(16)
+    admit(mut people, [
+        member("a", "p", "a", true), member("b", "p", "b", true),
+        member("c", "p", "c", true), member("d", "p", "d", true),
+    ], 7)
+    let b = building_of(people)
+    let errands = Errands {}
+    begin(mut errands, 0, [1, 2])
+    begin(mut errands, 3, [0])
+    let saw_false = false
+    let saw_true = false
+    for _ in 0..6000 {
+        step_with_errands(mut people, b, 0.05, errands)
+        let arrived = errand_arrivals(people, b, errands)
+        for i in 0..4 {
+            let wish = goal_of(errands, i.to_u32())
+            if !arrived[i] {
+                saw_false = true
+                continue
+            }
+            saw_true = true
+            assert people[i].seated <= 0.001 || wish is Goal.Meeting(_, _)
+            match wish {
+                .Meeting(room, place) => {
+                    let at = meeting_place_at(b, room, place)
+                    assert close_point(people[i].spot, at.spot)
+                    if at.seat { assert people[i].seated >= 0.999 } else { assert people[i].seated <= 0.001 }
+                }
+                .Beside(target) => {
+                    let t = people[target.to_u64()]
+                    assert t.thread != NOBODY && !t.gone && !t.leaving && t.delay <= 0.0
+                    let apart = std.f32.hypot(
+                        body_spot(people[i]).x - body_spot(t).x, body_spot(people[i]).z - body_spot(t).z,
+                    )
+                    if target_moving(t) {
+                        assert apart <= BESIDE_REACH
+                    } else {
+                        assert people[i].goal_kind == GOAL_BESIDE && close_point(people[i].spot, people[i].goal)
+                    }
+                }
+                .Own => assert false,
+            }
+        }
+        step_errands(mut errands, 0.05, arrived)
+        if saw_true && saw_false { break }
+    }
+    assert saw_false && saw_true
+}
+
+test "256 people with 60 visits and two meetings cross no wall, walk at speed and come home" {
+    let people = walking_people(256)
+    let members: Vec<Member> = []
+    for i in 0..256 { members.push(member("p$i", "p", "t${i % 16}", true)) }
+    admit(mut people, members, 7)
+    let b = building_of(people)
+    let all = walls(b)
+    let homes: [Spot; 256] = [Spot { x: 0.0, z: 0.0, heading: 0.0 }; 256]
+    for i in 0..256 {
+        homes[i] = people[i].spot
+        assert people[i].seated == 1.0 && people[i].thread != NOBODY
+    }
+    let errands = Errands {}
+    begin(mut errands, 0, [1, 2, 3, 4, 5])
+    begin(mut errands, 6, [7, 8, 9, 10, 11])
+    for visit in 0..60 {
+        let sender = (16 + visit).to_u32()
+        let target = (80 + ((visit + 8) % 60)).to_u32()
+        begin(mut errands, sender, [target])
+    }
+    let done = false
+    for step in 0..5000 {
+        let before: [Spot; 256] = [Spot { x: 0.0, z: 0.0, heading: 0.0 }; 256]
+        for i in 0..256 { before[i] = people[i].spot }
+        step_office(mut people, b, mut errands, 0.1)
+        for i in 0..256 {
+            let moved = std.f32.hypot(
+                people[i].spot.x - before[i].x, people[i].spot.z - before[i].z,
+            )
+            assert moved <= 0.1 + 0.003
+            if moved > 0.0001 {
+                assert !link_crosses_wall(before[i], people[i].spot, all)
+            }
+        }
+        let home = true
+        for i in 0..256 {
+            if goal_of(errands, i.to_u32()) != Goal.Own || !close_point(people[i].spot, homes[i]) ||
+                people[i].seated != 1.0 { home = false }
+        }
+        if home && step > 10 { done = true; break }
+    }
+    assert done
+    for i in 0..256 {
+        assert goal_of(errands, i.to_u32()) == Goal.Own
+        assert close_point(people[i].spot, homes[i]) && people[i].seated == 1.0
+    }
+}
+

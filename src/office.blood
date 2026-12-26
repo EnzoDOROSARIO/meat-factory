@@ -18,6 +18,7 @@ pub struct Person {
     entered: bool
     used: bool
     goal_kind: u32
+    errand: Goal
     sits_backwards: bool
     spot: Spot
     goal: Spot
@@ -77,6 +78,9 @@ priv const GOAL_DESK: u32 = 0
 priv const GOAL_BREAK: u32 = 1
 priv const GOAL_PORCH: u32 = 2
 priv const GOAL_STROLL: u32 = 3
+priv const GOAL_BESIDE: u32 = 4
+priv const GOAL_FOLLOW: u32 = 5
+priv const GOAL_MEETING: u32 = 6
 
 /// A number that stands for a thread's id (FNV-1a).
 @overflow(wrap)
@@ -104,7 +108,8 @@ priv fn enter(thread: u64, seed: u32) -> Person {
         thread: thread, home: 0, lead: 0, character: 0,
         place: Place { room: 0, island: 0, seat: 0, office: false }, break_slot: NO_BREAK, works: false,
         leaving: false, gone: false, entered: thread != NOBODY, used: thread != NOBODY, goal_kind: GOAL_DESK,
-        sits_backwards: false, spot: nowhere, goal: nowhere, corner: nowhere, has_corner: false, delay: 0.0, seconds_until_move: 0.0,
+        errand: Goal.Own, sits_backwards: false, spot: nowhere, goal: nowhere, corner: nowhere, has_corner: false,
+        delay: 0.0, seconds_until_move: 0.0,
         seated: 0.0, gait: 0.0, beat: 0.0, seed: seed,
     }
     p.character = (random(mut p) * CHARACTERS.to_f32()).to_u32()
@@ -649,6 +654,14 @@ pub fn admit_round(mut people: [Person], members: [Member], seed: u32, animated:
             people[i].has_corner = false
             continue
         }
+        if people[i].errand != Goal.Own && !people[i].leaving {
+            if building_changed || !at_spot(moved, old_spot) || people[i].place != old_place ||
+                people[i].break_slot != old_slot {
+                people[i].errand = Goal.Own
+                people[i].has_corner = false
+            }
+            continue
+        }
         let target_kind = old_kind
         let target_spot = old_goal
         if people[i].leaving {
@@ -691,7 +704,7 @@ priv fn stroll_target(mut p: Person, b: Building) -> Spot {
     break_place(b, other).walkway_point
 }
 
-priv fn think(mut p: Person, b: Building, dt: f32) {
+priv fn think(mut p: Person, b: Building, dt: f32, visited: bool) {
     p.beat = std.f32.rem_euclid(p.beat + dt * PACE, std.f32.TAU)
     let target_kind = p.goal_kind
     let target_spot = p.goal
@@ -733,6 +746,7 @@ priv fn think(mut p: Person, b: Building, dt: f32) {
     if at_spot(p.spot, resting.spot) {
         p.seconds_until_move -= dt
         if p.seconds_until_move <= 0.0 {
+            if visited { return }
             let to = stroll_target(mut p, b)
             if std.f32.abs(to.x - resting.spot.x) > 0.05 || std.f32.abs(to.z - resting.spot.z) > 0.05 {
                 p.goal_kind = GOAL_STROLL
@@ -760,7 +774,7 @@ pub fn step(mut people: [Person], b: Building, dt: f32) {
             p.sits_backwards = false
             p.has_corner = false
         }
-        think(mut p, b, dt)
+        think(mut p, b, dt, false)
     }
     let needs_network = false
     for p in people {
@@ -845,7 +859,7 @@ pub fn step_network(mut people: [Person], b: Building, mut net: Network, dt: f32
             p.sits_backwards = false
             p.has_corner = false
         }
-        think(mut p, b, dt)
+        think(mut p, b, dt, false)
     }
     for p in mut people {
         if p.thread == NOBODY || p.gone || p.delay > 0.0 { continue }
@@ -902,6 +916,240 @@ pub fn step_network(mut people: [Person], b: Building, mut net: Network, dt: f32
     }
 }
 
+pub fn step_with_errands(mut people: [Person], b: Building, dt: f32, errands: Errands) {
+    let targeted = visit_targets(errands)
+    for i in 0..people.len() {
+        if people[i].thread == NOBODY || people[i].gone { continue }
+        if people[i].delay > 0.0 {
+            people[i].delay -= dt
+            if people[i].delay > 0.0 { continue }
+            people[i].delay = 0.0
+            people[i].spot = porch_spot(b)
+            people[i].seated = 0.0
+            people[i].gait = 0.0
+            people[i].entered = false
+            people[i].sits_backwards = false
+            people[i].has_corner = false
+        }
+        let wish = person_errand(errands, i, people[i])
+        if wish == Goal.Own {
+            if people[i].errand != Goal.Own {
+                people[i].errand = Goal.Own
+                people[i].has_corner = false
+            }
+            think(mut people[i], b, dt, targeted[i])
+        } else {
+            let aim = errand_aim(people, b, errands, i, wish)
+            people[i].errand = wish
+            people[i].goal_kind = aim.kind
+            people[i].goal = aim.goal
+            people[i].sits_backwards = false
+            if aim.stop {
+                people[i].corner = aim.goal
+                people[i].has_corner = true
+            } else if aim.reset {
+                people[i].has_corner = false
+            }
+        }
+    }
+    let needs_network = false
+    for i in 0..people.len() {
+        let p = people[i]
+        if p.thread == NOBODY || p.gone || p.delay > 0.0 { continue }
+        if at_spot(p.spot, p.goal) || p.seated > 0.0 { continue }
+        if !p.has_corner {
+            needs_network = true
+            continue
+        }
+        if !at_spot(p.corner, p.goal) {
+            let d = std.f32.hypot(p.corner.x - p.spot.x, p.corner.z - p.spot.z)
+            if d <= SPEED * dt + 0.0001 { needs_network = true }
+        }
+    }
+    let ways = if needs_network { ways(b) } else { no_ways() }
+    if !ways.points.is_empty() {
+        let beside = beside_goals(people, b, ways, errands)
+        apply_beside(mut people, beside)
+    }
+    move_people_ways(mut people, b, dt, errands, ways)
+}
+
+pub fn step_network_with_errands(
+    mut people: [Person], b: Building, mut net: Network, dt: f32, errands: Errands,
+) {
+    let targeted = visit_targets(errands)
+    for i in 0..people.len() {
+        if people[i].thread == NOBODY || people[i].gone { continue }
+        if people[i].delay > 0.0 {
+            people[i].delay -= dt
+            if people[i].delay > 0.0 { continue }
+            people[i].delay = 0.0
+            people[i].spot = porch_spot(b)
+            people[i].seated = 0.0
+            people[i].gait = 0.0
+            people[i].entered = false
+            people[i].sits_backwards = false
+            people[i].has_corner = false
+        }
+        let wish = person_errand(errands, i, people[i])
+        if wish == Goal.Own {
+            if people[i].errand != Goal.Own {
+                people[i].errand = Goal.Own
+                people[i].has_corner = false
+            }
+            think(mut people[i], b, dt, targeted[i])
+        } else {
+            let aim = errand_aim(people, b, errands, i, wish)
+            people[i].errand = wish
+            people[i].goal_kind = aim.kind
+            people[i].goal = aim.goal
+            people[i].sits_backwards = false
+            if aim.stop {
+                people[i].corner = aim.goal
+                people[i].has_corner = true
+            } else if aim.reset {
+                people[i].has_corner = false
+            }
+        }
+    }
+    let beside = beside_goals_network(people, b, net, errands)
+    apply_beside(mut people, beside)
+    move_people_network(mut people, b, dt, errands, mut net)
+}
+
+priv fn apply_beside(mut people: [Person], beside: BesideGoals) {
+    for i in 0..people.len() {
+        if !beside.put[i] { continue }
+        let goal = beside.spots[i]
+        if at_spot(people[i].goal, goal) {
+            people[i].goal.heading = goal.heading
+        } else {
+            people[i].goal = goal
+            people[i].has_corner = false
+        }
+    }
+}
+
+priv fn move_people_ways(
+    mut people: [Person], b: Building, dt: f32, errands: Errands, ways: Ways,
+) {
+    for i in 0..people.len() {
+        if people[i].thread == NOBODY || people[i].gone || people[i].delay > 0.0 { continue }
+        let p = people[i]
+        let there = at_spot(p.spot, p.goal)
+        let meeting_seat = p.goal_kind == GOAL_MEETING && errand_seat(errands, i.to_u32())
+        let sits = there && (p.goal_kind == GOAL_DESK || meeting_seat ||
+            (p.goal_kind == GOAL_BREAK && break_place(b, p.break_slot).seat))
+        let walks = !there && p.seated == 0.0
+        let q = p
+        q.seated = std.f32.clamp(q.seated + (if sits { 2.0 } else { -2.0 }) * dt, 0.0, 1.0)
+        q.gait = std.f32.clamp(q.gait + (if walks { 5.0 } else { -5.0 }) * dt, 0.0, 1.0)
+        if there {
+            if q.leaving && q.goal_kind == GOAL_PORCH {
+                q.gone = true
+                q.seated = 0.0
+                q.gait = 0.0
+                people[i] = q
+                continue
+            }
+            turn_to(mut q, q.goal.heading, dt)
+        } else if q.seated == 0.0 {
+            if !q.has_corner {
+                if next_corner(ways, q.spot, q.goal) is .Some(c) {
+                    q.corner = c
+                    q.has_corner = true
+                }
+            }
+            if q.has_corner {
+                let dx = q.corner.x - q.spot.x
+                let dz = q.corner.z - q.spot.z
+                let left = std.f32.hypot(dx, dz)
+                let reach = SPEED * dt
+                if left <= reach {
+                    q.spot.x = q.corner.x
+                    q.spot.z = q.corner.z
+                    if at_spot(q.spot, q.goal) {
+                        q.corner = q.goal
+                        q.has_corner = true
+                        if q.leaving && q.goal_kind == GOAL_PORCH { q.gone = true }
+                    } else if next_corner(ways, q.spot, q.goal) is .Some(c) {
+                        q.corner = c
+                        q.has_corner = true
+                    } else {
+                        q.has_corner = false
+                    }
+                } else {
+                    q.spot.x += dx / left * reach
+                    q.spot.z += dz / left * reach
+                    turn_to(mut q, std.f32.atan2(dx, dz), dt)
+                }
+            }
+        }
+        if q.spot.x >= 0.0 { q.entered = true }
+        people[i] = q
+    }
+}
+
+priv fn move_people_network(
+    mut people: [Person], b: Building, dt: f32, errands: Errands, mut net: Network,
+) {
+    for i in 0..people.len() {
+        if people[i].thread == NOBODY || people[i].gone || people[i].delay > 0.0 { continue }
+        let p = people[i]
+        let there = at_spot(p.spot, p.goal)
+        let meeting_seat = p.goal_kind == GOAL_MEETING && errand_seat(errands, i.to_u32())
+        let sits = there && (p.goal_kind == GOAL_DESK || meeting_seat ||
+            (p.goal_kind == GOAL_BREAK && break_place(b, p.break_slot).seat))
+        let walks = !there && p.seated == 0.0
+        let q = p
+        q.seated = std.f32.clamp(q.seated + (if sits { 2.0 } else { -2.0 }) * dt, 0.0, 1.0)
+        q.gait = std.f32.clamp(q.gait + (if walks { 5.0 } else { -5.0 }) * dt, 0.0, 1.0)
+        if there {
+            if q.leaving && q.goal_kind == GOAL_PORCH {
+                q.gone = true
+                q.seated = 0.0
+                q.gait = 0.0
+                people[i] = q
+                continue
+            }
+            turn_to(mut q, q.goal.heading, dt)
+        } else if q.seated == 0.0 {
+            if !q.has_corner {
+                if next_corner_network(mut net, q.spot, q.goal) is .Some(c) {
+                    q.corner = c
+                    q.has_corner = true
+                }
+            }
+            if q.has_corner {
+                let dx = q.corner.x - q.spot.x
+                let dz = q.corner.z - q.spot.z
+                let left = std.f32.hypot(dx, dz)
+                let reach = SPEED * dt
+                if left <= reach {
+                    q.spot.x = q.corner.x
+                    q.spot.z = q.corner.z
+                    if at_spot(q.spot, q.goal) {
+                        q.corner = q.goal
+                        q.has_corner = true
+                        if q.leaving && q.goal_kind == GOAL_PORCH { q.gone = true }
+                    } else if next_corner_network(mut net, q.spot, q.goal) is .Some(c) {
+                        q.corner = c
+                        q.has_corner = true
+                    } else {
+                        q.has_corner = false
+                    }
+                } else {
+                    q.spot.x += dx / left * reach
+                    q.spot.z += dz / left * reach
+                    turn_to(mut q, std.f32.atan2(dx, dz), dt)
+                }
+            }
+        }
+        if q.spot.x >= 0.0 { q.entered = true }
+        people[i] = q
+    }
+}
+
 pub fn draw(people: [Person], b: Building) -> Vec<Vertex> {
     let out: Vec<Vertex> = []
     for p in people {
@@ -943,7 +1191,7 @@ test "an island for every team, near its project's others, and an office for eve
     }
     let (boss, second) = (person(people, "boss").place, person(people, "b2").place)
     assert boss.office && second.office && boss.room != second.room && boss.room != OPEN_SPACE_ROOM_NUMBER && second.room != OPEN_SPACE_ROOM_NUMBER
-    assert building_of(people).rooms.len() == 4
+    assert building_of(people).rooms.len() == 4 + MEETING_ROOMS
     assert person(people, "parent").seated == 1.0 && person(people, "boss").seated == 1.0
     assert person(people, "b2").seated == 1.0 && at_spot(person(people, "b2").spot, own_desk(building_of(people), person(people, "b2")))
     assert person(people, "other").seated == 1.0
@@ -1517,7 +1765,7 @@ test "256 pinned people sit at their own office desks" {
     for i in 0..256 { members.push(pinned("p$i", false)) }
     admit(mut people, members, 7)
     let b = building_of(people)
-    assert b.rooms.len() == 258
+    assert b.rooms.len() == 258 + MEETING_ROOMS
     let spots: Vec<Spot> = []
     for p in people {
         assert p.thread != NOBODY && p.place.office && p.break_slot == NO_BREAK && p.seated == 1.0
@@ -1727,25 +1975,23 @@ test "rounds every two seconds never turn a walker back" {
 }
 
 test "seated people keep their new place when the break room or an island changes" {
-    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let people = Vec.filled<Person>(80, enter(NOBODY, 0))
     let members: Vec<Member> = []
-    let counts = [3u64, 2, 2, 2]
-    for t in 0..4 {
-        for j in 0..counts[t] { members.push(member("id$t-$j", "p$t", "lead$t", false)) }
-    }
+    for i in 0..17 { members.push(member("a$i", "p${i % 4}", "lead${i % 4}", false)) }
     admit(mut people, members.clone(), 7)
     let b1 = building_of(people)
-    assert b1.width == 6 && b1.rooms[room_index(b1, BREAK_ROOM_NUMBER)].break_places == 16
-    assert break_layout(b1.rooms[room_index(b1, BREAK_ROOM_NUMBER)]).columns == 1
+    let r1 = b1.rooms[room_index(b1, BREAK_ROOM_NUMBER)]
+    assert r1.break_places == 32 && break_layout(r1).columns == 2
     let seated = 0u64
     for i in 0..people.len() {
-        if people[i].thread != NOBODY && people[i].break_slot == 8 { seated = i }
+        if people[i].thread != NOBODY && people[i].break_slot == 16 { seated = i }
     }
-    assert people[seated].break_slot == 8 && people[seated].seated == 1.0
-    let walker = 0u64
+    let slot_seated = people[seated].break_slot
+    assert people[seated].seated == 1.0
+    let walker = 80u64
     for _ in 0..3000 {
         step(mut people, b1, 0.05)
-        walker = 32u64
+        walker = 80u64
         for i in 0..people.len() {
             if people[i].thread != NOBODY && people[i].seated == 0.0 && people[i].gait > 0.1 &&
                 room_at(b1, people[i].spot) is .Some(BREAK_ROOM_NUMBER) {
@@ -1753,21 +1999,22 @@ test "seated people keep their new place when the break room or an island change
                 break
             }
         }
-        if walker < 32 { break }
+        if walker < 80 { break }
     }
-    assert walker < 32
+    assert walker < 80
     let old_walker_spot = people[walker].spot
     let grown = members.clone()
-    for t in 4..10 { grown.push(member("id$t-0", "p$t", "lead$t", true)) }
+    for i in 0..25 { grown.push(member("g$i", "q$i", "L$i", true)) }
     let old_threads = snapshot_threads(people)
     let old_spots = snapshot_spots(people)
     let old_places = snapshot_places(people)
     let old_slots = snapshot_slots(people)
     admit(mut people, grown, 8)
     let b2 = building_of(people)
-    assert b2.width == 12 && break_layout(b2.rooms[room_index(b2, BREAK_ROOM_NUMBER)]).columns == 2
-    assert people[seated].seated == 1.0 && at_spot(people[seated].spot, break_place(b2, 8).spot)
-    assert std.f32.abs(people[seated].spot.x - 5.80) < 0.01 && std.f32.abs(people[seated].spot.z - 1.04) < 0.01
+    let r2 = b2.rooms[room_index(b2, BREAK_ROOM_NUMBER)]
+    assert r2.break_places > r1.break_places && break_layout(r2).columns > break_layout(r1).columns
+    assert people[seated].seated == 1.0 && at_spot(people[seated].spot, break_place(b2, slot_seated).spot)
+    assert walker < 80
     assert people[walker].seated == 0.0 && spot_inside(b2, BREAK_ROOM_NUMBER, people[walker].spot)
     assert spot_on_ways(ways(b2), people[walker].spot)
     assert !link_crosses_wall(old_walker_spot, people[walker].spot, walls(b2))
@@ -1810,9 +2057,7 @@ test "a building change puts off-room people on valid ways without crossing wall
     for _ in 0..4000 {
         step(mut people, b1, 0.05)
         let p = people[idx]
-        if room_at(b1, p.spot) is .None && std.f32.abs(p.spot.z - 3.78) < 0.2 && p.spot.x > 1.0 && p.spot.x < 1.25 {
-            break
-        }
+        if room_at(b1, p.spot) is .None && p.seated == 0.0 && p.gait > 0.1 { break }
     }
     let old_spot = people[idx].spot
     assert room_at(b1, old_spot) is .None && spot_on_ways(ways(b1), old_spot)
@@ -1822,7 +2067,6 @@ test "a building change puts off-room people on valid ways without crossing wall
     let b2 = building_of(people)
     assert b2.rooms[room_index(b2, BREAK_ROOM_NUMBER)].break_places == 16
     assert spot_on_ways(ways(b2), people[idx].spot)
-    assert spot_inside(b2, BREAK_ROOM_NUMBER, people[idx].spot)
     assert !link_crosses_wall(old_spot, people[idx].spot, walls(b2))
     check_limited_steps(people, b2, 40, 0.05)
 

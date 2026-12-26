@@ -1,0 +1,439 @@
+namespace meat_factory
+
+@derive(std.Json)
+priv struct FakeMail {
+    id: str
+    fromThread: Option<str>
+    thread: Option<str>
+    to: str
+    toKind: str
+    state: str
+    createdAt: u64
+    body: str
+}
+
+priv fn letter(id: str, from: str, to: str, at: u64) -> FakeMail {
+    FakeMail {
+        id: id.clone(),
+        fromThread: .Some(from.clone()),
+        thread: .Some(to.clone()),
+        to: "thread:$to",
+        toKind: "thread",
+        state: "delivered",
+        createdAt: at,
+        body: "hello",
+    }
+}
+
+priv fn mails_reply(mails: Vec<FakeMail>) -> str { std.json.encode(mails) }
+
+priv fn one(mail: FakeMail) -> str {
+    let mails: Vec<FakeMail> = []
+    mails.push(mail.clone())
+    std.json.encode(mails)
+}
+
+priv struct MailServer {
+    mail: str
+    asked: Vec<str>
+}
+
+priv fn mail_server() -> MailServer { MailServer { mail: "[]", asked: [] } }
+
+priv fn mail_reply(mut s: MailServer, operation: str, input: str) -> str fails { std.json.Bad } {
+    s.asked.push(operation.clone())
+    if operation == "runs.list" {
+        return "[{\"kind\":\"agent.turn\",\"threadId\":\"a\",\"agent\":{\"id\":\"x\"}}]"
+    }
+    if operation == "threads.counts" {
+        return std.json.encode(Counts {
+            pinned: 0,
+            sections: Sections { idle: 0 },
+            activeSubagents: [],
+            subagents: [],
+        })
+    }
+    if operation == "threads.facts" {
+        let facts: Vec<Fact> = []
+        let threads = std.json.decode<ThreadsInput>(input)?.threads
+        assert threads.len() > 0 && threads.len() <= THREADS_LIMIT
+        for thread in threads {
+            facts.push(Fact {
+                thread: thread.clone(),
+                state: "working",
+                pinned: false,
+                done: false,
+                settled: false,
+                snoozedUntil: .None,
+                parent: .None,
+                empty: false,
+            })
+        }
+        return std.json.encode(Facts { facts: facts })
+    }
+    if operation == "threads.many" {
+        let found: Vec<Thread> = []
+        let threads = std.json.decode<ThreadsInput>(input)?.threads
+        assert threads.len() > 0 && threads.len() <= THREADS_LIMIT
+        for thread in threads { found.push(Thread { id: thread.clone(), project: .None }) }
+        return std.json.encode(Known { threads: found })
+    }
+    if operation == "agents.read" {
+        assert input == "{\"box\":\"all\",\"limit\":20}"
+        return s.mail.clone()
+    }
+    assert operation == "threads.list"
+    std.json.encode(Threads { threads: [], next: .None })
+}
+
+/// Runs a round from `next`, leaves the next round's question there, and gives who is there and the errands.
+priv fn mail_round(mut s: MailServer, mut next: Question) -> (Vec<Member>, Vec<Errand>)
+    fails { std.json.Bad } {
+    s.asked = []
+    loop {
+        let notes = std.json.decode<Notes>(std.json.encode(next.notes))?
+        let answered = answer(move notes, mail_reply(mut s, next.operation, next.input)?)?
+        next = answered.next
+        if answered.present is .Some(present) {
+            let shown = present.clone()
+            return (shown, answered.errands)
+        }
+        assert answered.errands.is_empty()
+        assert next.wait == 0
+    }
+}
+
+/// Runs a round whose `agents.read` reply is `[]`, and checks that `a` is still there.
+priv fn empty_round(mut s: MailServer, mut next: Question) -> Vec<Errand>
+    fails { std.json.Bad } {
+    s.mail = "[]"
+    let (present, errands) = mail_round(mut s, mut next)?
+    assert present.len() == 1 && present[0].thread == "a" && present[0].working
+    errands
+}
+
+priv fn errand_text(errands: [Errand]) -> str {
+    let parts: Vec<str> = []
+    for errand in errands {
+        parts.push("${errand.sender}>${std.text.join(errand.recipients, ",")}")
+    }
+    parts.sort()
+    std.text.join(parts, " ")
+}
+
+test "first mail reply replays nothing" {
+    let s = mail_server()
+    let next = first_question()
+    s.mail = one(letter("m1", "a", "b", 1000))
+    let (present, errands) = mail_round(mut s, mut next)?
+    assert present.len() == 1 && present[0].thread == "a"
+    assert errands.is_empty()
+    assert s.asked[s.asked.len() - 1] == "agents.read"
+    assert next.operation == "runs.list" && next.wait == ROUND_WAIT
+    for _ in 0..12 {
+        let more = empty_round(mut s, mut next)?
+        assert more.is_empty()
+    }
+}
+
+test "one message gives one visit once after the group has closed" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    s.mail = one(letter("m1", "a", "b", 1000))
+    let (_, first) = mail_round(mut s, mut next)?
+    assert first.is_empty()
+    for _ in 0..4 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let closed = empty_round(mut s, mut next)?
+    assert errand_text(closed) == "a>b"
+    let after = empty_round(mut s, mut next)?
+    assert after.is_empty()
+}
+
+test "three messages four seconds apart make one meeting and no visit" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    s.mail = one(letter("m1", "a", "b", 1000))
+    let (_, e1) = mail_round(mut s, mut next)?
+    assert e1.is_empty()
+    assert empty_round(mut s, mut next)?.is_empty()
+    s.mail = mails_reply([letter("m2", "a", "c", 5000), letter("m1", "a", "b", 1000)])
+    let (_, e2) = mail_round(mut s, mut next)?
+    assert e2.is_empty()
+    assert empty_round(mut s, mut next)?.is_empty()
+    s.mail = mails_reply([
+        letter("m3", "a", "d", 9000),
+        letter("m2", "a", "c", 5000),
+        letter("m1", "a", "b", 1000),
+    ])
+    let (_, e3) = mail_round(mut s, mut next)?
+    assert e3.is_empty()
+    for _ in 0..4 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let meeting = empty_round(mut s, mut next)?
+    assert errand_text(meeting) == "a>b,c,d"
+}
+
+test "two messages to the same person give one visit" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    s.mail = one(letter("m1", "a", "b", 1000))
+    let (_, e1) = mail_round(mut s, mut next)?
+    assert e1.is_empty()
+    s.mail = mails_reply([letter("m2", "a", "b", 3000), letter("m1", "a", "b", 1000)])
+    let (_, e2) = mail_round(mut s, mut next)?
+    assert e2.is_empty()
+    for _ in 0..4 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let closed = empty_round(mut s, mut next)?
+    assert errand_text(closed) == "a>b"
+}
+
+test "two senders at the same time do not mix" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    s.mail = mails_reply([letter("m1", "a", "b", 5000), letter("m2", "c", "d", 5000)])
+    let (_, first) = mail_round(mut s, mut next)?
+    assert first.is_empty()
+    for _ in 0..4 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let closed = empty_round(mut s, mut next)?
+    assert errand_text(closed) == "a>b c>d"
+    assert closed.len() == 2
+}
+
+test "the same reply again gives nothing" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    let same = one(letter("m1", "a", "b", 1000))
+    s.mail = same.clone()
+    let (_, e1) = mail_round(mut s, mut next)?
+    assert e1.is_empty()
+    s.mail = same.clone()
+    let (_, e2) = mail_round(mut s, mut next)?
+    assert e2.is_empty()
+    for _ in 0..3 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let closed = empty_round(mut s, mut next)?
+    assert errand_text(closed) == "a>b"
+    s.mail = same
+    let (_, e3) = mail_round(mut s, mut next)?
+    assert e3.is_empty()
+    let after = empty_round(mut s, mut next)?
+    assert after.is_empty()
+}
+
+test "messages with the same createdAt in two replies are both counted" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    s.mail = one(letter("m1", "a", "b", 7000))
+    let (_, e1) = mail_round(mut s, mut next)?
+    assert e1.is_empty()
+    s.mail = mails_reply([letter("m2", "a", "c", 7000), letter("m1", "a", "b", 7000)])
+    let (_, e2) = mail_round(mut s, mut next)?
+    assert e2.is_empty()
+    for _ in 0..4 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let closed = empty_round(mut s, mut next)?
+    assert errand_text(closed) == "a>b,c"
+}
+
+test "mail to a human, to oneself, refused or without a sender does nothing" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    let human = FakeMail {
+        id: "h",
+        fromThread: .Some("a"),
+        thread: .None,
+        to: "human:x",
+        toKind: "human",
+        state: "delivered",
+        createdAt: 1000,
+        body: "hi",
+    }
+    let remote = FakeMail {
+        id: "r",
+        fromThread: .Some("a"),
+        thread: .Some("b"),
+        to: "notre://peer/agent/x",
+        toKind: "remote",
+        state: "delivered",
+        createdAt: 1100,
+        body: "hi",
+    }
+    let mine = FakeMail {
+        id: "s",
+        fromThread: .Some("a"),
+        thread: .Some("a"),
+        to: "thread:a",
+        toKind: "thread",
+        state: "delivered",
+        createdAt: 1200,
+        body: "hi",
+    }
+    let refused = FakeMail {
+        id: "f",
+        fromThread: .Some("a"),
+        thread: .Some("b"),
+        to: "thread:b",
+        toKind: "thread",
+        state: "refused",
+        createdAt: 1300,
+        body: "hi",
+    }
+    let failed = FakeMail {
+        id: "x",
+        fromThread: .Some("a"),
+        thread: .Some("b"),
+        to: "thread:b",
+        toKind: "thread",
+        state: "failed",
+        createdAt: 1400,
+        body: "hi",
+    }
+    let unnamed = FakeMail {
+        id: "n",
+        fromThread: .None,
+        thread: .Some("b"),
+        to: "thread:b",
+        toKind: "thread",
+        state: "delivered",
+        createdAt: 1500,
+        body: "hi",
+    }
+    s.mail = mails_reply([human, remote, mine, refused, failed, unnamed])
+    let (_, first) = mail_round(mut s, mut next)?
+    assert first.is_empty()
+    for _ in 0..12 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+}
+
+test "not delivered yet takes the recipient from to" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    let queued = FakeMail {
+        id: "m1",
+        fromThread: .Some("a"),
+        thread: .None,
+        to: "thread:b",
+        toKind: "thread",
+        state: "queued",
+        createdAt: 1000,
+        body: "hi",
+    }
+    s.mail = one(queued)
+    let (_, first) = mail_round(mut s, mut next)?
+    assert first.is_empty()
+    for _ in 0..4 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let closed = empty_round(mut s, mut next)?
+    assert errand_text(closed) == "a>b"
+}
+
+test "twenty seconds after the first message gives the group out" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    let names = ["b", "c", "d", "e", "f"]
+    for i in 0..5 {
+        let at = 1000 + i * 4000
+        s.mail = one(letter("m$i", "a", names[i], at))
+        let (_, errands) = mail_round(mut s, mut next)?
+        assert errands.is_empty()
+        assert empty_round(mut s, mut next)?.is_empty()
+    }
+    s.mail = one(letter("m5", "a", "g", 21000))
+    let (_, split) = mail_round(mut s, mut next)?
+    assert errand_text(split) == "a>b,c,d,e,f"
+    for _ in 0..4 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let rest = empty_round(mut s, mut next)?
+    assert errand_text(rest) == "a>g"
+}
+
+test "an empty or broken reply completes the round and the next works" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    s.mail = ""
+    let (present, empty) = mail_round(mut s, mut next)?
+    assert present.len() == 1 && present[0].thread == "a"
+    assert empty.is_empty()
+    assert next.operation == "runs.list" && next.wait == ROUND_WAIT
+    s.mail = "not json"
+    let (present, broken) = mail_round(mut s, mut next)?
+    assert present.len() == 1 && present[0].thread == "a"
+    assert broken.is_empty()
+    s.mail = "{}"
+    let (present, wrong) = mail_round(mut s, mut next)?
+    assert present.len() == 1 && present[0].thread == "a"
+    assert wrong.is_empty()
+    s.mail = one(letter("m1", "a", "b", 1000))
+    let (_, first) = mail_round(mut s, mut next)?
+    assert first.is_empty()
+    s.mail = ""
+    let (_, skipped) = mail_round(mut s, mut next)?
+    assert skipped.is_empty()
+    for _ in 0..4 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let closed = empty_round(mut s, mut next)?
+    assert errand_text(closed) == "a>b"
+}
+
+test "a long body with quotes and escapes is skipped" {
+    let s = mail_server()
+    let next = first_question()
+    let _ = empty_round(mut s, mut next)?
+    let body = ""
+    for i in 0..200 {
+        body.push("line $i: \"quoted\", \\ slash\n\t")
+    }
+    assert body.len() > 1000
+    let mail = FakeMail {
+        id: "m1",
+        fromThread: .Some("a"),
+        thread: .Some("b"),
+        to: "thread:b",
+        toKind: "thread",
+        state: "delivered",
+        createdAt: 1000,
+        body: body,
+    }
+    s.mail = one(mail)
+    let (_, first) = mail_round(mut s, mut next)?
+    assert first.is_empty()
+    for _ in 0..4 {
+        let errands = empty_round(mut s, mut next)?
+        assert errands.is_empty()
+    }
+    let closed = empty_round(mut s, mut next)?
+    assert errand_text(closed) == "a>b"
+}

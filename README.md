@@ -2,9 +2,11 @@
 
 A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
 random character. Everyone has a desk: who works sits at it, who is idle and not pinned rests in the break room, and who
-is pinned and idle stays at their office desk. People come in and go out through the door onto the porch. Drag the plan
-to move over it, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the
-whole office again.
+is pinned and idle stays at their office desk. People come in and go out through the door onto the porch. When an agent
+writes to one other, the sender walks to their side for a short visit; when it writes to several, they meet in a meeting
+room for a short moment. Only each message's sender, recipients and time are used, never its text. Drag the plan to move
+over it, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office
+again.
 
 - The office is one open space, without walls between the projects.
 - A thread that is not pinned leads an island of desks in the open space when it has no parent in the office, has
@@ -35,6 +37,10 @@ offices come and go with the pinned threads, for up to 256 people.
 | `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, who rests where, how they walk over the ways, and how they look doing it |
 | `src/plan.blood` | The floor plan: the open space with its islands, the break room, the offices, the walls, and the ways between them |
 | `src/furniture.blood` | The walls, the desks, the signs and the other furniture |
+| `src/errands.blood` | Visits and meetings: who goes where, and for how long |
+| `src/errand_people.blood` | Who walks on an errand, beside whom, and when they arrive |
+| `src/meeting.blood` | The meeting rooms: furniture, places, doors and ways |
+| `src/mail.blood` | Which messages agents sent, gathered into errands |
 | `src/model.blood` | Reads Kenney's furniture models (`.glb`) |
 | `src/geometry.blood` | Points, light, the camera's eye and matrix, and the floor point under a place of the view |
 | `src/view.blood` | The chosen view: zooming, dragging and automatic framing of the whole office |

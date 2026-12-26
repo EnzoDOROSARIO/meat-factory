@@ -1,0 +1,1088 @@
+/// Who is on which errand and when: visits between two people and meetings of several.
+namespace meat_factory
+
+/// The number of meeting rooms.
+pub const MEETING_ROOMS: u64 = 2
+/// The most waiting errands.
+pub const MAX_WAITING: u64 = 16
+/// The most people in the office.
+pub const PEOPLE: u64 = 256
+
+/// How long a visit stays once arrived.
+pub const VISIT_STAY: f32 = 4.0
+/// How long a visitor may take to arrive before giving up.
+pub const VISIT_GIVE_UP: f32 = 60.0
+/// How long a meeting waits for the rest after the first arrival.
+pub const MEETING_GATHERING: f32 = 20.0
+/// How long a meeting lasts once its clock starts.
+pub const MEETING_LENGTH: f32 = 6.0
+/// How long a waiting errand may wait before it is dropped.
+pub const MEETING_WAIT_LIMIT: f32 = 60.0
+/// How long a meeting may hold its room before anyone arrives.
+pub const MEETING_EMPTY_LIMIT: f32 = 60.0
+
+priv const VISIT_WALKING: u8 = 1
+priv const VISIT_STAYING: u8 = 2
+priv const VISIT_FINISHING: u8 = 3
+
+priv const ROOM_FREE: u8 = 0
+priv const ROOM_GATHERING: u8 = 1
+priv const ROOM_MEETING: u8 = 2
+
+priv const WAITING_VISIT: u8 = 1
+priv const WAITING_MEETING: u8 = 2
+
+/// Where someone's own business is, beside someone, or at a place in a meeting room.
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Goal {
+    Own
+    Beside(u32)
+    Meeting(u32, u32)
+}
+
+pub fn visit_targets(errands: Errands) -> [bool; 256] {
+    let targets: [bool; 256] = [false; 256]
+    for i in 0..PEOPLE {
+        let visit = errands.visits[i]
+        if visit.state != 0 { targets[visit.target.to_u64()] = true }
+    }
+    targets
+}
+
+pub fn visit_staying_to(errands: Errands, sender: u32, target: u32) -> bool {
+    if sender.to_u64() >= PEOPLE || target.to_u64() >= PEOPLE { return false }
+    let visit = errands.visits[sender.to_u64()]
+    visit.state != VISIT_WALKING && visit.state != 0 && visit.target.to_u32() == target
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Visit {
+    state: u8 = 0
+    target: u8 = 0
+    time: f32 = 0.0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Guest {
+    person: u8 = 0
+    place: u8 = 0
+    arrived: u8 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Meeting {
+    phase: u8 = 0
+    count: u8 = 0
+    members: [Guest; 16] = [Guest {}; 16]
+    first: u8 = 0
+    wait: f32 = 0.0
+    time: f32 = 0.0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Waiting {
+    kind: u8 = 0
+    count: u8 = 0
+    waited: f32 = 0.0
+    people: [u8; 16] = [0; 16]
+}
+
+/// The errands of the office. All zero means no errand at all.
+@repr(C)
+pub struct Errands {
+    visits: [Visit; 256] = [Visit {}; 256]
+    rooms: [Meeting; 2] = [Meeting {}; 2]
+    waiting: [Waiting; 16] = [Waiting {}; 16]
+    waiting_count: u8 = 0
+}
+
+priv fn clear_visit(mut errands: Errands, person: u64) {
+    errands.visits[person] = Visit {}
+}
+
+priv fn among(people: [u8; 16], count: u64, person: u8) -> bool {
+    for i in 0..count {
+        if people[i] == person { return true }
+    }
+    false
+}
+
+/// Whether `person` is in a running meeting.
+priv fn in_running(errands: Errands, person: u8) -> bool {
+    for r in 0..MEETING_ROOMS {
+        let room = errands.rooms[r]
+        if room.phase == ROOM_FREE { continue }
+        for i in 0..room.count.to_u64() {
+            if room.members[i].person == person { return true }
+        }
+    }
+    false
+}
+
+/// Whether `person` is in a running meeting or called to a waiting or running one.
+priv fn called(errands: Errands, person: u8) -> bool {
+    if in_running(errands, person) { return true }
+    for i in 0..errands.waiting_count.to_u64() {
+        let waiting = errands.waiting[i]
+        if waiting.kind == WAITING_MEETING && among(waiting.people, waiting.count.to_u64(), person) { return true }
+    }
+    false
+}
+
+priv fn has_visit(errands: Errands, sender: u8, target: u8) -> bool {
+    let visit = errands.visits[sender.to_u64()]
+    if visit.state != 0 && visit.target == target { return true }
+    for i in 0..errands.waiting_count.to_u64() {
+        let waiting = errands.waiting[i]
+        if waiting.kind == WAITING_VISIT && waiting.people[0] == sender && waiting.people[1] == target { return true }
+    }
+    false
+}
+
+priv fn can_start_visit(errands: Errands, sender: u8, target: u8) -> bool {
+    errands.visits[sender.to_u64()].state == 0 && !in_running(errands, sender) && !called(errands, target)
+}
+
+priv fn remove_waiting(mut errands: Errands, at: u64) {
+    let count = errands.waiting_count.to_u64()
+    for i in at..count - 1 {
+        let next = errands.waiting[i + 1]
+        errands.waiting[i] = next
+    }
+    errands.waiting[count - 1] = Waiting {}
+    errands.waiting_count -= 1
+}
+
+priv fn enqueue(mut errands: Errands, kind: u8, count: u8, people: [u8; 16]) {
+    if errands.waiting_count.to_u64() >= MAX_WAITING { remove_waiting(mut errands, 0) }
+    let at = errands.waiting_count.to_u64()
+    errands.waiting[at] = Waiting { kind: kind, count: count, people: people }
+    errands.waiting_count += 1
+}
+
+priv fn enqueue_visit(mut errands: Errands, sender: u8, target: u8) {
+    let people: [u8; 16] = [0; 16]
+    people[0] = sender
+    people[1] = target
+    enqueue(mut errands, WAITING_VISIT, 2, people)
+}
+
+priv fn room_for(errands: Errands, people: [u8; 16], count: u64) -> u64 {
+    for i in 0..count {
+        if in_running(errands, people[i]) { return MEETING_ROOMS }
+    }
+    for r in 0..MEETING_ROOMS {
+        if errands.rooms[r].phase == ROOM_FREE { return r }
+    }
+    MEETING_ROOMS
+}
+
+priv fn clear_room(mut errands: Errands, room: u64) {
+    errands.rooms[room] = Meeting {}
+}
+
+priv fn preempt_visits_for_start(mut errands: Errands, people: [u8; 16], count: u64) {
+    for i in 0..PEOPLE {
+        let state = errands.visits[i].state
+        if state == 0 { continue }
+        let target = errands.visits[i].target
+        let sender_in = among(people, count, i.to_u8())
+        let target_in = among(people, count, target)
+        if sender_in && target_in {
+            clear_visit(mut errands, i)
+        } else if sender_in {
+            if state == VISIT_STAYING {
+                errands.visits[i].state = VISIT_FINISHING
+            } else if state != VISIT_FINISHING {
+                clear_visit(mut errands, i)
+            }
+        } else if target_in {
+            if state == VISIT_WALKING {
+                clear_visit(mut errands, i)
+                enqueue_visit(mut errands, i.to_u8(), target)
+            } else {
+                clear_visit(mut errands, i)
+            }
+        }
+    }
+}
+
+priv fn requeue_walking(mut errands: Errands, people: [u8; 16], count: u64) {
+    for i in 0..PEOPLE {
+        if errands.visits[i].state != VISIT_WALKING { continue }
+        let target = errands.visits[i].target
+        if !among(people, count, target) { continue }
+        clear_visit(mut errands, i)
+        enqueue_visit(mut errands, i.to_u8(), target)
+    }
+}
+
+priv fn start_meeting(mut errands: Errands, room: u64, people: [u8; 16], count: u64) {
+    clear_room(mut errands, room)
+    errands.rooms[room].phase = ROOM_GATHERING
+    errands.rooms[room].count = count.to_u8()
+    for i in 0..count {
+        let person = people[i]
+        errands.rooms[room].members[i].person = person
+        errands.rooms[room].members[i].place = i.to_u8()
+        errands.rooms[room].members[i].arrived = 0
+    }
+    preempt_visits_for_start(mut errands, people, count)
+}
+
+priv fn start_one(mut errands: Errands) -> bool {
+    for i in 0..errands.waiting_count.to_u64() {
+        let waiting = errands.waiting[i]
+        if waiting.kind == WAITING_VISIT {
+            let sender = waiting.people[0]
+            let target = waiting.people[1]
+            if !can_start_visit(errands, sender, target) { continue }
+            remove_waiting(mut errands, i)
+            errands.visits[sender.to_u64()].state = VISIT_WALKING
+            errands.visits[sender.to_u64()].target = target
+            errands.visits[sender.to_u64()].time = 0.0
+            return true
+        }
+        if waiting.kind == WAITING_MEETING {
+            let count = waiting.count.to_u64()
+            let room = room_for(errands, waiting.people, count)
+            if room >= MEETING_ROOMS { continue }
+            remove_waiting(mut errands, i)
+            start_meeting(mut errands, room, waiting.people, count)
+            return true
+        }
+    }
+    false
+}
+
+priv fn start_waiting(mut errands: Errands) {
+    while start_one(mut errands) {}
+}
+
+priv fn begin_visit(mut errands: Errands, sender: u8, target: u8) {
+    if has_visit(errands, sender, target) { return }
+    if can_start_visit(errands, sender, target) {
+        errands.visits[sender.to_u64()].state = VISIT_WALKING
+        errands.visits[sender.to_u64()].target = target
+        errands.visits[sender.to_u64()].time = 0.0
+    } else {
+        enqueue_visit(mut errands, sender, target)
+    }
+}
+
+priv fn begin_meeting(mut errands: Errands, people: [u8; 16], count: u64) {
+    let room = room_for(errands, people, count)
+    if room < MEETING_ROOMS {
+        start_meeting(mut errands, room, people, count)
+    } else {
+        enqueue(mut errands, WAITING_MEETING, count.to_u8(), people)
+        requeue_walking(mut errands, people, count)
+    }
+}
+
+pub fn begin(mut errands: Errands, sender: u32, recipients: [u32]) {
+    if sender.to_u64() >= PEOPLE { return }
+    let chosen: [u8; 16] = [0; 16]
+    let found: u64 = 0
+    let total: u64 = 0
+    for recipient in recipients {
+        if recipient == sender || recipient.to_u64() >= PEOPLE { continue }
+        let person = recipient.to_u8()
+        let seen = false
+        for i in 0..found {
+            if chosen[i] == person { seen = true }
+        }
+        if seen { continue }
+        if found < 15 {
+            chosen[found] = person
+            found += 1
+        }
+        total += 1
+    }
+    if total == 0 { return }
+    if total == 1 {
+        begin_visit(mut errands, sender.to_u8(), chosen[0])
+    } else {
+        let people: [u8; 16] = [0; 16]
+        people[0] = sender.to_u8()
+        let count = found + 1
+        for i in 0..count - 1 { people[i + 1] = chosen[i] }
+        begin_meeting(mut errands, people, count)
+    }
+}
+
+priv fn arrive(mut errands: Errands, at: u64) {
+    errands.visits[at].state = VISIT_STAYING
+    errands.visits[at].time = VISIT_STAY
+    let target = errands.visits[at].target
+    let other = target.to_u64()
+    if other != at && errands.visits[other].state == VISIT_WALKING && errands.visits[other].target == at.to_u8() {
+        errands.visits[other].state = VISIT_STAYING
+        errands.visits[other].time = VISIT_STAY
+    }
+}
+
+/// Moves errands on by `seconds`. `arrived[i]` is about the goal `goal_of` gives now, before this step: standing at
+/// one's desk is not having arrived at a visit that has just begun.
+pub fn step_errands(mut errands: Errands, seconds: f32, arrived: [bool; 256]) {
+    let none: [bool; 256] = [false; 256]
+    step_errands_waiting(mut errands, seconds, arrived, none)
+}
+
+pub fn step_errands_waiting(
+    mut errands: Errands, seconds: f32, arrived: [bool; 256], waiting: [bool; 256],
+) {
+    let i = 0
+    while i < errands.waiting_count.to_u64() {
+        let queued = errands.waiting[i]
+        let blocked = if queued.kind == WAITING_VISIT {
+            waiting[queued.people[0].to_u64()] || waiting[queued.people[1].to_u64()]
+        } else {
+            let any_waiting = false
+            for j in 0..queued.count.to_u64() {
+                if waiting[queued.people[j].to_u64()] { any_waiting = true }
+            }
+            any_waiting
+        }
+        if blocked {
+            i += 1
+            continue
+        }
+        errands.waiting[i].waited += seconds
+        if errands.waiting[i].waited >= MEETING_WAIT_LIMIT {
+            remove_waiting(mut errands, i)
+        } else {
+            i += 1
+        }
+    }
+
+    for r in 0..MEETING_ROOMS {
+        let phase = errands.rooms[r].phase
+        let blocked = false
+        for j in 0..errands.rooms[r].count.to_u64() {
+            if waiting[errands.rooms[r].members[j].person.to_u64()] { blocked = true }
+        }
+        if blocked { continue }
+        if phase == ROOM_GATHERING {
+            let was_first = errands.rooms[r].first != 0
+            errands.rooms[r].wait += seconds
+            let any = false
+            let all = true
+            for j in 0..errands.rooms[r].count.to_u64() {
+                let person = errands.rooms[r].members[j].person
+                let at = person.to_u64()
+                if errands.visits[at].state != VISIT_FINISHING && arrived[at] {
+                    errands.rooms[r].members[j].arrived = 1
+                }
+                if errands.rooms[r].members[j].arrived != 0 { any = true } else { all = false }
+            }
+            if !was_first && any {
+                errands.rooms[r].first = 1
+                errands.rooms[r].wait = 0.0
+            }
+            if errands.rooms[r].first == 0 {
+                if errands.rooms[r].wait >= MEETING_EMPTY_LIMIT { clear_room(mut errands, r) }
+            } else if all {
+                errands.rooms[r].phase = ROOM_MEETING
+                errands.rooms[r].time = 0.0
+            } else if errands.rooms[r].wait >= MEETING_GATHERING {
+                errands.rooms[r].phase = ROOM_MEETING
+                errands.rooms[r].time = 0.0
+            }
+        } else if phase == ROOM_MEETING {
+            errands.rooms[r].time += seconds
+            if errands.rooms[r].time >= MEETING_LENGTH { clear_room(mut errands, r) }
+        }
+    }
+
+    for i in 0..PEOPLE {
+        let state = errands.visits[i].state
+        let other = errands.visits[i].target.to_u64()
+        let paused = waiting[i] || waiting[other]
+        if state == VISIT_STAYING || state == VISIT_FINISHING {
+            let left = errands.visits[i].time - seconds
+            if left <= 0.0 {
+                clear_visit(mut errands, i)
+            } else {
+                errands.visits[i].time = left
+            }
+        } else if state == VISIT_WALKING && !paused {
+            errands.visits[i].time += seconds
+        }
+    }
+    for i in 0..PEOPLE {
+        if errands.visits[i].state != VISIT_WALKING { continue }
+        let other = errands.visits[i].target.to_u64()
+        if waiting[i] || waiting[other] { continue }
+        let elapsed = errands.visits[i].time
+        if arrived[i] && elapsed <= VISIT_GIVE_UP {
+            arrive(mut errands, i)
+        } else if elapsed >= VISIT_GIVE_UP {
+            clear_visit(mut errands, i)
+        }
+    }
+
+    start_waiting(mut errands)
+}
+
+pub fn goal_of(errands: Errands, person: u32) -> Goal {
+    if person.to_u64() >= PEOPLE { return Goal.Own }
+    let at = person.to_u64()
+    let state = errands.visits[at].state
+    if state == VISIT_STAYING || state == VISIT_FINISHING {
+        return Goal.Beside(errands.visits[at].target.to_u32())
+    }
+    let who = person.to_u8()
+    for r in 0..MEETING_ROOMS {
+        let room = errands.rooms[r]
+        if room.phase != ROOM_FREE {
+            for j in 0..room.count.to_u64() {
+                if room.members[j].person == who {
+                    return Goal.Meeting(r.to_u32(), room.members[j].place.to_u32())
+                }
+            }
+        }
+    }
+    if state == VISIT_WALKING {
+        return Goal.Beside(errands.visits[at].target.to_u32())
+    }
+    Goal.Own
+}
+
+pub fn leave(mut errands: Errands, person: u32) {
+    if person.to_u64() >= PEOPLE { return }
+    let who = person.to_u8()
+    clear_visit(mut errands, person.to_u64())
+    for i in 0..PEOPLE {
+        if errands.visits[i].state != 0 && errands.visits[i].target == who {
+            clear_visit(mut errands, i)
+        }
+    }
+
+    for r in 0..MEETING_ROOMS {
+        if errands.rooms[r].phase == ROOM_FREE { continue }
+        let count = errands.rooms[r].count.to_u64()
+        for j in 0..count {
+            if errands.rooms[r].members[j].person != who { continue }
+            for k in j..count - 1 {
+                let next = errands.rooms[r].members[k + 1]
+                errands.rooms[r].members[k] = next
+            }
+            errands.rooms[r].members[count - 1] = Guest {}
+            errands.rooms[r].count -= 1
+            if count - 1 < 2 {
+                clear_room(mut errands, r)
+            } else if errands.rooms[r].phase == ROOM_GATHERING {
+                let all = true
+                for k in 0..count - 1 {
+                    if errands.rooms[r].members[k].arrived == 0 { all = false }
+                }
+                if all {
+                    errands.rooms[r].phase = ROOM_MEETING
+                    errands.rooms[r].time = 0.0
+                }
+            }
+            break
+        }
+    }
+
+    let i = 0
+    while i < errands.waiting_count.to_u64() {
+        let waiting = errands.waiting[i]
+        if waiting.kind == WAITING_VISIT {
+            if waiting.people[0] == who || waiting.people[1] == who {
+                remove_waiting(mut errands, i)
+            } else {
+                i += 1
+            }
+        } else if waiting.kind == WAITING_MEETING {
+            let count = waiting.count.to_u64()
+            let at = count
+            for j in 0..count {
+                if waiting.people[j] == who { at = j }
+            }
+            if at < count {
+                for j in at..count - 1 {
+                    errands.waiting[i].people[j] = errands.waiting[i].people[j + 1]
+                }
+                errands.waiting[i].people[count - 1] = 0
+                errands.waiting[i].count = (count - 1).to_u8()
+                if count - 1 < 2 {
+                    remove_waiting(mut errands, i)
+                } else {
+                    i += 1
+                }
+            } else {
+                i += 1
+            }
+        } else {
+            i += 1
+        }
+    }
+
+    start_waiting(mut errands)
+}
+
+priv struct Walker {
+    elapsed: [f32; 256] = [0.0; 256]
+    goal: [Goal; 256] = [Goal.Own; 256]
+    delay: [f32; 256] = [1.0; 256]
+}
+
+priv fn walker(seconds: f32) -> Walker { Walker { delay: [seconds; 256] } }
+
+priv fn walker_step(mut w: Walker, errands: Errands, seconds: f32) -> [bool; 256] {
+    let arrived: [bool; 256] = [false; 256]
+    for i in 0..PEOPLE {
+        let wish = goal_of(errands, i.to_u32())
+        if wish != w.goal[i] {
+            w.goal[i] = wish
+            w.elapsed[i] = 0.0
+        }
+        w.elapsed[i] += seconds
+        if w.elapsed[i] >= w.delay[i] { arrived[i] = true }
+    }
+    arrived
+}
+
+priv fn forget(mut w: Walker, person: u32) {
+    w.goal[person.to_u64()] = Goal.Own
+    w.elapsed[person.to_u64()] = 0.0
+}
+
+priv fn tick(mut errands: Errands, mut w: Walker, seconds: f32) {
+    let arrived = walker_step(mut w, errands, seconds)
+    step_errands(mut errands, seconds, arrived)
+}
+
+test "a visit goes to the other, stays four seconds, then goes back" {
+    let e = Errands {}
+    let w = walker(1.0)
+    begin(mut e, 0, [1])
+    assert goal_of(e, 0) == Goal.Beside(1) && goal_of(e, 1) == Goal.Own
+    tick(mut e, mut w, 1.0)
+    for _ in 0..3 { tick(mut e, mut w, 1.0) }
+    assert goal_of(e, 0) == Goal.Beside(1)
+    tick(mut e, mut w, 1.0)
+    assert goal_of(e, 0) == Goal.Own
+}
+test "several visitors may be with one person without disturbing them" {
+    let e = Errands {}
+    let w = walker(1.0)
+    begin(mut e, 0, [3])
+    begin(mut e, 1, [3])
+    begin(mut e, 2, [3])
+    tick(mut e, mut w, 1.0)
+    assert goal_of(e, 0) == Goal.Beside(3) && goal_of(e, 1) == Goal.Beside(3)
+    assert goal_of(e, 2) == Goal.Beside(3) && goal_of(e, 3) == Goal.Own
+    for _ in 0..4 { tick(mut e, mut w, 1.0) }
+    for i in 0..4 { assert goal_of(e, i.to_u32()) == Goal.Own }
+}
+test "two who visit each other meet when one arrives" {
+    let e = Errands {}
+    begin(mut e, 0, [1])
+    begin(mut e, 1, [0])
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands(mut e, 1.0, arrived)
+    assert goal_of(e, 0) == Goal.Beside(1) && goal_of(e, 1) == Goal.Beside(0)
+    let none: [bool; 256] = [false; 256]
+    for _ in 0..3 { step_errands(mut e, 1.0, none) }
+    assert goal_of(e, 0) == Goal.Beside(1)
+    step_errands(mut e, 1.0, none)
+    assert goal_of(e, 0) == Goal.Own && goal_of(e, 1) == Goal.Own
+}
+test "a visitor gives up after sixty seconds without arriving" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut e, 0, [1])
+    for _ in 0..59 { step_errands(mut e, 1.0, none) }
+    assert goal_of(e, 0) == Goal.Beside(1)
+    step_errands(mut e, 1.0, none)
+    assert goal_of(e, 0) == Goal.Own
+}
+test "a second message in the same direction changes nothing" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut e, 0, [1])
+    step_errands(mut e, 5.0, none)
+    let before = e.visits[0].time
+    begin(mut e, 0, [1])
+    assert goal_of(e, 0) == Goal.Beside(1) && e.visits[0].time == before
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands(mut e, 1.0, arrived)
+    begin(mut e, 0, [1])
+    assert e.visits[0].time == VISIT_STAY && goal_of(e, 0) == Goal.Beside(1)
+}
+test "a meeting calls everybody, places in order, and lasts six seconds" {
+    let e = Errands {}
+    let w = walker(1.0)
+    begin(mut e, 0, [1, 2])
+    assert goal_of(e, 0) == Goal.Meeting(0, 0) && goal_of(e, 1) == Goal.Meeting(0, 1)
+    assert goal_of(e, 2) == Goal.Meeting(0, 2)
+    tick(mut e, mut w, 1.0)
+    assert e.rooms[0].phase == ROOM_MEETING
+    for _ in 0..5 { tick(mut e, mut w, 1.0) }
+    assert goal_of(e, 0) == Goal.Meeting(0, 0)
+    tick(mut e, mut w, 1.0)
+    for i in 0..3 { assert goal_of(e, i.to_u32()) == Goal.Own }
+    assert e.rooms[0].phase == ROOM_FREE
+}
+test "a meeting starts twenty seconds after the first arrival" {
+    let e = Errands {}
+    let w = walker(1.0)
+    w.delay[2] = 1000.0
+    begin(mut e, 0, [1, 2])
+    tick(mut e, mut w, 1.0)
+    assert e.rooms[0].phase == ROOM_GATHERING
+    for _ in 0..19 { tick(mut e, mut w, 1.0) }
+    assert e.rooms[0].phase == ROOM_GATHERING
+    tick(mut e, mut w, 1.0)
+    assert e.rooms[0].phase == ROOM_MEETING
+    for _ in 0..5 { tick(mut e, mut w, 1.0) }
+    assert e.rooms[0].phase == ROOM_MEETING
+    tick(mut e, mut w, 1.0)
+    assert e.rooms[0].phase == ROOM_FREE
+}
+test "a larger meeting keeps only the sender and the first fifteen recipients" {
+    let e = Errands {}
+    let recips: Vec<u32> = []
+    for i in 1..=20 { recips.push(i.to_u32()) }
+    begin(mut e, 0, recips)
+    for i in 0..=15 { assert goal_of(e, i.to_u32()) == Goal.Meeting(0, i.to_u32()) }
+    for i in 16..=20 { assert goal_of(e, i.to_u32()) == Goal.Own }
+}
+test "two meetings run at once and a third waits for a room" {
+    let e = Errands {}
+    begin(mut e, 0, [1, 2])
+    begin(mut e, 3, [4, 5])
+    begin(mut e, 6, [7, 8])
+    assert goal_of(e, 0) == Goal.Meeting(0, 0) && goal_of(e, 3) == Goal.Meeting(1, 0)
+    assert goal_of(e, 6) == Goal.Own && e.waiting_count == 1
+    assert e.waiting[0].kind == WAITING_MEETING
+}
+test "a visit waits while the other is in a meeting, and is requeued fresh when on the way" {
+    let e = Errands {}
+    let w = walker(1.0)
+    begin(mut e, 1, [2, 3])
+    begin(mut e, 0, [1])
+    begin(mut e, 0, [1])
+    assert goal_of(e, 0) == Goal.Own && e.waiting_count == 1 && e.waiting[0].kind == WAITING_VISIT
+    let waited: u64 = 0
+    while goal_of(e, 0) == Goal.Own && waited < 30 {
+        tick(mut e, mut w, 1.0)
+        waited += 1
+    }
+    assert waited < 30 && goal_of(e, 0) == Goal.Beside(1)
+    tick(mut e, mut w, 1.0)
+    for _ in 0..3 { tick(mut e, mut w, 1.0) }
+    assert goal_of(e, 0) == Goal.Beside(1)
+    tick(mut e, mut w, 1.0)
+    assert goal_of(e, 0) == Goal.Own
+
+    let way = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut way, 0, [1])
+    step_errands(mut way, 1.0, none)
+    begin(mut way, 2, [1, 3])
+    assert way.visits[0].state == 0 && goal_of(way, 0) == Goal.Own && way.waiting_count == 1
+    assert way.waiting[0].kind == WAITING_VISIT && way.waiting[0].waited == 0.0
+    assert way.waiting[0].people[0] == 0 && way.waiting[0].people[1] == 1
+    let waiting = Errands {}
+    begin(mut waiting, 10, [11, 12])
+    begin(mut waiting, 13, [14, 15])
+    begin(mut waiting, 4, [5])
+    begin(mut waiting, 6, [5, 7])
+    assert waiting.visits[4].state == 0 && waiting.waiting_count == 2
+    assert waiting.waiting[0].kind == WAITING_MEETING && waiting.waiting[1].kind == WAITING_VISIT
+    assert waiting.waiting[1].people[0] == 4 && waiting.waiting[1].people[1] == 5
+    assert waiting.waiting[1].waited == 0.0
+}
+test "a sender visits B and then C" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut e, 0, [1])
+    for _ in 0..15 { step_errands(mut e, 1.0, none) }
+    begin(mut e, 0, [2])
+    assert goal_of(e, 0) == Goal.Beside(1) && e.waiting_count == 1
+    assert e.waiting[0].kind == WAITING_VISIT && e.waiting[0].people[1] == 2
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands(mut e, 1.0, arrived)
+    assert e.visits[0].state == VISIT_STAYING
+    for _ in 0..4 { step_errands(mut e, 1.0, none) }
+    assert goal_of(e, 0) == Goal.Beside(2) && e.waiting_count == 0
+}
+test "three visits queued by one sender go in order" {
+    let e = Errands {}
+    begin(mut e, 0, [1, 2])
+    begin(mut e, 0, [3])
+    begin(mut e, 0, [4])
+    begin(mut e, 0, [5])
+    begin(mut e, 0, [4])
+    assert e.waiting_count == 3
+    for i in 0..3 {
+        assert e.waiting[i].kind == WAITING_VISIT && e.waiting[i].people[1] == 3 + i.to_u8()
+    }
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    arrived[1] = true
+    arrived[2] = true
+    step_errands(mut e, 1.0, arrived)
+    let none: [bool; 256] = [false; 256]
+    for _ in 0..6 { step_errands(mut e, 1.0, none) }
+    assert goal_of(e, 0) == Goal.Beside(3) && e.waiting_count == 2
+    for target in 3..=5 {
+        let here: [bool; 256] = [false; 256]
+        here[0] = true
+        step_errands(mut e, 1.0, here)
+        for _ in 0..4 { step_errands(mut e, 1.0, none) }
+        if target == 3 { assert goal_of(e, 0) == Goal.Beside(4) }
+        if target == 4 { assert goal_of(e, 0) == Goal.Beside(5) }
+        if target == 5 { assert goal_of(e, 0) == Goal.Own }
+    }
+    assert e.waiting_count == 0
+}
+test "a waiting visit is dropped after sixty seconds" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut e, 1, [2, 3])
+    begin(mut e, 0, [3])
+    assert e.waiting_count == 1
+    for _ in 0..58 { step_errands(mut e, 1.0, none) }
+    let late: [bool; 256] = [false; 256]
+    late[1] = true
+    step_errands(mut e, 1.0, late)
+    assert e.waiting_count == 1 && e.rooms[0].phase == ROOM_GATHERING
+    step_errands(mut e, 1.0, none)
+    assert e.waiting_count == 0 && e.visits[0].state == 0 && goal_of(e, 0) == Goal.Own
+    assert e.rooms[0].phase == ROOM_GATHERING
+}
+test "the seventeenth waiting errand drops the oldest, visits and meetings mixed" {
+    let e = Errands {}
+    begin(mut e, 0, [1, 2])
+    begin(mut e, 3, [4, 5])
+    begin(mut e, 10, [11])
+    for k in 0..16 {
+        if k % 2 == 0 {
+            begin(mut e, 10, [20 + k.to_u32()])
+        } else {
+            let sender = 100 + k.to_u32()
+            begin(mut e, sender, [130 + k.to_u32(), 150 + k.to_u32()])
+        }
+    }
+    assert e.waiting_count == 16 && e.waiting[0].kind == WAITING_VISIT
+    assert e.waiting[0].people[1] == 20 && e.waiting[15].kind == WAITING_MEETING
+    begin(mut e, 200, [201, 202])
+    assert e.waiting_count == 16 && e.waiting[0].kind == WAITING_MEETING
+    assert e.waiting[0].people[0] == 101 && e.waiting[15].people[0] == 200
+    for i in 0..16 { assert !(e.waiting[i].kind == WAITING_VISIT && e.waiting[i].people[1] == 20) }
+}
+test "a meeting that shares a person with a running one waits even in a free room" {
+    let e = Errands {}
+    begin(mut e, 0, [1, 2])
+    begin(mut e, 11, [0, 6])
+    assert e.waiting_count == 1 && e.rooms[1].phase == ROOM_FREE && goal_of(e, 11) == Goal.Own
+    leave(mut e, 1)
+    leave(mut e, 2)
+    assert goal_of(e, 11) == Goal.Meeting(0, 0) && goal_of(e, 0) == Goal.Meeting(0, 1)
+    assert goal_of(e, 6) == Goal.Meeting(0, 2) && e.waiting_count == 0
+}
+test "waiting errands start in order and a blocked one lets a later one go" {
+    let e = Errands {}
+    begin(mut e, 0, [1, 2])
+    begin(mut e, 3, [4, 5])
+    begin(mut e, 10, [0])
+    begin(mut e, 8, [9, 12])
+    assert e.waiting_count == 2
+    leave(mut e, 4)
+    leave(mut e, 5)
+    assert goal_of(e, 8) == Goal.Meeting(1, 0) && goal_of(e, 9) == Goal.Meeting(1, 1)
+    assert goal_of(e, 12) == Goal.Meeting(1, 2) && goal_of(e, 10) == Goal.Own && e.waiting_count == 1
+    let order = Errands {}
+    begin(mut order, 0, [1, 2])
+    begin(mut order, 3, [4, 5])
+    begin(mut order, 6, [7, 8])
+    begin(mut order, 9, [10, 11])
+    leave(mut order, 4)
+    leave(mut order, 5)
+    assert goal_of(order, 6) == Goal.Meeting(1, 0) && goal_of(order, 9) == Goal.Own
+    assert order.waiting_count == 1
+    leave(mut order, 1)
+    leave(mut order, 2)
+    assert goal_of(order, 9) == Goal.Meeting(0, 0) && order.waiting_count == 0
+}
+test "waiting errands expire after sixty seconds" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut e, 0, [1, 2])
+    begin(mut e, 3, [4, 5])
+    begin(mut e, 6, [7, 8])
+    assert e.waiting_count == 1
+    for _ in 0..59 { step_errands(mut e, 1.0, none) }
+    assert e.waiting_count == 1
+    step_errands(mut e, 1.0, none)
+    assert e.waiting_count == 0 && goal_of(e, 6) == Goal.Own
+}
+test "a meeting nobody reaches ends after sixty seconds" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut e, 0, [1, 2])
+    for _ in 0..59 { step_errands(mut e, 1.0, none) }
+    assert e.rooms[0].phase == ROOM_GATHERING
+    step_errands(mut e, 1.0, none)
+    assert e.rooms[0].phase == ROOM_FREE
+    for i in 0..3 { assert goal_of(e, i.to_u32()) == Goal.Own }
+}
+test "the other one called during the stay keeps it while waiting and ends it on start" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut e, 10, [11, 12])
+    begin(mut e, 13, [14, 15])
+    begin(mut e, 0, [1])
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands(mut e, 1.0, arrived)
+    assert e.visits[0].state == VISIT_STAYING
+    begin(mut e, 20, [1, 21])
+    assert e.visits[0].state == VISIT_STAYING && goal_of(e, 0) == Goal.Beside(1)
+    step_errands(mut e, 1.0, none)
+    assert e.visits[0].state == VISIT_STAYING
+    leave(mut e, 11)
+    leave(mut e, 12)
+    assert e.visits[0].state == 0 && goal_of(e, 0) == Goal.Own && goal_of(e, 1) == Goal.Meeting(0, 1)
+}
+test "both called to the same meeting end the visit with no finishing stay" {
+    let e = Errands {}
+    begin(mut e, 0, [1])
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands(mut e, 1.0, arrived)
+    assert e.visits[0].state == VISIT_STAYING
+    begin(mut e, 2, [0, 1, 3])
+    assert e.visits[0].state == 0 && goal_of(e, 0) == Goal.Meeting(0, 1)
+    assert goal_of(e, 1) == Goal.Meeting(0, 2)
+}
+test "a meeting lets an arrived visitor finish at most its stay, and drops one on the way" {
+    let e = Errands {}
+    let none: [bool; 256] = [false; 256]
+    begin(mut e, 0, [1])
+    let arrived: [bool; 256] = [false; 256]
+    arrived[0] = true
+    step_errands(mut e, 1.0, arrived)
+    step_errands(mut e, 1.0, none)
+    assert e.visits[0].time == 3.0
+    begin(mut e, 2, [0, 3])
+    assert e.visits[0].state == VISIT_FINISHING && goal_of(e, 0) == Goal.Beside(1)
+    assert goal_of(e, 2) == Goal.Meeting(0, 0) && goal_of(e, 3) == Goal.Meeting(0, 2)
+    for _ in 0..2 {
+        step_errands(mut e, 1.0, none)
+        assert goal_of(e, 0) == Goal.Beside(1)
+    }
+    step_errands(mut e, 1.0, none)
+    assert goal_of(e, 0) == Goal.Meeting(0, 1)
+    let other = Errands {}
+    begin(mut other, 4, [5])
+    begin(mut other, 6, [4, 7])
+    assert other.visits[4].state == 0 && goal_of(other, 4) == Goal.Meeting(0, 1)
+    assert goal_of(other, 5) == Goal.Own
+}
+test "leaving ends a visit on the way or during the stay" {
+    let e = Errands {}
+    begin(mut e, 0, [1])
+    assert e.visits[0].state == VISIT_WALKING
+    leave(mut e, 0)
+    assert goal_of(e, 0) == Goal.Own && goal_of(e, 1) == Goal.Own && e.visits[0].state == 0
+    begin(mut e, 2, [3])
+    leave(mut e, 3)
+    assert goal_of(e, 2) == Goal.Own && e.visits[2].state == 0
+    begin(mut e, 4, [5])
+    let arrived: [bool; 256] = [false; 256]
+    arrived[4] = true
+    step_errands(mut e, 1.0, arrived)
+    leave(mut e, 4)
+    assert goal_of(e, 4) == Goal.Own && goal_of(e, 5) == Goal.Own && e.visits[4].state == 0
+    begin(mut e, 6, [7])
+    let arrived2: [bool; 256] = [false; 256]
+    arrived2[6] = true
+    step_errands(mut e, 1.0, arrived2)
+    leave(mut e, 7)
+    assert goal_of(e, 6) == Goal.Own && goal_of(e, 7) == Goal.Own && e.visits[6].state == 0
+}
+test "a meeting goes on without one who leaves until fewer than two remain" {
+    let e = Errands {}
+    begin(mut e, 0, [1, 2])
+    leave(mut e, 1)
+    assert goal_of(e, 1) == Goal.Own && goal_of(e, 0) == Goal.Meeting(0, 0)
+    assert goal_of(e, 2) == Goal.Meeting(0, 2) && e.rooms[0].phase != ROOM_FREE
+    leave(mut e, 2)
+    assert goal_of(e, 0) == Goal.Own && e.rooms[0].phase == ROOM_FREE
+    let waiting = Errands {}
+    begin(mut waiting, 0, [1, 2])
+    begin(mut waiting, 3, [4, 5])
+    begin(mut waiting, 10, [11, 12])
+    leave(mut waiting, 11)
+    assert waiting.waiting_count == 1 && waiting.waiting[0].count == 2
+    assert waiting.waiting[0].people[0] == 10 && waiting.waiting[0].people[1] == 12
+    assert goal_of(waiting, 10) == Goal.Own && goal_of(waiting, 12) == Goal.Own
+    leave(mut waiting, 12)
+    assert waiting.waiting_count == 0 && goal_of(waiting, 10) == Goal.Own
+}
+test "an index given to somebody new inherits nothing" {
+    let e = Errands {}
+    begin(mut e, 5, [6])
+    let arrived: [bool; 256] = [false; 256]
+    arrived[5] = true
+    step_errands(mut e, 1.0, arrived)
+    leave(mut e, 5)
+    assert goal_of(e, 5) == Goal.Own && goal_of(e, 6) == Goal.Own && e.visits[5].state == 0
+    begin(mut e, 5, [7])
+    assert goal_of(e, 5) == Goal.Beside(7) && e.visits[5].state == VISIT_WALKING && goal_of(e, 6) == Goal.Own
+    assert e.visits[5].time == 0.0 && e.visits[5].target == 7
+    let meeting = Errands {}
+    begin(mut meeting, 0, [1, 2])
+    leave(mut meeting, 0)
+    assert goal_of(meeting, 0) == Goal.Own && goal_of(meeting, 1) == Goal.Meeting(0, 1)
+    assert goal_of(meeting, 2) == Goal.Meeting(0, 2)
+    begin(mut meeting, 0, [3])
+    assert goal_of(meeting, 0) == Goal.Beside(3) && goal_of(meeting, 1) == Goal.Meeting(0, 1)
+}
+@overflow(wrap)
+priv fn next_seed(seed: u64) -> u64 { seed * 6364136223846793005 + 1442695040888963407 }
+priv fn all_home(errands: Errands) -> bool {
+    if errands.waiting_count != 0 { return false }
+    for r in 0..MEETING_ROOMS { if errands.rooms[r].phase != ROOM_FREE { return false } }
+    for i in 0..PEOPLE {
+        if errands.visits[i].state != 0 || goal_of(errands, i.to_u32()) != Goal.Own { return false }
+    }
+    true
+}
+priv fn check_errands(errands: Errands) {
+    let rooms_used: u64 = 0
+    for r in 0..MEETING_ROOMS {
+        let room = errands.rooms[r]
+        if room.phase == ROOM_FREE {
+            assert room.count == 0
+            continue
+        }
+        assert room.phase == ROOM_GATHERING || room.phase == ROOM_MEETING
+        assert room.count >= 2 && room.count.to_u64() <= MEETING_PLACES
+        rooms_used += 1
+        let shown: [bool; 16] = [false; 16]
+        let guests: [u8; 16] = [0; 16]
+        for j in 0..room.count.to_u64() {
+            let person = room.members[j].person
+            let place = room.members[j].place.to_u64()
+            assert place < MEETING_PLACES && !shown[place]
+            shown[place] = true
+            for k in 0..j { assert guests[k] != person }
+            guests[j] = person
+            for other in 0..MEETING_ROOMS {
+                if other == r { continue }
+                let theirs = errands.rooms[other]
+                if theirs.phase != ROOM_FREE {
+                    for k in 0..theirs.count.to_u64() { assert theirs.members[k].person != person }
+                }
+            }
+            let visit = errands.visits[person.to_u64()]
+            if visit.state == VISIT_FINISHING {
+                assert goal_of(errands, person.to_u32()) == Goal.Beside(visit.target.to_u32())
+            } else {
+                assert goal_of(errands, person.to_u32()) == Goal.Meeting(r.to_u32(), place.to_u32())
+            }
+        }
+    }
+    assert rooms_used <= 2 && errands.waiting_count.to_u64() <= MAX_WAITING
+    for i in 0..errands.waiting_count.to_u64() {
+        let waiting = errands.waiting[i]
+        assert waiting.kind == WAITING_VISIT || waiting.kind == WAITING_MEETING
+        if waiting.kind == WAITING_VISIT {
+            assert waiting.count == 2 && waiting.people[0] != waiting.people[1]
+            let sender = waiting.people[0]
+            let target = waiting.people[1]
+            for j in 0..i {
+                let earlier = errands.waiting[j]
+                assert earlier.kind != WAITING_VISIT
+                    || !(earlier.people[0] == sender && earlier.people[1] == target)
+            }
+            let active = errands.visits[sender.to_u64()]
+            assert !(active.state != 0 && active.target == target)
+        } else {
+            assert waiting.count >= 2 && waiting.count.to_u64() <= MEETING_PLACES
+            for j in 0..waiting.count.to_u64() {
+                for k in 0..j { assert waiting.people[k] != waiting.people[j] }
+            }
+        }
+    }
+    for i in 0..PEOPLE {
+        let state = errands.visits[i].state
+        assert state <= VISIT_FINISHING
+        if state != 0 {
+            let target = errands.visits[i].target.to_u64()
+            assert target < PEOPLE && target != i
+            assert goal_of(errands, i.to_u32()) == Goal.Beside(target.to_u32())
+        }
+    }
+}
+test "all zeros mean no errand at all" {
+    let e = Errands {}
+    for i in 0..PEOPLE {
+        assert goal_of(e, i.to_u32()) == Goal.Own && e.visits[i].state == 0
+        assert e.visits[i].target == 0 && e.visits[i].time == 0.0
+    }
+    for r in 0..MEETING_ROOMS { assert e.rooms[r].phase == ROOM_FREE && e.rooms[r].count == 0 }
+    for i in 0..MAX_WAITING { assert e.waiting[i].kind == 0 && e.waiting[i].waited == 0.0 }
+    assert e.waiting_count == 0
+    let e2 = Errands {}
+    let arrived: [bool; 256] = [true; 256]
+    step_errands(mut e2, 1.0, arrived)
+    assert all_home(e2)
+}
+test "a long random run keeps every rule and always returns home" {
+    let e = Errands {}
+    let w = walker(1.0)
+    for i in 0..PEOPLE { w.delay[i] = ((i % 4) + 1).to_f32() }
+    let seed: u64 = 88172645463325252
+    for _ in 0..5000 {
+        seed = next_seed(seed)
+        let roll = (seed >> 8) % 100
+        seed = next_seed(seed)
+        if roll < 55 {
+            let sender = ((seed >> 16) % 256).to_u32()
+            seed = next_seed(seed)
+            let offset = (seed >> 16) % 255
+            let target = (offset + if offset >= sender.to_u64() { 1 } else { 0 }).to_u32()
+            seed = next_seed(seed)
+            if (seed >> 40) % 100 < 35 {
+                let recipients: Vec<u32> = [target]
+                let extra = 1 + (seed >> 24) % 3
+                for _ in 0..extra {
+                    seed = next_seed(seed)
+                    recipients.push(((seed >> 20) % 256).to_u32())
+                }
+                begin(mut e, sender, recipients)
+            } else {
+                begin(mut e, sender, [target])
+            }
+        } else if roll < 80 {
+            let leaver = ((seed >> 16) % 256).to_u32()
+            leave(mut e, leaver)
+            forget(mut w, leaver)
+        }
+        let dt = if (seed >> 3) % 2 == 0 { 0.5 } else { 1.0 }
+        tick(mut e, mut w, dt)
+        check_errands(e)
+    }
+    let rounds: u64 = 0
+    while rounds < 1200 && !all_home(e) {
+        tick(mut e, mut w, 0.5)
+        check_errands(e)
+        rounds += 1
+    }
+    assert all_home(e) && rounds < 1200
+}

@@ -24,6 +24,8 @@ pub enum Stage {
     PageFacts
     /// The threads of everyone who is there, for their projects.
     Projects
+    /// The messages agents sent, for visits and meetings.
+    Mail
 }
 
 /// What a thread's facts say about its place among the others.
@@ -70,6 +72,8 @@ pub struct Notes {
     asked: Vec<str>
     /// The next page of threads, none after the last.
     cursor: Option<str>
+    /// What `agents.read` showed before, and the senders whose messages wait to be given out together.
+    mail: MailState
 }
 
 /// An operation to run on the server after `wait` milliseconds, with its input in JSON.
@@ -84,11 +88,15 @@ pub struct Answer {
     next: Question
     /// Who is in the office, when the round is complete.
     present: Option<Vec<Member>>
+    /// Who set off to write to whom, when the round is complete.
+    errands: Vec<Errand>
 }
 
 /// Between two rounds.
 priv const ROUND_WAIT: u32 = 2000
 priv const DELAY_ROUNDS: u64 = 15
+/// The messages of the installation, newest first, without their bodies.
+priv const MAIL_INPUT: str = "{\"box\":\"all\",\"limit\":20}"
 /// The most threads `threads.facts`, `threads.many` and `threads.list` take or give at once.
 priv const THREADS_LIMIT: u64 = 100
 
@@ -138,6 +146,7 @@ priv struct PageInput { limit: u64, @std.Json(omit_empty) cursor: Option<str> }
 
 priv fn round(
     move resting: Vec<str>, resting_count: u64, move held: Vec<Hold>, move had_subagents: Vec<str>, wait: u32,
+    move mail: MailState,
 ) -> Question {
     Question {
         operation: "runs.list",
@@ -158,15 +167,18 @@ priv fn round(
             unasked: [],
             asked: [],
             cursor: .None,
+            mail: mail,
         },
     }
 }
 
-pub fn first_question() -> Question { round([], 0, [], [], 0) }
+pub fn first_question() -> Question {
+    round([], 0, [], [], 0, MailState { seen: .None, open: [] })
+}
 
 /// Starts over after a question the server did not answer (it restarts): until a round completes, everyone stays.
 pub fn unanswered(move notes: Notes) -> Question {
-    round(notes.resting, notes.resting_count, notes.held, notes.had_subagents, ROUND_WAIT)
+    round(notes.resting, notes.resting_count, notes.held, notes.had_subagents, ROUND_WAIT, notes.mail)
 }
 
 priv fn add_new(mut threads: Vec<str>, thread: str) {
@@ -189,7 +201,11 @@ priv fn agents_of_runs(reply: [u8]) -> Vec<str> fails { std.json.Bad } {
 }
 
 priv fn ask(operation: str, move input: str, move notes: Notes) -> Answer {
-    Answer { next: Question { operation: operation.clone(), input: input, wait: 0, notes: notes }, present: .None }
+    Answer {
+        next: Question { operation: operation.clone(), input: input, wait: 0, notes: notes },
+        present: .None,
+        errands: [],
+    }
 }
 
 /// The facts of `thread`, when this round has asked for them.
@@ -294,7 +310,7 @@ priv fn lead_of(
     parent
 }
 
-priv fn complete(move notes: Notes) -> Answer {
+priv fn complete(move notes: Notes, move errands: Vec<Errand>) -> Answer {
     let working = working_now(notes)
     let present = everyone(notes, working)
     let had_subagents = next_had_subagents(notes, present)
@@ -310,13 +326,23 @@ priv fn complete(move notes: Notes) -> Answer {
         })
     }
     let held = next_holds(notes)
-    Answer { next: round(notes.resting, notes.resting_count, held, had_subagents, ROUND_WAIT), present: .Some(members) }
+    Answer {
+        next: round(notes.resting, notes.resting_count, held, had_subagents, ROUND_WAIT, notes.mail),
+        present: .Some(members),
+        errands: errands,
+    }
+}
+
+/// Asks about the messages, after the threads.
+priv fn ask_mail(move notes: Notes) -> Answer {
+    notes.stage = .Mail
+    ask("agents.read", MAIL_INPUT.clone(), move notes)
 }
 
 /// Asks about the next threads, or goes on when there are none left.
 priv fn ask_threads(move notes: Notes) -> Answer {
     if notes.unasked.is_empty() {
-        return if notes.stage == .Projects { complete(move notes) } else { after_facts(move notes) }
+        return if notes.stage == .Projects { ask_mail(move notes) } else { after_facts(move notes) }
     }
     let count = std.num.min(notes.unasked.len(), THREADS_LIMIT)
     let input = std.json.encode(ThreadsInput { threads: notes.unasked.slice(0, count) })
@@ -438,6 +464,16 @@ pub fn answer(move notes: Notes, reply: [u8]) -> Answer fails { std.json.Bad } {
         .Projects => {
             for thread in std.json.decode_bytes<Known>(reply)?.threads { notes.projects.push(thread.clone()) }
             ask_threads(move notes)
+        }
+        .Mail => {
+            let decoded = try decode_letters(reply)
+            match decoded {
+                .Ok(letters) => {
+                    let errands = gather_errands(mut notes.mail, letters)
+                    complete(move notes, move errands)
+                }
+                .Err(_) => complete(move notes, []),
+            }
         }
     }
 }
