@@ -1,7 +1,7 @@
 // What only JavaScript can do for the office, which is written in Blood (`src/`): start its WebAssembly, pass its WebGL
-// calls and questions on, and give NOTREcode the view. `scripts/build.ts` puts this after `officeWasm`, the compiled
-// `src/`, `characterTextures`, the PNGs in `assets/blocky-characters`, and `furnitureModels`, the `.glb` files in
-// `assets/furniture-kit` by name, all in base64.
+// calls, questions and pointer and wheel events on, and give NOTREcode the view. `scripts/build.ts` puts this after
+// `officeWasm`, the compiled `src/`, `characterTextures`, the PNGs in `assets/blocky-characters`, and
+// `furnitureModels`, the `.glb` files in `assets/furniture-kit` by name, all in base64.
 
 const bytesOf = base64 => Uint8Array.from(atob(base64), char => char.charCodeAt(0))
 
@@ -112,6 +112,9 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
 /** Starts an office of its own on `gl`'s canvas, drawn until `close`. */
 const openOffice = async gl => {
   const { canvas } = gl
+  canvas.style.cursor = 'grab'
+  canvas.style.touchAction = 'none'
+  canvas.style.userSelect = 'none'
   let question
   const bytes = (pointer, length) => new Uint8Array(exports.memory.buffer, pointer >>> 0, length >>> 0)
   const env = makeImports({ gl, bytes, onQuestion: asked => (question = asked) })
@@ -125,6 +128,58 @@ const openOffice = async gl => {
   const state = alloc(exports.office_bytes())
   bytes(state, exports.office_bytes()).fill(0)
   exports.office_open(state)
+
+  const controller = new AbortController()
+  const { signal } = controller
+  canvas.addEventListener(
+    'wheel',
+    event => {
+      event.preventDefault()
+      exports.office_wheel(
+        state,
+        event.offsetX,
+        event.offsetY,
+        canvas.clientWidth,
+        canvas.clientHeight,
+        event.deltaY,
+        event.deltaMode,
+        event.ctrlKey,
+      )
+    },
+    { passive: false, signal },
+  )
+  canvas.addEventListener(
+    'pointerdown',
+    event => {
+      if (!event.isPrimary || event.button !== 0) return
+      canvas.setPointerCapture(event.pointerId)
+      exports.office_press(state, event.offsetX, event.offsetY, canvas.clientWidth, canvas.clientHeight)
+      canvas.style.cursor = 'grabbing'
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'pointermove',
+    event => {
+      if (!canvas.hasPointerCapture(event.pointerId)) return
+      exports.office_drag(state, event.offsetX, event.offsetY, canvas.clientWidth, canvas.clientHeight)
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'lostpointercapture',
+    () => {
+      canvas.style.cursor = 'grab'
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'dblclick',
+    () => {
+      exports.office_whole(state)
+    },
+    { signal },
+  )
 
   let before = performance.now()
   let frame = 0
@@ -151,7 +206,10 @@ const openOffice = async gl => {
       exports.office_answer(state, ...given.flatMap(({ pointer, length }) => [pointer, length]), seed)
       for (const { pointer, length } of given) exports.blood_free(pointer, length + 1)
     },
-    close: () => cancelAnimationFrame(frame),
+    close: () => {
+      controller.abort()
+      cancelAnimationFrame(frame)
+    },
   }
 }
 
@@ -192,7 +250,14 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
         ? h.canvas
             .attr('role', 'img')
             .attr('aria-label', 'An open-space office where working agents are people at their desks, and idle ones walk around')
-            .style({ display: 'block', width: '100%', height: '100%' })
+            .style({
+              display: 'block',
+              width: '100%',
+              height: '100%',
+              cursor: 'grab',
+              touchAction: 'none',
+              userSelect: 'none',
+            })
             .onMount(Office({}))
         : h.p
             .attr('role', 'alert')

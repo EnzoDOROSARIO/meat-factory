@@ -15,7 +15,7 @@ pub struct Vertex {
     v: f32
 }
 
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Vec3 { x: f32, y: f32, z: f32 }
 
 priv fn vec3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x: x, y: y, z: z } }
@@ -61,14 +61,25 @@ priv fn vertex(s: Stance, at: Vec3, color: Vec3, texture: Texel) -> Vertex {
 /// The way someone faces who looks at the camera.
 pub const CAMERA_HEADING: f32 = 0.666
 
-/// The view of a box of size `room` that stands on the floor around the origin, from above its near right corner:
-/// WebGL's matrix, column by column. All of the box is in a view `aspect` times as wide as it is high.
-pub fn camera(room: Vec3, aspect: f32) -> Vec<f32> {
-    // `CAMERA_HEADING` is the way back along this.
-    let ahead = unit(vec3(-11.0, -10.6, -14.0))
-    let right = unit(cross(ahead, vec3(0.0, 1.0, 0.0)))
-    let up = cross(right, ahead)
-    let zoom_y: f32 = 2.9
+/// The view's lens: a step ahead fills `LENS` times its size in the view's height.
+pub const LENS: f32 = 2.9
+
+/// The way the camera looks, from the eye into the office. `CAMERA_HEADING` is the way back along this.
+pub fn camera_ahead() -> Vec3 { unit(vec3(-11.0, -10.6, -14.0)) }
+
+/// The way to the right in the camera's view.
+pub fn camera_right() -> Vec3 { unit(cross(camera_ahead(), vec3(0.0, 1.0, 0.0))) }
+
+/// The way up in the camera's view.
+pub fn camera_up() -> Vec3 { cross(camera_right(), camera_ahead()) }
+
+/// The eye that has all of the box `room` in view, whose floor is at the origin and whose top is `room.y` high. The
+/// view is `aspect` times as wide as it is high.
+pub fn camera_eye(room: Vec3, aspect: f32) -> Vec3 {
+    let ahead = camera_ahead()
+    let right = camera_right()
+    let up = camera_up()
+    let zoom_y = LENS
     let zoom_x = zoom_y / aspect
     // A corner is in the view when it is further ahead of the eye than `zoom` times its way to each of the four sides.
     let to_right = -std.f32.INFINITY
@@ -92,7 +103,19 @@ pub fn camera(room: Vec3, aspect: f32) -> Vec<f32> {
     let distance = std.f32.max(to_right + to_left, to_top + to_bottom) * 0.5 * 1.04
     let beside = scale(right, (to_right - to_left) * 0.5 / zoom_x)
     let above = scale(up, (to_top - to_bottom) * 0.5 / zoom_y)
-    let eye = sub(add(beside, above), scale(ahead, distance))
+    sub(add(beside, above), scale(ahead, distance))
+}
+
+/// WebGL's matrix, column by column, for an `eye` that looks into the office and a view `aspect` times as wide as it
+/// is high. The near and far planes follow the eye's height: the view reaches the floor a little past two and a half
+/// times the way to the middle of the floor.
+pub fn camera_matrix(eye: Vec3, aspect: f32) -> Vec<f32> {
+    let ahead = camera_ahead()
+    let right = camera_right()
+    let up = camera_up()
+    let zoom_y = LENS
+    let zoom_x = zoom_y / aspect
+    let distance = eye.y / -ahead.y
     let near = distance * 0.1
     let far = distance * 3.0
     let slope = (far + near) / (far - near)
@@ -105,10 +128,27 @@ pub fn camera(room: Vec3, aspect: f32) -> Vec<f32> {
     ]
 }
 
+/// The way from an `eye` through the place `nx`, `ny` of the view: both run from -1 to 1, `ny` upwards. The ray leaves
+/// the view through its edge when a pointer is outside it.
+pub fn view_ray(aspect: f32, nx: f32, ny: f32) -> Vec3 {
+    let zoom_x = LENS / aspect
+    let across = std.f32.clamp(nx, -1.0, 1.0) / zoom_x
+    let upwards = std.f32.clamp(ny, -1.0, 1.0) / LENS
+    add(camera_ahead(), add(scale(camera_right(), across), scale(camera_up(), upwards)))
+}
+
+/// The point on the floor, where y is 0, under the place `nx`, `ny` of the view from `eye`.
+pub fn floor_point(eye: Vec3, aspect: f32, nx: f32, ny: f32) -> Vec3 {
+    let ray = view_ray(aspect, nx, ny)
+    let there = add(eye, scale(ray, -eye.y / ray.y))
+    vec3(there.x, 0.0, there.z)
+}
+
 test "the whole room is in the view" {
     for room in [vec3(6.6, 2.8, 8.8), vec3(37.0, 2.8, 40.0)] {
         for aspect in [0.4f32, 1.0, 1.6, 3.0] {
-            let m = camera(room, aspect)
+            let eye = camera_eye(room, aspect)
+            let m = camera_matrix(eye, aspect)
             assert m.len() == 16
             for x in [-0.5f32, 0.5] {
                 for y in [0.0f32, 1.0] {
@@ -117,7 +157,8 @@ test "the whole room is in the view" {
                         let clip: Vec<f32> = []
                         for i in 0..4 { clip.push(m[i] * p.x + m[i + 4] * p.y + m[i + 8] * p.z + m[i + 12]) }
                         assert clip[3] > 0.0
-                        for i in 0..3 { assert std.f32.abs(clip[i]) < clip[3] }
+                        for i in 0..2 { assert std.f32.abs(clip[i]) < clip[3] }
+                        assert clip[2] > -clip[3] && clip[2] < clip[3]
                     }
                 }
             }

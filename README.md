@@ -1,7 +1,8 @@
 # meat-factory
 
 A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
-random character. Everyone has a desk: who works sits at it, who is idle walks around.
+random character. Everyone has a desk: who works sits at it, who is idle walks around. Drag the plan to move over
+it, zoom with the wheel, a two-finger scroll or a pinch, and double-click to see the whole office again.
 
 - The office is one open space, without walls between the projects.
 - A thread and the subagents below it share an island of desks. The rug under it has the project's colour, and a sign
@@ -20,10 +21,11 @@ open space grows with its islands, and offices come and go with the pinned threa
 | `src/plan.blood` | The floor plan: the open space with its islands, the offices, and where one can walk |
 | `src/furniture.blood` | The walls, the desks, the signs and the other furniture |
 | `src/model.blood` | Reads Kenney's furniture models (`.glb`) |
-| `src/geometry.blood` | Points, light and the camera |
+| `src/geometry.blood` | Points, light, the camera's eye and matrix, and the floor point under a place of the view |
+| `src/view.blood` | The chosen view: zooming, dragging and automatic framing of the whole office |
 | `src/presence.blood` | Which agents are in the office: what to ask the server, every 2 seconds, and what its replies mean |
 | `src/page.blood` | The WebGL calls, the shaders, and the functions the page calls |
-| `web/loader.js` | What a browser only lets JavaScript do: start the WebAssembly, pass its WebGL calls and questions on, hand over the textures and models, and give NOTREcode the view |
+| `web/loader.js` | What a browser only lets JavaScript do: start the WebAssembly, pass its WebGL calls, questions and pointer and wheel events on, hand over the textures and models, and give NOTREcode the view |
 | `assets/blocky-characters/` | The 18 characters' textures, from Kenney's [Blocky Characters](https://kenney.nl/assets/blocky-characters) (CC0) |
 | `assets/furniture-kit/` | The furniture the office uses, from Kenney's [Furniture Kit](https://kenney.nl/assets/furniture-kit) 2.0 (CC0), copied from [RetroQUEST](https://github.com/RetroDECK/RetroQUEST/tree/dfa19a5602a31f64bd890d15279a61f43b127328/assets/kenney_furniture-kit) |
 | `plugin/` | The NOTREcode plugin; `plugin/ui/office.js` is built |

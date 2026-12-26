@@ -1,8 +1,9 @@
 /// The office's side of the page: the WebGL calls that draw it, and the functions the page calls.
 ///
 /// `web/loader.js` provides the two services below and calls the exports: `office_open` once, `office_frame` for every
-/// frame, and `office_answer` for every reply to a question. It owns the memory of the `Office`, `office_bytes` of zeros at
-/// first.
+/// frame, `office_answer` for every reply to a question, `office_press`, `office_drag` and `office_wheel` for the
+/// pointer and the wheel, and `office_whole` to go back to the whole office. It owns the memory of the `Office`,
+/// `office_bytes` of zeros at first.
 namespace meat_factory
 
 /// WebGL 1's own functions, with a number for each WebGL object.
@@ -224,6 +225,8 @@ pub struct Office {
     crowd: u32
     solid_vertices: u32
     glass_vertices: u32
+    /// The chosen view; all zeros until the person moves or zooms.
+    view: View
 }
 
 /// The size of the `Office`.
@@ -263,7 +266,8 @@ pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) n
     if width == 0 || height == 0 { return }
     WebGl.viewport(0, 0, width, height)
     WebGl.clear(COLOR_AND_DEPTH)
-    WebGl.uniform_matrix(office.camera, camera(size(b), width.to_f32() / height.to_f32()))
+    let aspect = width.to_f32() / height.to_f32()
+    WebGl.uniform_matrix(office.camera, camera_matrix(view_eye(office.view, b, aspect), aspect))
     bind_vertices(office.furniture)
     WebGl.draw_arrays(TRIANGLES, 0, office.solid_vertices)
     let vertices = draw(office.people, b)
@@ -276,6 +280,42 @@ pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) n
     WebGl.draw_arrays(TRIANGLES, office.solid_vertices, office.glass_vertices)
     WebGl.disable(BLEND)
 }
+
+/// Remembers the floor point under the pointer and where it was pressed, in CSS pixels.
+@export("office_press")
+pub fn office_press(mut office: Office, x: f32, y: f32, width: f32, height: f32) {
+    if width <= 0.0 || height <= 0.0 { return }
+    let b = building_of(office.people)
+    let nx = x / width * 2.0 - 1.0
+    let ny = 1.0 - y / height * 2.0
+    view_press(mut office.view, b, width / height, nx, ny, x, y)
+}
+
+/// Drags the view so the point held at the press stays under the pointer, in CSS pixels.
+@export("office_drag")
+pub fn office_drag(mut office: Office, x: f32, y: f32, width: f32, height: f32) {
+    if width <= 0.0 || height <= 0.0 { return }
+    let b = building_of(office.people)
+    let nx = x / width * 2.0 - 1.0
+    let ny = 1.0 - y / height * 2.0
+    view_drag(mut office.view, b, width / height, nx, ny, x, y)
+}
+
+/// Zooms about the floor point under the pointer: `delta_y` from the wheel in `delta_mode`, or a pinch.
+@export("office_wheel")
+pub fn office_wheel(
+    mut office: Office, x: f32, y: f32, width: f32, height: f32, delta_y: f32, delta_mode: u32, pinch: bool,
+) {
+    if width <= 0.0 || height <= 0.0 { return }
+    let b = building_of(office.people)
+    let nx = x / width * 2.0 - 1.0
+    let ny = 1.0 - y / height * 2.0
+    view_wheel(mut office.view, b, width / height, nx, ny, delta_y, delta_mode, pinch)
+}
+
+/// Goes back to automatic framing of the whole office.
+@export("office_whole")
+pub fn office_whole(mut office: Office) { view_whole(mut office.view) }
 
 /// Takes the server's `reply` to the question that came with `notes`, empty when there was none, and asks the next one.
 /// `seed` makes the people who come in look different every time.

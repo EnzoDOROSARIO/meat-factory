@@ -1,0 +1,347 @@
+/// The view of the office: automatic framing, or the eye the person chose, the floor point held by the pointer and
+/// where the pointer went down. Positions are relative to the far left corner of the open space, so islands stay
+/// where they are in the view when the building grows around them. All zeros means automatic framing.
+namespace meat_factory
+
+@repr(C) @derive(Copy)
+pub struct View {
+    /// Whether the person chose a view; false means the whole office is framed automatically.
+    chosen: bool
+    /// The eye, relative to the far left corner of the open space, in metres.
+    eye: Vec3
+    /// The floor point under the pointer at the press, relative to the same corner.
+    held: Vec3
+    /// Where the pointer was pressed, in CSS pixels from the canvas's top left corner.
+    press_x: f32
+    press_y: f32
+}
+
+/// The lowest eye, in metres: above the walls, which are `WALL_HEIGHT * UNIT` high.
+pub const LEAST_HEIGHT: f32 = 4.0
+/// Radians of height change per wheel pixel, and per pinch pixel.
+priv const WHEEL_RATE: f32 = 0.002
+priv const PINCH_RATE: f32 = 0.01
+/// The most one wheel event changes the exponent of the height.
+priv const MOST_ZOOM: f32 = 0.3
+/// Wheel pixels for one line and for one page.
+priv const LINE_PIXELS: f32 = 33.0
+priv const PAGE_PIXELS: f32 = 400.0
+/// How far the pointer may move from a press while framing stays automatic.
+priv const CLICK_SLOP: f32 = 3.0
+
+priv fn zero() -> View {
+    View {
+        chosen: false, eye: vec3(0.0, 0.0, 0.0), held: vec3(0.0, 0.0, 0.0), press_x: 0.0, press_y: 0.0,
+    }
+}
+
+/// The place of the open space's far left corner in the drawing.
+priv fn open_corner(b: Building) -> Stance {
+    let r = b.rooms[0]
+    corner_stance(b, r.left, r.far)
+}
+
+priv fn from_open(c: Stance, p: Vec3) -> Vec3 { vec3(c.x + p.x, p.y, c.z + p.z) }
+
+priv fn to_open(c: Stance, p: Vec3) -> Vec3 { vec3(p.x - c.x, p.y, p.z - c.z) }
+
+priv fn automatic_eye(b: Building, aspect: f32) -> Vec3 { camera_eye(size(b), aspect) }
+
+/// Shifts `eye` at the same height so that the floor point in the middle of the view is inside the building.
+priv fn in_building(eye: Vec3, b: Building) -> Vec3 {
+    let middle = floor_point(eye, 1.0, 0.0, 0.0)
+    let all = size(b)
+    let inside_x = std.f32.clamp(middle.x, -all.x * 0.5, all.x * 0.5)
+    let inside_z = std.f32.clamp(middle.z, -all.z * 0.5, all.z * 0.5)
+    vec3(eye.x + inside_x - middle.x, eye.y, eye.z + inside_z - middle.z)
+}
+
+/// The eye to draw with: automatic framing until the person chooses a view, then the chosen eye made absolute for this
+/// building and kept in its limits.
+pub fn view_eye(v: View, b: Building, aspect: f32) -> Vec3 {
+    if !v.chosen { return automatic_eye(b, aspect) }
+    in_building(from_open(open_corner(b), v.eye), b)
+}
+
+/// The floor point under the place `nx`, `ny` of the view, both from -1 to 1 with `ny` upwards.
+pub fn view_floor(v: View, b: Building, aspect: f32, nx: f32, ny: f32) -> Vec3 {
+    floor_point(view_eye(v, b, aspect), aspect, nx, ny)
+}
+
+/// Remembers the floor point under the pointer and where the pointer went down. It changes no view.
+pub fn view_press(mut v: View, b: Building, aspect: f32, nx: f32, ny: f32, x: f32, y: f32) {
+    let c = open_corner(b)
+    let held = floor_point(view_eye(v, b, aspect), aspect, nx, ny)
+    v.held = to_open(c, held)
+    v.press_x = x
+    v.press_y = y
+}
+
+/// Moves the eye at the same height so the held floor point is under the pointer. While framing is automatic, a move of
+/// 3 CSS pixels or less since the press does nothing.
+pub fn view_drag(mut v: View, b: Building, aspect: f32, nx: f32, ny: f32, x: f32, y: f32) {
+    if !v.chosen && std.f32.hypot(x - v.press_x, y - v.press_y) <= CLICK_SLOP { return }
+    let c = open_corner(b)
+    let held = from_open(c, v.held)
+    let height = if v.chosen { v.eye.y } else { automatic_eye(b, aspect).y }
+    let ray = view_ray(aspect, nx, ny)
+    let eye = sub(held, scale(ray, height / -ray.y))
+    v.eye = to_open(c, in_building(eye, b))
+    v.chosen = true
+}
+
+/// The exponent by which one wheel event changes the eye's height: positive delta zooms out.
+priv fn wheel_exponent(delta_y: f32, delta_mode: u32, pinch: bool) -> f32 {
+    let pixels = if delta_mode == 1 {
+        delta_y * LINE_PIXELS
+    } else if delta_mode == 2 {
+        delta_y * PAGE_PIXELS
+    } else {
+        delta_y
+    }
+    let rate = if pinch { PINCH_RATE } else { WHEEL_RATE }
+    std.f32.clamp(pixels * rate, -MOST_ZOOM, MOST_ZOOM)
+}
+
+/// Zooms by a factor from a wheel event, about the floor point under the pointer, then keeps the view in limits. A zoom
+/// that changes no height leaves the framing as it was.
+pub fn view_wheel(
+    mut v: View, b: Building, aspect: f32, nx: f32, ny: f32, delta_y: f32, delta_mode: u32, pinch: bool,
+) {
+    let eye = view_eye(v, b, aspect)
+    let old_height = eye.y
+    let automatic = automatic_eye(b, aspect)
+    let highest = automatic.y
+    let lowest = std.f32.min(LEAST_HEIGHT, highest)
+    let factor = std.f32.exp(wheel_exponent(delta_y, delta_mode, pinch))
+    if factor == 1.0 { return }
+    let new_height = std.f32.clamp(old_height * factor, lowest, std.f32.max(old_height, highest))
+    if new_height == old_height { return }
+    let under = floor_point(eye, aspect, nx, ny)
+    let moved = add(under, scale(sub(eye, under), new_height / old_height))
+    v.eye = to_open(open_corner(b), in_building(moved, b))
+    v.chosen = true
+}
+
+/// Goes back to automatic framing of the whole office.
+pub fn view_whole(mut v: View) {
+    v.chosen = false
+    v.eye = vec3(0.0, 0.0, 0.0)
+    v.held = vec3(0.0, 0.0, 0.0)
+    v.press_x = 0.0
+    v.press_y = 0.0
+}
+
+priv fn close_to(a: f32, b: f32) -> bool { std.f32.abs(a - b) <= 1e-4 }
+
+priv fn same_place(a: Vec3, b: Vec3) -> bool { close_to(a.x, b.x) && close_to(a.y, b.y) && close_to(a.z, b.z) }
+
+priv fn test_places(islands: u64, offices: u32) -> Vec<Place> {
+    let places: Vec<Place> = []
+    for island in 0..islands {
+        places.push(Place { room: OPEN_SPACE, island: island.to_u32(), seat: 0, office: false })
+    }
+    for n in 1..=offices {
+        places.push(Place { room: n, island: 0, seat: 0, office: true })
+    }
+    places
+}
+
+priv fn island_point(b: Building, island: u64) -> Vec3 {
+    let r = b.rooms[0]
+    let c = open_corner(b)
+    let corner = island_corner(r, island)
+    vec3(c.x + corner.x * UNIT, 0.0, c.z + corner.z * UNIT)
+}
+
+priv fn projected(b: Building, v: View, aspect: f32, p: Vec3) -> (f32, f32) {
+    let m = camera_matrix(view_eye(v, b, aspect), aspect)
+    let clip: Vec<f32> = []
+    for i in 0..4 { clip.push(m[i] * p.x + m[i + 4] * p.y + m[i + 8] * p.z + m[i + 12]) }
+    (clip[0] / clip[3], clip[1] / clip[3])
+}
+
+priv fn middle_floor(b: Building, v: View, aspect: f32) -> Vec3 {
+    view_floor(v, b, aspect, 0.0, 0.0)
+}
+
+priv fn inside_building(b: Building, p: Vec3) -> bool {
+    let all = size(b)
+    p.x >= -all.x * 0.5 - 1e-3 && p.x <= all.x * 0.5 + 1e-3 &&
+        p.z >= -all.z * 0.5 - 1e-3 && p.z <= all.z * 0.5 + 1e-3
+}
+
+test "a zoom keeps the floor point under the pointer, and a drag keeps the held one" {
+    let b = building(test_places(12, 2))
+    for aspect in [0.4f32, 1.0, 1.6, 3.0] {
+        for (nx, ny) in [(-0.3f32, -0.2f32), (0.0, 0.0), (0.25, 0.25)] {
+            let v = zero()
+            let before = view_floor(v, b, aspect, nx, ny)
+            let zoomed = v
+            view_wheel(mut zoomed, b, aspect, nx, ny, -100.0, 0, false)
+            assert same_place(view_floor(zoomed, b, aspect, nx, ny), before)
+            view_wheel(mut zoomed, b, aspect, nx, ny, 100.0, 0, false)
+            assert same_place(view_floor(zoomed, b, aspect, nx, ny), before)
+        }
+    }
+
+    let aspect: f32 = 1.6
+    let v = zero()
+    view_press(mut v, b, aspect, 0.1, 0.1, 300.0, 200.0)
+    let held = from_open(open_corner(b), v.held)
+    view_drag(mut v, b, aspect, -0.05, -0.1, 250.0, 250.0)
+    assert same_place(view_floor(v, b, aspect, -0.05, -0.1), held)
+    for step in 1..=200 {
+        let t = step.to_f32() / 200.0
+        let nx = -0.05 + t * 0.2
+        let ny = -0.1 + t * 0.15
+        view_drag(mut v, b, aspect, nx, ny, 250.0 + t * 80.0, 250.0 + t * 60.0)
+        assert same_place(view_floor(v, b, aspect, nx, ny), held)
+    }
+}
+
+test "the eye stays between the lowest height and the automatic framing" {
+    let b = building(test_places(8, 1))
+    let aspect: f32 = 1.6
+    let automatic_height = camera_eye(size(b), aspect).y
+    assert automatic_height > LEAST_HEIGHT
+
+    let low = zero()
+    for _ in 0..60 { view_wheel(mut low, b, aspect, 0.0, 0.0, -1000.0, 0, false) }
+    let low_y = view_eye(low, b, aspect).y
+    assert low.chosen && close_to(low_y, LEAST_HEIGHT)
+
+    let high = zero()
+    view_wheel(mut high, b, aspect, 0.0, 0.0, -100.0, 0, false)
+    for _ in 0..60 { view_wheel(mut high, b, aspect, 0.0, 0.0, 1000.0, 0, false) }
+    let high_y = view_eye(high, b, aspect).y
+    assert high.chosen && high_y <= automatic_height + 1e-4 && close_to(high_y, automatic_height)
+
+    // An office that shrank or a wider window leaves the eye above the new automatic height: zooming out does
+    // nothing, and zooming in starts from where the eye is.
+    let narrow: f32 = 0.4
+    let wide: f32 = 3.0
+    let tall = zero()
+    view_wheel(mut tall, b, narrow, 0.0, 0.0, -100.0, 0, false)
+    let above_new = view_eye(tall, b, narrow).y
+    assert above_new > camera_eye(size(b), wide).y
+    let unchanged = tall
+    view_wheel(mut unchanged, b, wide, 0.0, 0.0, 1000.0, 0, false)
+    assert close_to(view_eye(unchanged, b, wide).y, above_new)
+    view_wheel(mut tall, b, wide, 0.0, 0.0, -100.0, 0, false)
+    let lowered = view_eye(tall, b, wide).y
+    assert lowered < above_new && lowered > camera_eye(size(b), wide).y
+}
+
+test "a long drag stays inside the building and comes back to the held point" {
+    let b = building(test_places(8, 1))
+    let (width, height): (f32, f32) = (400.0, 1000.0)
+    let aspect = width / height
+    let (mid_x, mid_y): (f32, f32) = (width * 0.5, height * 0.5)
+    for (nx, ny, x, y) in [
+        (-1.0f32, 0.0f32, -100000.0f32, mid_y), (1.0, 0.0, 100000.0, mid_y),
+        (0.0, 1.0, mid_x, -100000.0), (0.0, -1.0, mid_x, 100000.0),
+    ] {
+        let v = zero()
+        view_press(mut v, b, aspect, 0.0, 0.0, mid_x, mid_y)
+        let held = from_open(open_corner(b), v.held)
+        view_drag(mut v, b, aspect, nx, ny, x, y)
+        assert inside_building(b, middle_floor(b, v, aspect))
+        view_drag(mut v, b, aspect, 0.0, 0.0, mid_x, mid_y)
+        assert same_place(view_floor(v, b, aspect, 0.0, 0.0), held)
+        assert inside_building(b, middle_floor(b, v, aspect))
+    }
+}
+
+test "a chosen view stays with the islands when the building grows" {
+    let aspect: f32 = 1.6
+    let places: Vec<Place> = []
+    for island in 0..4 {
+        places.push(Place { room: OPEN_SPACE, island: island.to_u32(), seat: 0, office: false })
+    }
+    let before = building(places)
+    let v = zero()
+    view_wheel(mut v, before, aspect, 0.0, 0.0, -100.0, 0, false)
+    let corner_before = projected(before, v, aspect, island_point(before, 0))
+
+    let column = places.clone()
+    column.push(Place { room: OPEN_SPACE, island: 4, seat: 0, office: false })
+    let with_column = building(column)
+    assert with_column.width > before.width
+    let corner_column = projected(with_column, v, aspect, island_point(with_column, 0))
+    assert close_to(corner_column.0, corner_before.0) && close_to(corner_column.1, corner_before.1)
+
+    let line = column.clone()
+    line.push(Place { room: OPEN_SPACE, island: 5, seat: 0, office: false })
+    line.push(Place { room: OPEN_SPACE, island: 6, seat: 0, office: false })
+    let with_line = building(line)
+    assert with_line.depth > with_column.depth
+    let corner_line = projected(with_line, v, aspect, island_point(with_line, 0))
+    assert close_to(corner_line.0, corner_before.0) && close_to(corner_line.1, corner_before.1)
+
+    let office = line.clone()
+    office.push(Place { room: 1, island: 0, seat: 0, office: true })
+    let with_office = building(office)
+    assert with_office.depth > with_line.depth
+    let corner_office = projected(with_office, v, aspect, island_point(with_office, 0))
+    assert close_to(corner_office.0, corner_before.0) && close_to(corner_office.1, corner_before.1)
+}
+
+test "automatic framing stays on until a move or a zoom changes the view" {
+    let b = building(test_places(8, 1))
+    let aspect: f32 = 1.6
+    let automatic = camera_eye(size(b), aspect)
+
+    let v = zero()
+    assert !v.chosen && same_place(view_eye(v, b, aspect), automatic)
+    view_wheel(mut v, b, aspect, 0.0, 0.0, 1000.0, 0, false)
+    assert !v.chosen && same_place(view_eye(v, b, aspect), automatic)
+    view_wheel(mut v, b, aspect, 0.0, 0.0, 0.0, 0, false)
+    assert !v.chosen && same_place(view_eye(v, b, aspect), automatic)
+
+    view_press(mut v, b, aspect, 0.0, 0.0, 200.0, 150.0)
+    assert !v.chosen && same_place(view_eye(v, b, aspect), automatic)
+    view_drag(mut v, b, aspect, 0.0, 0.0, 202.0, 150.0)
+    assert !v.chosen && same_place(view_eye(v, b, aspect), automatic)
+
+    view_wheel(mut v, b, aspect, 0.0, 0.0, -100.0, 0, false)
+    assert v.chosen
+    view_whole(mut v)
+    assert !v.chosen && same_place(view_eye(v, b, aspect), automatic)
+}
+
+test "wheel lines, pages and pinches change the height by their rates" {
+    let b = building(test_places(8, 1))
+    let aspect: f32 = 1.6
+    let automatic_height = camera_eye(size(b), aspect).y
+
+    let line = zero()
+    view_wheel(mut line, b, aspect, 0.0, 0.0, -1.0, 1, false)
+    let line_height = view_eye(line, b, aspect).y
+    assert close_to(line_height / automatic_height, std.f32.exp(-33.0 * 0.002))
+    let pixels = zero()
+    view_wheel(mut pixels, b, aspect, 0.0, 0.0, -33.0, 0, false)
+    assert close_to(view_eye(pixels, b, aspect).y, line_height)
+
+    let page = zero()
+    view_wheel(mut page, b, aspect, 0.0, 0.0, -0.1, 2, false)
+    let page_height = view_eye(page, b, aspect).y
+    assert close_to(page_height / automatic_height, std.f32.exp(-40.0 * 0.002))
+    let page_pixels = zero()
+    view_wheel(mut page_pixels, b, aspect, 0.0, 0.0, -40.0, 0, false)
+    assert close_to(view_eye(page_pixels, b, aspect).y, page_height)
+
+    let pinch = zero()
+    view_wheel(mut pinch, b, aspect, 0.0, 0.0, -10.0, 0, true)
+    let pinch_height = view_eye(pinch, b, aspect).y
+    assert close_to(pinch_height / automatic_height, std.f32.exp(-10.0 * 0.01))
+    let pinch_pixels = zero()
+    view_wheel(mut pinch_pixels, b, aspect, 0.0, 0.0, -50.0, 0, false)
+    assert close_to(view_eye(pinch_pixels, b, aspect).y, pinch_height)
+
+    let capped = zero()
+    view_wheel(mut capped, b, aspect, 0.0, 0.0, -100.0, 0, true)
+    let cap_pixels = zero()
+    view_wheel(mut cap_pixels, b, aspect, 0.0, 0.0, -150.0, 0, false)
+    assert close_to(view_eye(capped, b, aspect).y, view_eye(cap_pixels, b, aspect).y)
+}
