@@ -42,7 +42,7 @@ NOTREcode's Board in miniature on the wall by the door: one post-it for each car
 
 When an agent changes a card, its character walks to the whiteboard, shows the three dots for a moment, and goes back to what it was doing; changes made close together make one visit. A change made by a person in the page, or with the `notre` command in a shell, gives no visit.
 
-![Three agents at the whiteboard, each with three dots above their head](docs/images/whiteboard.webp)
+![An agent in front of the whiteboard with three dots above its head](docs/images/whiteboard.webp)
 
 Turn it on in **Settings > Plugins > Meat factory > Whiteboard**. It is off by default and needs the Board plugin.
 
@@ -123,7 +123,7 @@ Then the clone can be deleted. Meat factory disappears from ⌘K while NOTREcode
 
 ## What it reads
 
-While the office is open, it asks your NOTREcode server which agents work, which are idle or pinned, which project they belong to, and who wrote to whom and when. The server's answer about messages also contains their text; the plugin does not use it, show it or keep it. The names of your projects are the only thing of yours that is written in the office. With the whiteboard on, the server also counts the cards of your Board by state, and only these numbers go to the office. While the whiteboard is on, the server also keeps in memory, for one minute, which thread changed the Board. The choice of the whiteboard option is stored in NOTREcode's data folder on your machine. Nothing is sent anywhere else.
+While the office is open, it asks your NOTREcode server which agents work, which are idle or pinned, which project they belong to, and who wrote to whom and when. The server's answer about messages also contains their text; the plugin does not use it, show it or keep it. The names of your projects are the only text of yours shown in the office. With the whiteboard on, the server also counts the cards of your Board by state and sends those counts; for each recent Board change made by an agent or an MCP client, it sends the thread id, a change number and the time, but no card title, id or text. While the whiteboard is on, the server keeps those visits in memory for one minute, at most 100. The choice of the whiteboard option is stored in NOTREcode's data folder on your machine. Nothing is sent anywhere else.
 
 ## Limits
 
