@@ -38,7 +38,7 @@ pub struct Kit {
 }
 
 /// What `furnish` makes: triangles one cannot look through, and panes of glass, from the far ones to the near ones.
-pub struct Furniture { solid: Vec<Vertex>, glass: Vec<Vertex>, cast: u64 }
+pub struct Furniture { solid: Vec<Vertex>, glass: Vec<Vertex>, outer: Vec<Vertex>, cast: u64 }
 
 /// Puts `model` at `at` in the space of `s`.
 priv fn put(mut out: Vec<Vertex>, model: Model, s: Stance, at: Vec3) {
@@ -112,18 +112,18 @@ priv fn put_floor(mut out: Vec<Vertex>, b: Building) {
 }
 
 /// A part of the building's far wall, `width` long, with what stands along it.
-priv fn put_far_wall(mut out: Vec<Vertex>, kit: Kit, s: Stance, width: u64, office: bool) {
+priv fn put_far_wall(mut out: Furniture, kit: Kit, s: Stance, width: u64, office: bool) {
     for i in 0..width {
         let x = i.to_f32()
         let window = i % 3 == 1
-        put(mut out, if window { kit.window } else { kit.wall }, s, vec3(x, 0.0, 0.0))
+        put(mut out.outer, if window { kit.window } else { kit.wall }, s, vec3(x, 0.0, 0.0))
         if window {
-            if !office { put(mut out, kit.plant, s, vec3(x + 0.5, 0.0, 0.16)) }
+            if !office { put(mut out.solid, kit.plant, s, vec3(x + 0.5, 0.0, 0.16)) }
         } else if i % 3 == 0 || office {
-            put(mut out, kit.open_bookcase, s, vec3(x + 0.12, 0.0, 0.26))
-            put(mut out, kit.closed_bookcase, s, vec3(x + 0.54, 0.0, 0.26))
+            put(mut out.solid, kit.open_bookcase, s, vec3(x + 0.12, 0.0, 0.26))
+            put(mut out.solid, kit.closed_bookcase, s, vec3(x + 0.54, 0.0, 0.26))
         } else {
-            put(mut out, kit.low_bookcase, s, vec3(x + 0.28, 0.0, 0.26))
+            put(mut out.solid, kit.low_bookcase, s, vec3(x + 0.28, 0.0, 0.26))
         }
     }
 }
@@ -143,7 +143,7 @@ priv fn put_counter(
     put_facing_near(mut out, s, x + 0.85, front + 0.05, 0.45, kit.books, vec3(0.0, 0.0, 0.0))
 }
 
-priv fn put_left_wall(mut out: Vec<Vertex>, kit: Kit, b: Building) {
+priv fn put_left_wall(mut out: Furniture, kit: Kit, b: Building) {
     let origin = corner_stance(b, 0, 0)
     for wall in walls(b) {
         if wall.glass || wall.along_x || wall.x != 0.0 { continue }
@@ -151,12 +151,12 @@ priv fn put_left_wall(mut out: Vec<Vertex>, kit: Kit, b: Building) {
         let last = (wall.z + wall.length).round().to_u64()
         for z in first..last {
             let s = Stance { x: origin.x, z: origin.z + (z + 1).to_f32() * UNIT, sin: 1.0, cos: 0.0 }
-            put(mut out, if z % 2 == 1 { kit.window } else { kit.wall }, s, vec3(0.0, 0.0, 0.0))
+            put(mut out.outer, if z % 2 == 1 { kit.window } else { kit.wall }, s, vec3(0.0, 0.0, 0.0))
         }
     }
     let door = building_door_start(b).to_u64()
     let s = Stance { x: origin.x, z: origin.z + (door + 1).to_f32() * UNIT, sin: 1.0, cos: 0.0 }
-    put(mut out, kit.doorway, s, vec3(0.0, 0.0, 0.0))
+    put(mut out.outer, kit.doorway, s, vec3(0.0, 0.0, 0.0))
 }
 
 /// The office of a pinned thread behind glass: a desk that faces the door, on a rug, with a sofa for visitors.
@@ -165,7 +165,7 @@ priv fn put_office(mut out: Furniture, kit: Kit, b: Building, r: Room) {
     let width = r.width.to_f32()
     let depth = r.depth.to_f32()
     if r.far == 0 {
-        put_far_wall(mut out.solid, kit, s, r.width, true)
+        put_far_wall(mut out, kit, s, r.width, true)
     } else {
         for x in [0.12f32, 0.53, 2.12, 2.53] { put(mut out.solid, kit.low_bookcase, s, vec3(x, 0.0, 0.32)) }
     }
@@ -183,7 +183,7 @@ priv fn put_break_room(mut out: Furniture, kit: Kit, b: Building, r: Room) {
     let s = corner_stance(b, r.left, r.far)
     for i in 0..r.width {
         let window = i % 3 == 1
-        put(mut out.solid, if window { kit.window } else { kit.wall }, s, vec3(i.to_f32(), 0.0, 0.0))
+        put(mut out.outer, if window { kit.window } else { kit.wall }, s, vec3(i.to_f32(), 0.0, 0.0))
     }
     let layout = break_layout(r)
     for group in 0..layout.groups {
@@ -289,14 +289,14 @@ priv fn glass_wall_depth(w: Wall) -> f32 {
 
 /// The building without its people. The text of `signs[n]` takes `written[n]` texels.
 pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furniture {
-    let out = Furniture { solid: [], glass: [], cast: 0 }
+    let out = Furniture { solid: [], glass: [], outer: [], cast: 0 }
     let all = size(b)
     let wall = 0.07 * UNIT
     put_slab(
         mut out.solid, vec3(-wall * 0.5, -0.1, -wall * 0.5), vec3(all.x + wall, 0.2, all.z + wall), vec3(0.62, 0.66, 0.70),
     )
     put_floor(mut out.solid, b)
-    put_left_wall(mut out.solid, kit, b)
+    put_left_wall(mut out, kit, b)
     let origin = corner_stance(b, 0, 0)
     let glass_walls: Vec<Wall> = []
     for w in walls(b) {
@@ -330,6 +330,7 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
     put_open_space(mut out.solid, kit, b, signs)
     put_porch(mut out.solid, b)
     out.cast = out.solid.len()
+    for i in 0..out.outer.len() { out.solid.push(out.outer[i]) }
     let places = sign_places(signs)
     for n in 0..signs.len() {
         if places[n] is .Some(place) {
@@ -370,7 +371,52 @@ test "an island without a project keeps its rug and desks, with no plate and no 
     assert unnamed.solid.len() == bare.solid.len() + VERTICES_PER_BOX
     assert named.solid.len() == unnamed.solid.len() + 6 + VERTICES_PER_BOX
     assert unnamed.glass.len() == bare.glass.len() && named.glass.len() == bare.glass.len()
-    assert bare.cast == bare.solid.len() && unnamed.cast == unnamed.solid.len() && named.cast == unnamed.cast
+    assert bare.cast < bare.solid.len() && unnamed.cast == bare.cast + VERTICES_PER_BOX && named.cast == unnamed.cast
+    assert bare.solid.len() - bare.cast == unnamed.solid.len() - unnamed.cast
+    assert named.solid.len() - named.cast == unnamed.solid.len() - unnamed.cast + 6 + VERTICES_PER_BOX
+}
+
+test "outer wall, window and doorway pieces stay outside the range that casts" {
+    let walls = one_corner_model(Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(1.0, 0.0, 0.0),
+    })
+    let windows = one_corner_model(Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(0.0, 1.0, 0.0),
+    })
+    let doorways = one_corner_model(Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(0.0, 0.0, 1.0),
+    })
+    let corner = Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(1.0, 1.0, 1.0),
+    }
+    let kit = Kit {
+        desk: one_corner_model(corner), chair: one_corner_model(corner), screen: one_corner_model(corner),
+        keyboard: one_corner_model(corner), mouse: one_corner_model(corner), wall: walls, window: windows,
+        doorway: doorways, open_bookcase: one_corner_model(corner), closed_bookcase: one_corner_model(corner),
+        books: one_corner_model(corner), plant: one_corner_model(corner), cabinet: one_corner_model(corner),
+        coffee_machine: one_corner_model(corner), low_bookcase: one_corner_model(corner),
+        laptop: one_corner_model(corner), lamp: one_corner_model(corner), rug: one_corner_model(corner),
+        sofa: one_corner_model(corner), armchair: one_corner_model(corner),
+    }
+    let people = Vec.filled<Person>(4, enter(NOBODY, 0))
+    admit(mut people, [pinned("boss", true), member("a", "/home/me/shop", "a", true)], 7)
+    let f = furnish(kit, building_of(people), [], [])
+    for i in 0..f.cast {
+        let v = f.solid[i]
+        let marked = (v.g == 0.0 && v.b == 0.0 && v.r > 0.0) || (v.r == 0.0 && v.b == 0.0 && v.g > 0.0) ||
+            (v.r == 0.0 && v.g == 0.0 && v.b > 0.0)
+        assert !marked
+    }
+    let walls_seen = 0u64
+    let windows_seen = 0u64
+    let doorways_seen = 0u64
+    for i in f.cast..f.solid.len() {
+        let v = f.solid[i]
+        if v.g == 0.0 && v.b == 0.0 && v.r > 0.0 { walls_seen += 1 }
+        if v.r == 0.0 && v.b == 0.0 && v.g > 0.0 { windows_seen += 1 }
+        if v.r == 0.0 && v.g == 0.0 && v.b > 0.0 { doorways_seen += 1 }
+    }
+    assert walls_seen > 0 && windows_seen > 0 && doorways_seen > 0
 }
 
 test "islands next to each other never share a rug shade" {
