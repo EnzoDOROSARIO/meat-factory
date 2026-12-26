@@ -5,8 +5,13 @@ namespace meat_factory
 /// Makes the desks fit Kenney's characters, who are wide.
 priv const UNIT: f32 = 2.2
 priv const WALL_HEIGHT: f32 = 1.29
-/// From the two walls to the first desks, where the cupboards are; as much less than 1 is left on the open sides.
-priv const WALL_MARGIN: f32 = 0.62
+/// From the left wall to the first desks, and from the far one, where the cupboards are.
+priv const LEFT_MARGIN: f32 = 0.62
+priv const FAR_MARGIN: f32 = 1.0
+/// From the middle of an aisle to where one sits.
+priv const SEAT_DEPTH: f32 = 0.4
+/// Between the cupboards and the desks, people walk along x here.
+pub const FAR_ROW: f32 = 0.78
 
 /// How many desks there are along x and along z.
 @derive(Copy, Eq)
@@ -43,19 +48,44 @@ priv fn desk_cell(place: u64) -> (u64, u64) {
 
 /// The room, in metres.
 pub fn room(f: Floor) -> Vec3 {
-    vec3((f.across + 1).to_f32() * UNIT, WALL_HEIGHT * UNIT, (f.deep + 1).to_f32() * UNIT)
+    vec3((f.across + 1).to_f32() * UNIT, WALL_HEIGHT * UNIT, (f.deep + 2).to_f32() * UNIT)
 }
 
-/// Where the person at desk `place` sits. Two by two they face each other across their desks.
-pub fn seat(place: u64, f: Floor) -> Stance {
+/// Between the desks and the open side, in front of the door, people walk along x here.
+pub fn near_row(f: Floor) -> f32 { FAR_MARGIN + f.deep.to_f32() + 0.5 }
+
+/// The aisles go along z, from `FAR_ROW` to `near_row`: aisle 0 is at the left wall, then there is one after every two
+/// columns of desks.
+pub fn aisle(n: u64) -> f32 { LEFT_MARGIN + (n * 2).to_f32() }
+
+pub fn last_aisle(f: Floor) -> u64 { f.across / 2 }
+
+/// A place on the floor, from the room's far left corner, and the way one faces there, in radians: 0 looks along +z.
+/// Growing does not change it.
+@repr(C) @derive(Copy)
+pub struct Spot { x: f32, z: f32, heading: f32 }
+
+/// Where the person of desk `place` stands before sitting down: in the aisle, behind the chair. Two by two, desks face
+/// each other.
+pub fn desk_spot(place: u64) -> Spot {
     let (column, row) = desk_cell(place)
-    let faces: f32 = if column % 2 == 0 { 1.0 } else { -1.0 }
+    Spot {
+        x: aisle((column + 1) / 2),
+        z: FAR_MARGIN + row.to_f32() + 0.5,
+        heading: if column % 2 == 0 { std.f32.HALF_PI } else { -std.f32.HALF_PI },
+    }
+}
+
+/// The stance of someone at `spot`, who sits on the chair in front of them when `seated` is 1.
+pub fn stance(spot: Spot, seated: f32, f: Floor) -> Stance {
+    let (sin, cos) = std.f32.sin_cos(spot.heading)
     let size = room(f)
+    let ahead = seated * SEAT_DEPTH
     Stance {
-        x: (WALL_MARGIN + column.to_f32() + 0.5 - faces * 0.1) * UNIT - size.x * 0.5,
-        z: (WALL_MARGIN + row.to_f32() + 0.5) * UNIT - size.z * 0.5,
-        sin: faces,
-        cos: 0.0,
+        x: (spot.x + sin * ahead) * UNIT - size.x * 0.5,
+        z: (spot.z + cos * ahead) * UNIT - size.z * 0.5,
+        sin: sin,
+        cos: cos,
     }
 }
 
@@ -125,7 +155,7 @@ priv fn put_far_wall(mut out: Vec<Vertex>, kit: Kit, f: Floor, s: Stance) {
 priv fn put_left_wall(mut out: Vec<Vertex>, kit: Kit, f: Floor, s: Stance) {
     put(mut out, kit.doorway, s, vec3(0.0, 0.0, 0.0))
     put(mut out, kit.coat_rack, s, vec3(1.0, 0.0, 0.18))
-    for i in 1..f.deep + 1 {
+    for i in 1..f.deep + 2 {
         let model = if i % 2 == 1 { kit.wall } else { kit.window }
         put(mut out, model, s, vec3(i.to_f32(), 0.0, 0.0))
     }
@@ -143,6 +173,6 @@ pub fn furnish(kit: Kit, f: Floor) -> Vec<Vertex> {
     )
     put_far_wall(mut out, kit, f, Stance { x: left, z: far, sin: 0.0, cos: 1.0 })
     put_left_wall(mut out, kit, f, Stance { x: left, z: -far, sin: 1.0, cos: 0.0 })
-    for place in 0..desks(f) { put_desk(mut out, kit, seat(place, f)) }
+    for place in 0..desks(f) { put_desk(mut out, kit, stance(desk_spot(place), 1.0, f)) }
     out
 }

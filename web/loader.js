@@ -166,7 +166,7 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
       webGl
         ? h.canvas
             .attr('role', 'img')
-            .attr('aria-label', 'An office where every working or pinned agent is a person at work at their own desk')
+            .attr('aria-label', 'An office where working agents are people at their desks, and idle ones walk around')
             .style({ display: 'block', width: '100%', height: '100%' })
             .onMount(Office({}))
         : h.p

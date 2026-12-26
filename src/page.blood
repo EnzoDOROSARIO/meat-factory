@@ -167,7 +167,7 @@ priv fn send(question: Question) needs { Page } {
 /// What stays between two calls, in the page's memory.
 @repr(C)
 pub struct Office {
-    /// As many as there are desks at most; whoever comes after them waits outside.
+    /// The most the office holds; whoever comes after them waits outside.
     people: [Person; 256]
     /// The `Floor` it is furnished for.
     across: u64
@@ -205,12 +205,12 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
     send(first_question())
 }
 
-/// Lets everyone work for `seconds` and draws the office on a canvas of `width` by `height` pixels.
+/// Lets everyone go on for `seconds` and draws the office on a canvas of `width` by `height` pixels.
 @export("office_frame")
 pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) needs { WebGl } {
-    step(mut office.people, std.f32.clamp(seconds, 0.0, LONGEST_STEP))
-    if width == 0 || height == 0 { return }
     let floor = Floor { across: office.across, deep: office.deep }
+    step(mut office.people, floor, std.f32.clamp(seconds, 0.0, LONGEST_STEP))
+    if width == 0 || height == 0 { return }
     WebGl.viewport(0, 0, width, height)
     WebGl.clear(COLOR_AND_DEPTH)
     WebGl.uniform_matrix(office.camera, camera(room(floor), width.to_f32() / height.to_f32()))
@@ -231,10 +231,10 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32) ne
     let answered = try answer(remembered.clone(), reply)
     match answered {
         .Ok(a) => {
-            if a.present is .Some(present) {
-                admit(mut office.people, present, seed)
-                let floor = floor_of(office.people)
-                if floor.across != office.across || floor.deep != office.deep { move_to(mut office, floor) }
+            if a.present is .Some(crowd) {
+                let before = Floor { across: office.across, deep: office.deep }
+                let floor = admit(mut office.people, crowd.working, crowd.resting, before, seed)
+                if floor != before { move_to(mut office, floor) }
             }
             send(a.next)
         }

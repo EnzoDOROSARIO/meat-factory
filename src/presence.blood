@@ -1,12 +1,13 @@
-/// Who is in the office: the threads whose agent works, and the ones the viewer pinned.
+/// Who is in the office: the threads whose agent works, the ones the viewer pinned, and the idle ones, which NOTREcode's
+/// thread list shows under "Earlier" above the folded "Done".
 ///
 /// Only the page can ask the server, so a round is a conversation: `first_question`, then `answer` for every reply, each
 /// giving the next question. What Blood has to remember travels along as `Notes`.
 ///
 /// - A subagent that a CLI (Claude Code) started by itself has a thread but no run, so `runs.list` misses it:
 ///   `threads.counts` names the subagents that work or wait, and their facts say which of the two.
-/// - No operation lists the pinned threads, and asking every thread for its facts is too much for every round, so that
-///   happens only when the number of pins changes or a pinned thread no longer is.
+/// - No operation lists the pinned or the idle threads, and asking every thread for its facts is too much for every
+///   round, so that happens only when the server counts more of them than are known.
 namespace meat_factory
 
 /// What the question under way is about.
@@ -14,7 +15,7 @@ namespace meat_factory
 pub enum Stage {
     Runs
     Counts
-    /// The facts of the known pins and the subagents.
+    /// The facts of the known resting threads and the subagents.
     Known
     /// A page of all threads, then the facts of that page.
     Page
@@ -24,13 +25,16 @@ pub enum Stage {
 @derive(std.Json)
 pub struct Notes {
     stage: Stage
-    pinned: Vec<str>
-    /// How many pins the server counted when `pinned` was read, and in this round.
-    pinned_count: u64
+    /// The threads that are in the office without working: pinned or idle.
+    resting: Vec<str>
+    /// How many of them the server counted when `resting` was read, and in this round.
+    resting_count: u64
     counted: u64
     /// Found in this round.
     working: Vec<str>
-    still_pinned: Vec<str>
+    still_resting: Vec<str>
+    /// Threads with a subagent at work below them: the list has them under "Running".
+    leading: Vec<str>
     /// Threads whose facts are still to be asked.
     unasked: Vec<str>
     /// The next page of threads, none after the last.
@@ -45,10 +49,13 @@ pub struct Question {
     notes: Notes
 }
 
+/// The threads of everyone in the office.
+pub struct Crowd { working: Vec<str>, resting: Vec<str> }
+
 pub struct Answer {
     next: Question
-    /// Everyone in the office, when the round is complete.
-    present: Option<Vec<str>>
+    /// Who is in the office, when the round is complete.
+    present: Option<Crowd>
 }
 
 /// Between two rounds.
@@ -59,11 +66,28 @@ priv const FACTS_LIMIT: u64 = 100
 @derive(std.Json)
 priv struct Subagent { thread: str }
 
-@derive(std.Json)
-priv struct Counts { pinned: u64, activeSubagents: Vec<Subagent> }
+@derive(Copy, std.Json)
+priv struct Sections { idle: u64 }
 
 @derive(std.Json)
-priv struct Fact { thread: str, state: str, pinned: bool }
+priv struct Lead { thread: str, working: u64 }
+
+@derive(std.Json)
+priv struct Counts { pinned: u64, sections: Sections, activeSubagents: Vec<Subagent>, subagents: Vec<Lead> }
+
+@derive(std.Json)
+priv struct Fact {
+    thread: str
+    state: str
+    pinned: bool
+    done: bool
+    /// Nothing was written in it for hours, which counts as done.
+    settled: bool
+    snoozedUntil: Option<u64>
+    /// The thread it is a subagent of.
+    parent: Option<str>
+    empty: bool
+}
 
 @derive(std.Json)
 priv struct Facts { facts: Vec<Fact> }
@@ -80,18 +104,19 @@ priv struct FactsInput { threads: Vec<str> }
 @derive(std.Json)
 priv struct PageInput { limit: u64, @std.Json(omit_empty) cursor: Option<str> }
 
-priv fn round(move pinned: Vec<str>, pinned_count: u64, wait: u32) -> Question {
+priv fn round(move resting: Vec<str>, resting_count: u64, wait: u32) -> Question {
     Question {
         operation: "runs.list",
         input: "{\"states\":[\"running\"],\"limit\":1000}",
         wait: wait,
         notes: Notes {
             stage: .Runs,
-            pinned: pinned,
-            pinned_count: pinned_count,
+            resting: resting,
+            resting_count: resting_count,
             counted: 0,
             working: [],
-            still_pinned: [],
+            still_resting: [],
+            leading: [],
             unasked: [],
             cursor: .None,
         },
@@ -101,7 +126,7 @@ priv fn round(move pinned: Vec<str>, pinned_count: u64, wait: u32) -> Question {
 pub fn first_question() -> Question { round([], 0, 0) }
 
 /// Starts over after a question the server did not answer (it restarts): until a round completes, everyone stays.
-pub fn unanswered(move notes: Notes) -> Question { round(notes.pinned, notes.pinned_count, ROUND_WAIT) }
+pub fn unanswered(move notes: Notes) -> Question { round(notes.resting, notes.resting_count, ROUND_WAIT) }
 
 priv fn add_new(mut threads: Vec<str>, thread: str) {
     if !threads.contains(thread) { threads.push(thread.clone()) }
@@ -127,9 +152,11 @@ priv fn ask(operation: str, move input: str, move notes: Notes) -> Answer {
 }
 
 priv fn complete(move notes: Notes) -> Answer {
-    let present = notes.working.clone()
-    for thread in notes.pinned { add_new(mut present, thread) }
-    Answer { next: round(notes.pinned, notes.pinned_count, ROUND_WAIT), present: .Some(present) }
+    let crowd = Crowd { working: notes.working.clone(), resting: [] }
+    for thread in notes.resting {
+        if !crowd.working.contains(thread) { crowd.resting.push(thread.clone()) }
+    }
+    Answer { next: round(notes.resting, notes.resting_count, ROUND_WAIT), present: .Some(crowd) }
 }
 
 /// Asks for the next threads' facts, or goes on when there are none left.
@@ -151,15 +178,23 @@ priv fn after_facts(move notes: Notes) -> Answer {
     if notes.stage == .PageFacts {
         if notes.cursor.is_some() { return ask_page(move notes) }
     } else {
-        let same = notes.counted == notes.pinned_count
-        for thread in notes.pinned { same = same && notes.still_pinned.contains(thread) }
-        if same { return complete(move notes) }
-        notes.still_pinned = []
-        if notes.counted > 0 { return ask_page(move notes) }
+        // When the count went down by as many as no longer rest, nobody new does.
+        let left = notes.resting.len() - notes.still_resting.len()
+        if notes.counted + left != notes.resting_count {
+            notes.still_resting = []
+            if notes.counted > 0 { return ask_page(move notes) }
+        }
     }
-    notes.pinned = notes.still_pinned.clone()
-    notes.pinned_count = notes.counted
+    notes.resting = notes.still_resting.clone()
+    notes.resting_count = notes.counted
     complete(move notes)
+}
+
+/// Whether a thread is in the office also when its agent does not work.
+priv fn rests(fact: Fact, leading: Vec<str>) -> bool {
+    let done = fact.done || fact.settled || fact.snoozedUntil.is_some()
+    let listed = fact.parent.is_none() && !fact.empty && !leading.contains(fact.thread)
+    fact.pinned || (fact.state == "idle" && !done && listed)
 }
 
 pub fn answer(move notes: Notes, reply: [u8]) -> Answer fails { std.json.Bad } {
@@ -171,8 +206,11 @@ pub fn answer(move notes: Notes, reply: [u8]) -> Answer fails { std.json.Bad } {
         }
         .Counts => {
             let counts = std.json.decode_bytes<Counts>(reply)?
-            notes.counted = counts.pinned
-            notes.unasked = notes.pinned.clone()
+            notes.counted = counts.pinned + counts.sections.idle
+            for lead in counts.subagents {
+                if lead.working > 0 { notes.leading.push(lead.thread.clone()) }
+            }
+            notes.unasked = notes.resting.clone()
             for subagent in counts.activeSubagents { add_new(mut notes.unasked, subagent.thread) }
             notes.stage = .Known
             ask_facts(move notes)
@@ -187,7 +225,7 @@ pub fn answer(move notes: Notes, reply: [u8]) -> Answer fails { std.json.Bad } {
         .Known | .PageFacts => {
             for fact in std.json.decode_bytes<Facts>(reply)?.facts {
                 if notes.stage == .Known && fact.state == "working" { add_new(mut notes.working, fact.thread) }
-                if fact.pinned { add_new(mut notes.still_pinned, fact.thread) }
+                if rests(fact, notes.leading) { add_new(mut notes.still_resting, fact.thread) }
             }
             ask_facts(move notes)
         }

@@ -1,13 +1,16 @@
 # meat-factory
 
-A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every working agent is a
-person at work at their own desk, each a random character. An agent that starts a turn takes the first free desk, and
-leaves when the turn ends. The agents of the threads you pinned are always there, also when idle. The office has 6 desks
-and grows when more are needed, up to 256 agents.
+A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
+random character. Who works sits at their own desk; who is idle walks around between the desks. An agent that starts a
+turn goes to the first free desk, and gets up when the turn ends.
+
+Idle are the threads the thread list shows under "Earlier", and the ones you pinned. Threads that are done, snoozed or
+archived are not in the office. NOTREcode counts a thread as done when nothing was written in it for a while (6 hours,
+unless you changed that). The office has 6 desks and grows when more are needed, up to 256 agents.
 
 | Path | What it is |
 | --- | --- |
-| `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, and how they look at work |
+| `src/office.blood` | The people, in [Blood](https://github.com/anomalyco/blood): who has which desk, who walks where, and how they look doing it |
 | `src/furniture.blood` | The room: how many desks, where they are, and what stands along the walls |
 | `src/model.blood` | Reads Kenney's furniture models (`.glb`) |
 | `src/geometry.blood` | Points, light and the camera |

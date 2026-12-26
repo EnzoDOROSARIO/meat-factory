@@ -1,16 +1,29 @@
-/// The people in the office: who they are, and how they look at work. `src/presence.blood` says who comes in,
-/// `src/furniture.blood` where they sit, and `src/page.blood` shows it all.
+/// The people in the office: who they are, how they look at work at their desk, and how they walk around when they have
+/// nothing to do. `src/presence.blood` says who comes in, `src/furniture.blood` where the desks and the aisles are, and
+/// `src/page.blood` shows it all.
 namespace meat_factory
 
-/// Someone at a desk: the first of the office's places is the first desk, and so on.
+/// One of the office's places for an agent. Lengths are in the units of `src/furniture.blood`.
 @repr(C) @derive(Copy)
 pub struct Person {
     /// `thread_key` of the agent's thread, or `NOBODY`.
     thread: u64
     /// Which of the `CHARACTERS` they look like.
     character: u32
-    /// Where they are in their work, in radians: a full turn, then it starts over.
+    /// Where they work, or `NO_DESK` when they do not.
+    desk: u32
+    /// Where they stand; when they sit, where they stand up.
+    spot: Spot
+    /// Where they walk to without a desk, and how many seconds they stay there.
+    goal: Spot
+    rest: f32
+    /// From 0, standing, to 1, sitting; and from 0, still, to 1, walking.
+    seated: f32
+    gait: f32
+    /// The clock of their movements, in radians: a full turn, then it starts over.
     beat: f32
+    /// State of their random number generator.
+    seed: u32
 }
 
 /// A box standing in someone's own space: `at` is its centre, `size` its full extent. It swings about the height
@@ -25,6 +38,10 @@ priv struct Net { sides: Texel, top: Texel, bottom: Texel, width: f32, height: f
 
 /// Radians of `beat` per second.
 priv const PACE: f32 = 0.4
+/// Units per second.
+priv const SPEED: f32 = 0.5
+/// Radians per second.
+priv const TURN_SPEED: f32 = 6.0
 
 /// How many characters there are to look like. The texture is a grid of cells, `CELLS_ACROSS` by `CELLS_DOWN`,
 /// with character `n` in cell `n` and plain white in the last one.
@@ -40,6 +57,7 @@ priv const BOXES_PER_PERSON: u64 = 6
 
 /// The `thread` of a free place.
 priv const NOBODY: u64 = 0
+priv const NO_DESK: u32 = 0xFFFF_FFFF
 
 /// A number that stands for a thread's id (FNV-1a).
 @overflow(wrap)
@@ -54,15 +72,42 @@ priv fn next_random(seed: u32) -> u32 {
     seed * 1664525 + 1013904223
 }
 
-/// The agent of thread `thread`.
-pub fn enter(thread: u64, seed: u32) -> Person {
-    // The generator's high bits are the good ones.
-    let look = next_random(seed)
-    let beat = next_random(look)
-    Person {
-        thread: thread,
-        character: (look >> 8) % CHARACTERS,
-        beat: (beat >> 8).to_f32() / 16777216.0 * std.f32.TAU,
+/// The next number in `0..1`, from the generator's high bits, the good ones.
+priv fn random(mut p: Person) -> f32 {
+    p.seed = next_random(p.seed)
+    (p.seed >> 8).to_f32() / 16777216.0
+}
+
+/// The agent of thread `thread`, who has no place yet.
+priv fn enter(thread: u64, seed: u32) -> Person {
+    let nowhere = Spot { x: 0.0, z: 0.0, heading: 0.0 }
+    let p = Person {
+        thread: thread, character: 0, desk: NO_DESK, spot: nowhere, goal: nowhere, rest: 0.0, seated: 0.0, gait: 0.0,
+        beat: 0.0, seed: seed,
+    }
+    p.character = (random(mut p) * CHARACTERS.to_f32()).to_u32()
+    p.beat = random(mut p) * std.f32.TAU
+    p
+}
+
+/// Somewhere in one of the aisles, to stay there for some seconds.
+priv fn pick_goal(mut p: Person, f: Floor) {
+    let aisles = last_aisle(f) + 1
+    p.goal.x = aisle((random(mut p) * aisles.to_f32()).to_u64())
+    p.goal.z = std.f32.lerp(FAR_ROW, near_row(f), random(mut p))
+    p.rest = 1.0 + random(mut p) * 5.0
+}
+
+/// Puts someone new where they would be by now: at work, or on a walk.
+priv fn place(mut p: Person, f: Floor) {
+    pick_goal(mut p, f)
+    if p.desk != NO_DESK {
+        p.spot = desk_spot(p.desk.to_u64())
+        p.seated = 1.0
+    } else {
+        p.spot = p.goal
+        p.spot.heading = random(mut p) * std.f32.TAU
+        pick_goal(mut p, f)
     }
 }
 
@@ -174,8 +219,8 @@ priv fn limb(x: f32, y: f32, height: f32) -> Net {
     }
 }
 
-/// Someone who sits and types, now and then stopping to think. Kenney's Blocky Characters all share these six boxes and
-/// nets; only their texture differs.
+/// Someone who sits and types, now and then stopping to think, or who walks or stands. Kenney's Blocky Characters all
+/// share these six boxes and nets; only their texture differs.
 priv fn put_person(mut out: Vec<Vertex>, s: Stance, p: Person) {
     let head = Net {
         sides: Texel { x: 0.0, y: 128.0 },
@@ -196,65 +241,156 @@ priv fn put_person(mut out: Vec<Vertex>, s: Stance, p: Person) {
     let who = p.character
     let typing = std.f32.clamp(std.f32.sin(p.beat * 3.0) * 3.0 + 2.0, 0.0, 1.0)
     let tap = std.f32.sin(p.beat * 45.0) * 0.07 * typing
-    let nod = std.f32.sin(p.beat * 4.0) * 0.05 + 0.08 * typing
-    // Legs straight out over the seat, hands on the keyboard.
-    let sitting = -std.f32.HALF_PI
-    let reach: f32 = -1.12
+    let nod = std.f32.sin(p.beat * 4.0) * 0.05 + 0.08 * typing * p.seated
+    let swing = std.f32.sin(p.beat * 18.0) * 0.55 * p.gait
+    // Sitting, the legs are straight out over the seat and the hands on the keyboard.
+    let right_leg = std.f32.lerp(swing, -std.f32.HALF_PI, p.seated)
+    let left_leg = std.f32.lerp(-swing, -std.f32.HALF_PI, p.seated)
+    let right_arm = std.f32.lerp(-swing, -1.12 + tap, p.seated)
+    let left_arm = std.f32.lerp(swing, -1.12 - tap, p.seated)
     let leg = vec3(0.4, 1.0, 0.4)
     let arm = vec3(0.4, 1.1, 0.4)
-    put_part(mut out, s, who, vec3(0.2, 0.5, 0.0), leg, 1.0, limb(768.0, 800.0, 160.0), sitting)
-    put_part(mut out, s, who, vec3(-0.2, 0.5, 0.0), leg, 1.0, limb(480.0, 800.0, 160.0), sitting)
-    put_part(mut out, s, who, vec3(0.6, 1.35, -0.1), arm, 1.8, limb(768.0, 534.0, 170.0), reach + tap)
-    put_part(mut out, s, who, vec3(-0.6, 1.35, -0.1), arm, 1.8, limb(480.0, 534.0, 170.0), reach - tap)
+    put_part(mut out, s, who, vec3(0.2, 0.5, 0.0), leg, 1.0, limb(768.0, 800.0, 160.0), right_leg)
+    put_part(mut out, s, who, vec3(-0.2, 0.5, 0.0), leg, 1.0, limb(480.0, 800.0, 160.0), left_leg)
+    put_part(mut out, s, who, vec3(0.6, 1.35, -0.1), arm, 1.8, limb(768.0, 534.0, 170.0), right_arm)
+    put_part(mut out, s, who, vec3(-0.6, 1.35, -0.1), arm, 1.8, limb(480.0, 534.0, 170.0), left_arm)
     put_part(mut out, s, who, vec3(0.0, 1.45, 0.0), vec3(0.8, 0.9, 0.6), 1.45, torso, 0.0)
     put_part(mut out, s, who, vec3(0.0, 2.3, 0.0), vec3(0.8, 0.8, 0.8), 1.9, head, nod)
 }
 
-/// Everyone still in `present` stays at their desk, the others leave, and new ones take the first free desks.
-pub fn admit(mut people: [Person], present: [str], seed: u32) {
-    let wanted: Vec<u64> = []
-    for id in present { wanted.push(thread_key(id)) }
+/// The smallest office with a desk for everyone.
+priv fn floor_of(people: [Person]) -> Floor {
+    let inside: u64 = 0
+    let places: u64 = 0
+    for p in people {
+        if p.thread != NOBODY { inside += 1 }
+        if p.desk != NO_DESK { places = std.num.max(places, p.desk.to_u64() + 1) }
+    }
+    floor_for(std.num.max(inside, places))
+}
+
+/// Keeps a spot in the aisles and the two rows when the office of size `before` becomes one of size `after`.
+priv fn refit(mut spot: Spot, before: Floor, after: Floor) {
+    let near = near_row(after)
+    spot.x = std.f32.min(spot.x, aisle(last_aisle(after)))
+    spot.z = if spot.z == near_row(before) { near } else { std.f32.min(spot.z, near) }
+}
+
+priv fn free_desk(people: [Person]) -> u32 {
+    let desk: u32 = 0
+    loop {
+        let taken = false
+        for p in people { taken = taken || p.desk == desk }
+        if !taken { return desk }
+        desk += 1
+    }
+}
+
+priv fn keys(threads: [str]) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for id in threads { found.push(thread_key(id)) }
+    found
+}
+
+/// Lets in who is new, while there is room, and out who is in neither list. Who starts to work gets the first free desk,
+/// and who stops leaves theirs. Gives the size the office has now; it was `before`.
+pub fn admit(mut people: [Person], working: [str], resting: [str], before: Floor, seed: u32) -> Floor {
+    let workers = keys(working)
+    let everyone = keys(working)
+    for thread in keys(resting) { everyone.push(thread) }
+    let inside: Vec<u64> = []
     for p in mut people {
-        if !wanted.contains(p.thread) { p.thread = NOBODY }
+        if !workers.contains(p.thread) { p.desk = NO_DESK }
+        if !everyone.contains(p.thread) { p.thread = NOBODY }
+        inside.push(p.thread)
     }
     let s = seed
-    for thread in wanted {
-        let free = people.len()
-        let inside = false
-        for i in 0..people.len() {
-            if people[i].thread == thread { inside = true }
-            if people[i].thread == NOBODY && free == people.len() { free = i }
-        }
-        if !inside && free < people.len() {
-            s = next_random(s)
-            people[free] = enter(thread, s)
-        }
+    let arrived: Vec<u64> = []
+    for thread in everyone {
+        if inside.contains(thread) { continue }
+        let free = inside.index_of(NOBODY) ?? { break }
+        s = next_random(s)
+        people[free] = enter(thread, s)
+        inside[free] = thread
+        arrived.push(free)
     }
-}
-
-pub fn step(mut people: [Person], dt: f32) {
-    for p in mut people { p.beat = std.f32.rem_euclid(p.beat + dt * PACE, std.f32.TAU) }
-}
-
-/// The smallest office in which everyone has their desk.
-pub fn floor_of(people: [Person]) -> Floor {
-    let places: u64 = 0
     for i in 0..people.len() {
-        if people[i].thread != NOBODY { places = i + 1 }
+        if people[i].desk == NO_DESK && workers.contains(people[i].thread) { people[i].desk = free_desk(people) }
     }
-    floor_for(places)
+    let after = floor_of(people)
+    for p in mut people {
+        refit(mut p.spot, before, after)
+        refit(mut p.goal, before, after)
+    }
+    for i in arrived { place(mut people[i], after) }
+    after
 }
 
-/// The triangles of everyone at their desk.
+/// The next corner on the way from `from` to `to`, along the aisles and the two rows.
+priv fn corner_to(from: Spot, to: Spot, f: Floor) -> Spot {
+    let near = near_row(f)
+    if from.x == to.x { return to }
+    if from.z == FAR_ROW || from.z == near { return Spot { x: to.x, z: from.z, heading: 0.0 } }
+    let by_far = from.z + to.z - 2.0 * FAR_ROW
+    let by_near = 2.0 * near - from.z - to.z
+    Spot { x: from.x, z: if by_far < by_near { FAR_ROW } else { near }, heading: 0.0 }
+}
+
+priv fn turn_to(mut p: Person, heading: f32, dt: f32) {
+    let left = std.f32.rem_euclid(heading - p.spot.heading + std.f32.PI, std.f32.TAU) - std.f32.PI
+    let most = TURN_SPEED * dt
+    p.spot.heading += std.f32.clamp(left, -most, most)
+}
+
+priv fn walk(mut p: Person, to: Spot, f: Floor, dt: f32) {
+    let corner = corner_to(p.spot, to, f)
+    let dx = corner.x - p.spot.x
+    let dz = corner.z - p.spot.z
+    let left = std.f32.hypot(dx, dz)
+    let reach = SPEED * dt
+    if left <= reach {
+        p.spot.x = corner.x
+        p.spot.z = corner.z
+    } else {
+        p.spot.x += dx / left * reach
+        p.spot.z += dz / left * reach
+        turn_to(mut p, std.f32.atan2(dx, dz), dt)
+    }
+}
+
+/// Lets everyone go on for `dt` seconds: who has a desk goes there and works, the others walk around.
+pub fn step(mut people: [Person], f: Floor, dt: f32) {
+    for p in mut people {
+        if p.thread == NOBODY { continue }
+        p.beat = std.f32.rem_euclid(p.beat + dt * PACE, std.f32.TAU)
+        let works = p.desk != NO_DESK
+        let to = if works { desk_spot(p.desk.to_u64()) } else { p.goal }
+        let there = p.spot.x == to.x && p.spot.z == to.z
+        let sits = works && there
+        let walks = !there && p.seated == 0.0
+        p.seated = std.f32.clamp(p.seated + (if sits { 2.0 } else { -2.0 }) * dt, 0.0, 1.0)
+        p.gait = std.f32.clamp(p.gait + (if walks { 5.0 } else { -5.0 }) * dt, 0.0, 1.0)
+        if walks {
+            walk(mut p, to, f, dt)
+        } else if sits {
+            turn_to(mut p, to.heading, dt)
+        } else if there {
+            p.rest -= dt
+            if p.rest <= 0.0 { pick_goal(mut p, f) }
+        }
+    }
+}
+
+/// The triangles of everyone.
 pub fn draw(people: [Person], f: Floor) -> Vec<Vertex> {
     let out: Vec<Vertex> = []
-    for i in 0..people.len() {
-        if people[i].thread != NOBODY { put_person(mut out, seat(i, f), people[i]) }
+    for p in people {
+        if p.thread != NOBODY { put_person(mut out, stance(p.spot, p.seated, f), p) }
     }
     out
 }
 
-test "everyone has a desk of their own, and keeps it when the office grows" {
+test "every desk has its own place, which stays when the office grows" {
     let largest = floor_for(0)
     for places in 1..257 {
         let f = floor_for(places)
@@ -271,34 +407,66 @@ test "everyone has a desk of their own, and keeps it when the office grows" {
     assert largest == Floor { across: 16, deep: 17 }
 }
 
-test "everyone sits in the room" {
-    let people: Vec<Person> = [enter(1, 1), enter(NOBODY, 0), enter(2, 2), enter(3, 3)]
-    let f = floor_of(people)
-    let size = room(f)
-    for _ in 0..100 {
-        step(mut people, 0.1)
-        let vertices = draw(people, f)
-        assert vertices.len() == 3 * BOXES_PER_PERSON * VERTICES_PER_BOX
-        for v in vertices {
-            assert std.f32.abs(v.x) < size.x * 0.5 && std.f32.abs(v.z) < size.z * 0.5
-            assert v.y > 0.3 && v.y < size.y
+/// Whether `p` is where one can walk, not among the desks.
+priv fn on_the_way(p: Person, f: Floor) -> bool {
+    let in_aisle = false
+    for n in 0..last_aisle(f) + 1 { in_aisle = in_aisle || p.spot.x == aisle(n) }
+    let inside = p.spot.z >= FAR_ROW && p.spot.z <= near_row(f) && p.spot.x >= aisle(0) && p.spot.x <= aisle(last_aisle(f))
+    inside && (in_aisle || p.spot.z == FAR_ROW || p.spot.z == near_row(f))
+}
+
+test "who works sits at their desk, and the others walk around the desks" {
+    let people = Vec.filled<Person>(40, enter(NOBODY, 0))
+    let names: Vec<str> = []
+    for i in 0..30 { names.push("t$i") }
+    let f = SMALLEST_FLOOR
+    // Every round more or fewer work, so the office grows and shrinks around the ones who walk.
+    for (working, resting) in [(3u64, 3u64), (2, 4), (4, 4), (12, 30), (1, 9), (0, 5), (5, 5)] {
+        f = admit(mut people, names.slice(0, working), names.slice(working, resting), f, 7)
+        let size = room(f)
+        for second in 0..60 {
+            for _ in 0..20 { step(mut people, f, 0.05) }
+            for p in people { assert p.thread == NOBODY || on_the_way(p, f) }
+            for v in draw(people, f) {
+                assert std.f32.abs(v.x) < size.x * 0.5 && std.f32.abs(v.z) < size.z * 0.5
+                assert v.y > -0.1 && v.y < size.y
+            }
         }
+        let sitting: u64 = 0
+        for p in people {
+            if p.thread != NOBODY && p.seated == 1.0 { sitting += 1 }
+        }
+        assert sitting == working
     }
+}
+
+test "someone without work gets around" {
+    let people = Vec.filled<Person>(1, enter(NOBODY, 0))
+    let f = admit(mut people, [], ["a"], SMALLEST_FLOOR, 7)
+    let seen: Vec<f32> = []
+    for _ in 0..4000 {
+        step(mut people, f, 0.05)
+        if people[0].gait == 0.0 && !seen.contains(people[0].spot.z) { seen.push(people[0].spot.z) }
+    }
+    assert seen.len() > 5
 }
 
 test "people stay, leave and come in" {
     let people = Vec.filled<Person>(3, enter(NOBODY, 0))
-    admit(mut people, ["a", "b"], 7)
-    step(mut people, 0.1)
+    let f = admit(mut people, ["a", "b"], [], SMALLEST_FLOOR, 7)
+    step(mut people, f, 0.1)
     let b = people[1]
     assert people[0].thread == thread_key("a") && b.thread == thread_key("b") && people[2].thread == NOBODY
+    assert people[0].desk == 0 && b.desk == 1
 
-    // "a" leaves, "b" stays where they are, and there is no room left for "e".
-    admit(mut people, ["b", "c", "d", "e"], 8)
+    // "a" leaves, "b" stops working, "c" gets the first free desk, and there is no room left for "e".
+    let _ = admit(mut people, ["c"], ["b", "d", "e"], f, 8)
     assert people[0].thread == thread_key("c") && people[2].thread == thread_key("d")
-    assert people[1].thread == b.thread && people[1].beat == b.beat && people[1].character == b.character
+    assert people[0].desk == 0 && people[1].desk == NO_DESK && people[2].desk == NO_DESK
+    assert people[1].thread == b.thread && people[1].character == b.character
+    assert people[1].seated == 1.0 && people[2].seated == 0.0
 
-    admit(mut people, [], 9)
+    let _ = admit(mut people, [], [], f, 9)
     for p in people { assert p.thread == NOBODY }
 }
 
