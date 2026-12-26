@@ -23,14 +23,43 @@ priv struct Run {
     first_answer: bool
 }
 
+priv const ROOM_JUMP_LIMIT: f32 = 3.3
+
 priv fn random_thread_name(index: u64) -> str { "v$index" }
 
-priv fn random_member(index: u64, pinned: [bool], working: [bool]) -> Member {
-    let lead = if index % 3 == 0 { index } else { index - index % 3 }
+priv fn random_parent(index: u64) -> u64 {
+    match index % 4 {
+        0 => NOBODY,
+        1 => index - 1,
+        _ => index - 2,
+    }
+}
+
+priv fn random_project(index: u64) -> str {
+    let team = index / 4
+    if index % 4 == 2 { "p${(team + 1) % 4}" } else { "p${team % 4}" }
+}
+
+priv fn random_has_active_child(index: u64, active: [bool]) -> bool {
+    if index % 4 == 0 { active[index + 1] || active[index + 2] }
+    else if index % 4 == 1 { active[index + 2] }
+    else { false }
+}
+
+priv fn random_lead(index: u64, active: [bool], pinned: [bool]) -> u64 {
+    if pinned[index] { return index }
+    let parent = random_parent(index)
+    if parent == NOBODY || !active[parent] { return index }
+    if random_has_active_child(index, active) { return index }
+    if random_project(index) != random_project(parent) { return index }
+    parent
+}
+
+priv fn random_member(index: u64, active: [bool], pinned: [bool], working: [bool]) -> Member {
     Member {
         thread: random_thread_name(index),
-        project: "p${index % 4}",
-        lead: random_thread_name(lead),
+        project: random_project(index),
+        lead: random_thread_name(random_lead(index, active, pinned)),
         pinned: pinned[index],
         working: working[index],
     }
@@ -39,9 +68,21 @@ priv fn random_member(index: u64, pinned: [bool], working: [bool]) -> Member {
 priv fn random_members(active: [bool], pinned: [bool], working: [bool]) -> Vec<Member> {
     let members: Vec<Member> = []
     for i in 0..active.len() {
-        if active[i] { members.push(random_member(i, pinned, working)) }
+        if active[i] { members.push(random_member(i, active, pinned, working)) }
     }
     members
+}
+
+priv fn room_shift(before: Building, after: Building, spot: Spot) -> f32 {
+    let .Some(number) = room_at(before, spot) else {
+        if spot.x < 0.0 { return std.f32.abs(building_door(after).z - building_door(before).z) }
+        let shifted = admit_shifted_open(before, after, spot)
+        return std.f32.hypot(shifted.x - spot.x, shifted.z - spot.z)
+    }
+    if !has_room(after, number) { return 0.0 }
+    let old_r = before.rooms[room_index(before, number)]
+    let new_r = after.rooms[room_index(after, number)]
+    std.f32.hypot(new_r.left.to_f32() - old_r.left.to_f32(), new_r.far.to_f32() - old_r.far.to_f32())
 }
 
 priv fn pick_active(active: [bool], mut rng: Rng) -> Option<u64> {
@@ -168,6 +209,20 @@ priv fn step_checked(
     }
 }
 
+priv fn hidden_checked(
+    mut runner: TestStep, mut people: [Person], b: Building, mut errands: Errands, seconds: f32, mut run: Run,
+) -> f32 needs { std.test.Asserts } {
+    let total = std.f32.clamp(seconds, 0.0, 20.0)
+    let steps = std.f32.ceil(total / 0.1).to_u64()
+    if steps == 0 { return 0.0 }
+    let each = total / steps.to_f32()
+    for _ in 0..steps {
+        run.tick += 1
+        step_checked(mut runner, mut people, b, mut errands, each, mut run)
+    }
+    total
+}
+
 priv fn answer_checked(
     mut people: [Person], members: [Member], seed: u32, mut errands: Errands, mut run: Run,
 ) -> Building needs { std.test.Asserts } {
@@ -209,6 +264,18 @@ priv fn answer_checked(
             std.test.assert_msg(
                 on_porch(after_building, people[j].spot),
                 "seed ${run.seed} step ${run.tick}: somebody started being drawn away from the porch on an answer",
+            )
+        }
+    }
+    for i in 0..256 {
+        if !before_drawn[i] { continue }
+        for j in 0..256 {
+            if people[j].thread != before_threads[i] { continue }
+            let moved = std.f32.hypot(people[j].spot.x - before_spots[i].x, people[j].spot.z - before_spots[i].z)
+            let allowed = room_shift(before_building, after_building, before_spots[i]) + ROOM_JUMP_LIMIT
+            std.test.assert_msg(
+                moved <= allowed,
+                "seed ${run.seed} step ${run.tick}: an answer moved place $i by $moved (allowed $allowed)",
             )
         }
     }
@@ -261,8 +328,26 @@ priv fn errands_under_way(errands: Errands) -> (bool, bool) {
     (visit, meeting)
 }
 
+priv fn without_name(names: Vec<str>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in names { if item != name { out.push(item.clone()) } }
+    out
+}
+
+priv fn target_slot(present: [(str, u32)], at: u64) -> u32 { present[at].1 }
+
+priv fn presence_slot(people: [Person], name: str) -> Option<u32> {
+    let key = thread_key(name)
+    for i in 0..std.num.min(people.len(), 256) {
+        if people[i].thread == key && !people[i].gone && !people[i].leaving && drawn(people[i]) {
+            return .Some(i.to_u32())
+        }
+    }
+    .None
+}
+
 test "nobody appears or disappears away from the porch over random rounds and frames" {
-    let seeds: [(u64, u64, u64); 4] = [(11, 750, 24), (29, 750, 32), (47, 750, 16), (83, 500, 268)]
+    let seeds: [(u64, u64, u64); 4] = [(11, 900, 24), (29, 900, 32), (47, 900, 16), (83, 150, 268)]
     for (seed, rounds, start_count) in seeds {
         let rng = Rng { state: seed * 7919 + 17 }
         let active = Vec.filled<bool>(RANDOM_THREADS, false)
@@ -360,6 +445,9 @@ test "nobody appears or disappears away from the porch over random rounds and fr
                     } else {
                         if pick_active(active, mut rng) is .Some(i) { pinned[i] = !pinned[i] }
                     }
+                    if !run.framed {
+                        hidden_checked(mut runner, mut people, b, mut errands, 0.2, mut run)
+                    }
                     let members = random_members(active, pinned, working)
                     let after = answer_checked(mut people, members, (seed + run.tick + 1).to_u32(), mut errands, mut run)
                     let (visit, meeting) = errands_under_way(errands)
@@ -369,6 +457,9 @@ test "nobody appears or disappears away from the porch over random rounds and fr
                 }
                 continue
             }
+            if !run.framed {
+                hidden_checked(mut runner, mut people, b, mut errands, 0.2, mut run)
+            }
             if rng_pick(mut rng, 3) == 0 { start_random_errand(people, mut errands, mut rng) }
             let members = random_members(active, pinned, working)
             b = answer_checked(mut people, members, (seed + run.tick + 1).to_u32(), mut errands, mut run)
@@ -377,5 +468,258 @@ test "nobody appears or disappears away from the porch over random rounds and fr
             if meeting { saw_meeting = true }
         }
         assert saw_visit && saw_meeting
+    }
+}
+
+test "hidden rounds let short threads walk out and leave room for a worker" {
+    let people = Vec.filled<Person>(256, enter(NOBODY, 0))
+    admit(mut people, [], 1)
+    let b = building_of(people)
+    let net = test_network(b)
+    let errands = Errands {}
+    let seed = 9u32
+    for round in 0..400u32 {
+        let elapsed = step_hidden_time(mut people, b, mut net, mut errands, 2.0)
+        assert std.f32.abs(elapsed - 2.0) < 0.001
+        admit(mut people, [member("s$round", "p", "s$round", true)], seed + round)
+        let after = building_of(people)
+        if after != b {
+            b = after
+            build_network(mut net, b)
+        }
+        let used = 0u64
+        for p in people { if p.thread != NOBODY { used += 1 } }
+        assert used < 256
+    }
+    step_hidden_time(mut people, b, mut net, mut errands, 2.0)
+    admit(mut people, [member("worker", "p", "worker", true)], seed + 400)
+    assert person(people, "worker").thread == thread_key("worker")
+}
+
+test "one newcomer per hidden round never shares the porch spot" {
+    let people = Vec.filled<Person>(16, enter(NOBODY, 0))
+    admit(mut people, [], 1)
+    let members: Vec<Member> = []
+    for round in 0..10u32 {
+        members.push(member("n$round", "p", "n$round", true))
+        admit(mut people, members.clone(), 8 + round)
+        let b = building_of(people)
+        let porch = porch_spot(b)
+        let on = 0u64
+        for p in people {
+            if p.thread != NOBODY && p.delay == 0.0 && at_spot(p.spot, porch) { on += 1 }
+        }
+        assert on <= 1
+    }
+}
+
+test "one hidden round steps at most twenty seconds" {
+    let people = Vec.filled<Person>(4, enter(NOBODY, 0))
+    admit(mut people, [member("a", "p", "a", true)], 7)
+    let b = building_of(people)
+    let net = test_network(b)
+    let errands = Errands {}
+    let idx = slot_of(people, "a")
+    people[idx].delay = 100.0
+    let elapsed = step_hidden_time(mut people, b, mut net, mut errands, 1000.0)
+    assert std.f32.abs(elapsed - 20.0) < 0.001
+    assert std.f32.abs(people[idx].delay - 80.0) < 0.01
+}
+
+
+test "presence rounds with children and subagents never appear or disappear off the porch" {
+    let seeds: [(u64, u64); 2] = [(101, 120), (211, 120)]
+    for (seed, rounds) in seeds {
+        let rng = Rng { state: seed * 3571 + 13 }
+        let s = server()
+        s.runs = ["t0", "t1", "t3", "t4", "t5"]
+        s.parents = [
+            ("t1", "t0"), ("t2", "t0"), ("t3", "t1"),
+            ("t5", "t4"), ("t6", "t5"),
+        ]
+        s.projects = [
+            ("t0", "p"), ("t1", "p"), ("t2", "p"),
+            ("t3", "p"), ("t4", "p"), ("t5", "p"),
+            ("t6", "p"),
+        ]
+        s.subagent_counts = [("t5", 2)]
+        s.pins = []
+        s.idle = []
+        s.done = []
+        s.unknown = []
+        let next = first_question()
+        let people = Vec.filled<Person>(256, enter(NOBODY, 0))
+        let runner = test_step()
+        let errands = Errands {}
+        let run = Run { seed: seed, tick: 0, framed: true, first_answer: true }
+        let opening = members(mut s, mut next)?
+        let b = answer_checked(mut people, opening, seed.to_u32(), mut errands, mut run)
+        for _ in 0..2 {
+            run.tick += 1
+            step_checked(mut runner, mut people, b, mut errands, 0.05, mut run)
+        }
+        run.framed = true
+        let child_started = false
+        let child_ended = false
+        let grandchild_started = false
+        let grandchild_ended = false
+        let count_dropped = false
+        let count_high = true
+        let parent_child_ended = false
+        let parent_ended_before_child = false
+        let parent_archived = false
+        let parent_pinned = false
+        let parent_unpinned = false
+        let child_island = false
+        let visit_leaver = false
+        let meeting_leaver = false
+        let hidden_seen = false
+        let child_q = false
+        let pending_leave = ""
+        for step in 0..rounds {
+            if pending_leave != "" {
+                s.runs = without_name(s.runs, pending_leave)
+                s.pins = without_name(s.pins, pending_leave)
+                s.idle = without_name(s.idle, pending_leave)
+                pending_leave = ""
+            }
+            let op = if step < 28 { step % 14 } else { rng_pick(mut rng, 14) }
+            if op == 0 {
+                if !s.runs.contains("t2") { s.runs.push("t2") }
+                child_started = true
+            } else if op == 1 {
+                s.runs = without_name(s.runs, "t2")
+                child_ended = true
+            } else if op == 2 {
+                if !s.runs.contains("t6") { s.runs.push("t6") }
+                grandchild_started = true
+            } else if op == 3 {
+                s.runs = without_name(s.runs, "t6")
+                grandchild_ended = true
+            } else if op == 4 {
+                if count_high {
+                    s.subagent_counts = []
+                    count_high = false
+                    count_dropped = true
+                } else {
+                    s.subagent_counts = [("t5", 2)]
+                    count_high = true
+                }
+            } else if op == 5 {
+                s.runs = without_name(without_name(s.runs, "t4"), "t5")
+                parent_child_ended = true
+            } else if op == 6 {
+                s.runs = without_name(s.runs, "t0")
+                parent_ended_before_child = true
+            } else if op == 7 {
+                s.runs = without_name(s.runs, "t0")
+                if !s.done.contains("t0") { s.done.push("t0") }
+                if !s.unknown.contains("t0") { s.unknown.push("t0") }
+                parent_archived = true
+            } else if op == 8 {
+                if s.pins.contains("t4") {
+                    s.pins = without_name(s.pins, "t4")
+                    parent_unpinned = true
+                } else {
+                    s.pins.push("t4")
+                    parent_pinned = true
+                }
+            } else if op == 9 {
+                child_q = !child_q
+                let q = if child_q { "q" } else { "p" }
+                s.projects = [
+                    ("t0", "p"), ("t1", "p"), ("t2", "p"),
+                    ("t3", q), ("t4", "p"), ("t5", "p"),
+                    ("t6", "p"),
+                ]
+                child_island = true
+            } else if op == 10 {
+                for name in ["t0", "t1", "t2", "t3", "t4", "t5"] {
+                    if !s.runs.contains(name) { s.runs.push(name.clone()) }
+                }
+                s.unknown = without_name(s.unknown, "t0")
+                s.done = without_name(s.done, "t0")
+            } else if op == 11 || op == 12 {
+                let present: Vec<(str, u32)> = []
+                for name in ["t1", "t3", "t2", "t5", "t6", "t0", "t4"] {
+                    if presence_slot(people, name) is .Some(slot) { present.push((name.clone(), slot)) }
+                }
+                let leaf_at: Vec<u64> = []
+                for i in 0..present.len() {
+                    let name = present[i].0.clone()
+                    if name == "t2" || name == "t3" || name == "t6" { leaf_at.push(i) }
+                }
+                if op == 11 && present.len() >= 2 && !leaf_at.is_empty() {
+                    let target_at = leaf_at[rng_pick(mut rng, leaf_at.len())]
+                    let sender_at = if target_at == 0 { 1 } else { 0 }
+                    let target_name = present[target_at].0.clone()
+                    let sender_slot = present[sender_at].1
+                    let target_slot = present[target_at].1
+                    if rng_pick(mut rng, 2) == 0 {
+                        begin(mut errands, sender_slot, [target_slot])
+                    } else {
+                        begin(mut errands, target_slot, [sender_slot])
+                    }
+                    pending_leave = target_name
+                    visit_leaver = true
+                    for _ in 0..2 {
+                        run.tick += 1
+                        step_checked(mut runner, mut people, b, mut errands, 0.05, mut run)
+                    }
+                    run.framed = true
+                } else if op == 12 && present.len() >= 3 && !leaf_at.is_empty() {
+                    let target_at = leaf_at[rng_pick(mut rng, leaf_at.len())]
+                    let sender_at = if target_at == 0 { 1 } else { 0 }
+                    let second_at = if target_at != 2 && sender_at != 2 { 2 } else if target_at != 1 && sender_at != 1 { 1 } else { 3 }
+                    if second_at < present.len() && sender_at != second_at && target_at != second_at {
+                        let target_name = present[target_at].0.clone()
+                        let sender_slot = present[sender_at].1
+                        let first_slot = present[target_at].1
+                        let second_slot = present[second_at].1
+                        if rng_pick(mut rng, 2) == 0 {
+                            begin(mut errands, sender_slot, [first_slot, second_slot])
+                        } else {
+                            begin(mut errands, target_slot(present, target_at), [sender_slot, second_slot])
+                        }
+                        pending_leave = target_name
+                        meeting_leaver = true
+                        for _ in 0..2 {
+                            run.tick += 1
+                            step_checked(mut runner, mut people, b, mut errands, 0.05, mut run)
+                        }
+                        run.framed = true
+                    }
+                }
+            } else if op == 13 {
+                hidden_seen = true
+            }
+            let hidden_rounds: u64 = if op == 13 { 3 } else { 1 }
+            for hidden_round in 0..hidden_rounds {
+                if op == 13 && hidden_round == 1 {
+                    if s.runs.contains("t2") {
+                        s.runs = without_name(s.runs, "t2")
+                    } else {
+                        s.runs.push("t2")
+                    }
+                }
+                if !run.framed {
+                    hidden_checked(mut runner, mut people, b, mut errands, 2.0, mut run)
+                }
+                let present = members(mut s, mut next)?
+                b = answer_checked(mut people, present, (seed + run.tick + 1).to_u32(), mut errands, mut run)
+                if op != 13 || hidden_round == hidden_rounds - 1 {
+                    let frame_count = if op == 10 { 24 } else { 2 + rng_pick(mut rng, 4) }
+                    for _ in 0..frame_count {
+                        run.tick += 1
+                        step_checked(mut runner, mut people, b, mut errands, 0.05, mut run)
+                    }
+                    run.framed = true
+                    if rng_pick(mut rng, 4) == 0 { start_random_errand(people, mut errands, mut rng) }
+                }
+            }
+        }
+        assert child_started && child_ended && grandchild_started && grandchild_ended
+        assert count_dropped && parent_child_ended && parent_ended_before_child && parent_archived
+        assert parent_pinned && parent_unpinned && child_island && visit_leaver && meeting_leaver && hidden_seen
     }
 }

@@ -1005,3 +1005,46 @@ test "a free door or chair point beats an occupied good point" {
     for p in forbidden { if close_point(p, chosen) { taken = true } }
     assert !taken && (on_door(b, chosen) || on_chair(b, chosen))
 }
+
+test "a held person whose thread ends walks to the door and is drawn until there" {
+    let runner = test_step()
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let r = b.rooms[room_index(b, OPEN_SPACE_ROOM_NUMBER)]
+    let centre = Spot {
+        x: r.left.to_f32() + r.width.to_f32() * 0.5,
+        z: r.far.to_f32() + r.depth.to_f32() * 0.5,
+        heading: 0.0,
+    }
+    let target = slot_of(people, "b")
+    let visitor = slot_of(people, "a")
+    people[target].spot = centre
+    people[target].goal = own_desk(b, people[target])
+    people[target].goal_kind = GOAL_DESK
+    people[target].seated = 0.0
+    people[target].has_corner = false
+    people[visitor].spot = Spot { x: centre.x + 0.5, z: centre.z, heading: 0.0 }
+    people[visitor].seated = 0.0
+    people[visitor].goal_kind = GOAL_BESIDE
+    let errands = Errands {}
+    begin(mut errands, visitor.to_u32(), [target.to_u32()])
+    errands.visits[visitor].state = VISIT_STAYING
+    errands.visits[visitor].time = VISIT_STAY_SECONDS
+    for _ in 0..20 { step_office(mut runner, mut people, b, mut errands, 0.05) }
+    assert people[target].seated == 0.0 && close_point(people[target].spot, centre)
+    admit(mut people, [member("a", "p", "a", true)], 8)
+    assert people[target].leaving && !people[target].gone && drawn(people[target])
+    let porch = porch_spot(b)
+    let reached_porch = false
+    for _ in 0..6000 {
+        step_office(mut runner, mut people, b, mut errands, 0.05)
+        if people[target].gone {
+            assert at_spot(people[target].spot, porch)
+            reached_porch = true
+            break
+        }
+        assert drawn(people[target]) && !at_spot(people[target].spot, porch)
+    }
+    assert reached_porch
+}

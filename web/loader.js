@@ -190,6 +190,8 @@ const openOffice = async gl => {
   )
 
   let before = performance.now()
+  let last = before
+  let framedSinceAnswer = false
   let frame = 0
   const draw = now => {
     frame = requestAnimationFrame(draw)
@@ -198,6 +200,8 @@ const openOffice = async gl => {
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
     exports.office_frame(state, (now - before) / 1000, width, height)
     before = now
+    last = now
+    framedSinceAnswer = true
   }
   frame = requestAnimationFrame(draw)
 
@@ -205,13 +209,19 @@ const openOffice = async gl => {
     question: () => question,
     /** Hands over the server's reply to `question()`, `''` when it gave none; the office then has its next question. */
     answer: reply => {
+      const now = performance.now()
+      const elapsed = (now - last) / 1000
+      const hidden = !framedSinceAnswer
       const given = [question.notes, new TextEncoder().encode(reply)].map(content => {
         const pointer = alloc(content.length + 1)
         bytes(pointer, content.length).set(content)
         return { pointer, length: content.length }
       })
       const seed = Math.floor(Math.random() * 2 ** 32)
-      exports.office_answer(state, ...given.flatMap(({ pointer, length }) => [pointer, length]), seed)
+      exports.office_answer(state, ...given.flatMap(({ pointer, length }) => [pointer, length]), seed, elapsed)
+      last = now
+      if (hidden) before = now
+      framedSinceAnswer = false
       for (const { pointer, length } of given) exports.blood_free(pointer, length + 1)
     },
     close: () => {

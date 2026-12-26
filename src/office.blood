@@ -599,10 +599,22 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
         }
     }
     let running_delay = 0.0f32
+    let on_porch = false
     for p in people {
-        if p.thread != NOBODY && p.delay > 0.0 && p.delay > running_delay { running_delay = p.delay }
+        if p.thread == NOBODY || p.gone { continue }
+        if p.delay > 0.0 {
+            if p.delay > running_delay { running_delay = p.delay }
+        } else if !p.entered {
+            on_porch = true
+        }
     }
-    let entry_base = if running_delay > 0.0 { running_delay + ENTER_GAP_SECONDS } else { 0.0 }
+    let entry_base = if running_delay > 0.0 {
+        running_delay + ENTER_GAP_SECONDS
+    } else if on_porch {
+        ENTER_GAP_SECONDS
+    } else {
+        0.0
+    }
     let inside: Vec<u64> = []
     for p in people { inside.push(p.thread) }
     let s = seed
@@ -770,9 +782,6 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
         let moved = old_spot
         let preserved = false
         let keep_corner = false
-        let break_shift = false
-        let break_dx = 0.0f32
-        let break_dz = 0.0f32
         if old_room is .Some(number) {
             if is_meeting_room(number) {
                 if has_room(after, number) {
@@ -789,60 +798,16 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                     if people[i].seated > 0.0 && !at_spot(moved, old_spot) { people[i].seated = 0.0 }
                 }
             } else if number == BREAK_ROOM_NUMBER {
-                let break_places = 0u32
-                if has_room(after, BREAK_ROOM_NUMBER) {
-                    break_places = after.rooms[room_index(after, BREAK_ROOM_NUMBER)].break_places.to_u32()
-                }
-                let same_slot = old_slot != NO_BREAK && old_slot == people[i].break_slot &&
-                    people[i].break_slot < break_places
-                if people[i].seated > 0.0 && same_slot &&
-                    at_spot(old_spot, break_place(before, old_slot).spot) {
-                    let bp = break_place(after, people[i].break_slot)
-                    moved = bp.spot
-                    people[i].sits_backwards = bp.backwards
-                } else if same_slot && people[i].errand == Goal.Own &&
-                    (old_kind == GOAL_STROLL || old_kind == GOAL_BREAK) &&
-                    (building_changed || slot_changed) && has_room(after, BREAK_ROOM_NUMBER) {
+                if building_changed || slot_changed {
                     let old_r = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
                     let new_r = after.rooms[room_index(after, BREAK_ROOM_NUMBER)]
-                    let group = old_slot.to_u64() / BREAK_PER_GROUP
-                    let old_at = break_module_origin(old_r, group)
-                    let new_at = break_module_origin(new_r, group)
-                    let group_left = old_r.left.to_f32() + old_at.x
-                    let group_far = old_r.far.to_f32() + old_at.z
-                    let inside = old_spot.x >= group_left - 0.001 &&
-                        old_spot.x <= group_left + BREAK_MODULE_WIDTH + 0.001 &&
-                        old_spot.z >= group_far - 0.001 &&
-                        old_spot.z <= group_far + BREAK_MODULE_DEPTH + 0.001
-                    let shifted = false
-                    if inside {
-                        let dx = (new_r.left.to_f32() - old_r.left.to_f32()) + (new_at.x - old_at.x)
-                        let dz = (new_r.far.to_f32() - old_r.far.to_f32()) + (new_at.z - old_at.z)
-                        let candidate = Spot {
-                            x: old_spot.x + dx, z: old_spot.z + dz, heading: old_spot.heading,
-                        }
-                        if spot_on_ways(after_ways, candidate) {
-                            moved = candidate
-                            people[i].goal.x += dx
-                            people[i].goal.z += dz
-                            people[i].corner.x += dx
-                            people[i].corner.z += dz
-                            people[i].sits_backwards = break_place(after, people[i].break_slot).backwards
-                            break_dx = dx
-                            break_dz = dz
-                            break_shift = true
-                            shifted = true
-                            if old_kind == GOAL_STROLL { keep_corner = true }
-                        }
-                    }
-                    if !shifted {
-                        let hit = nearest_way_point(after, after_ways, old_spot, .Some(BREAK_ROOM_NUMBER))
+                    let shifted = admit_room_shift(old_spot, old_r, new_r)
+                    if spot_on_ways(after_ways, shifted) {
+                        moved = shifted
+                    } else {
+                        let hit = nearest_way_point(after, after_ways, shifted, .None)
                         moved = admit_moved(old_spot, hit.x, hit.z)
-                        if people[i].seated > 0.0 && !at_spot(moved, old_spot) { people[i].seated = 0.0 }
                     }
-                } else if building_changed || slot_changed {
-                    let hit = nearest_way_point(after, after_ways, old_spot, .Some(BREAK_ROOM_NUMBER))
-                    moved = admit_moved(old_spot, hit.x, hit.z)
                     if people[i].seated > 0.0 && !at_spot(moved, old_spot) { people[i].seated = 0.0 }
                 }
             } else if has_room(after, number) {
@@ -862,24 +827,8 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                     if people[i].seated > 0.0 && !at_spot(moved, old_spot) { people[i].seated = 0.0 }
                 }
             } else {
-                let old_r = before.rooms[room_index(before, number)]
-                if old_r.office {
-                    let door = Spot {
-                        x: old_r.left.to_f32() + LEFT_MARGIN,
-                        z: old_r.far.to_f32() + old_r.depth.to_f32() + FAR_ROW,
-                        heading: old_spot.heading,
-                    }
-                    let shifted = admit_shifted_open(before, after, door)
-                    if spot_on_ways(after_ways, shifted) {
-                        moved = admit_moved(old_spot, shifted.x, shifted.z)
-                    } else {
-                        let hit = nearest_way_point(after, after_ways, shifted, .None)
-                        moved = admit_moved(old_spot, hit.x, hit.z)
-                    }
-                } else {
-                    let hit = nearest_way_point(after, after_ways, old_spot, .None)
-                    moved = admit_moved(old_spot, hit.x, hit.z)
-                }
+                let hit = nearest_way_point(after, after_ways, old_spot, .None)
+                moved = admit_moved(old_spot, hit.x, hit.z)
                 if people[i].seated > 0.0 && !at_spot(moved, old_spot) { people[i].seated = 0.0 }
             }
         } else if building_changed {
@@ -934,13 +883,9 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
         } else if people[i].place.office || people[i].works {
             target_kind = GOAL_DESK
             target_spot = own_desk(after, people[i])
-        } else if old_kind == GOAL_STROLL && (break_same || break_shift) {
+        } else if old_kind == GOAL_STROLL && break_same {
             target_kind = GOAL_STROLL
             target_spot = old_goal
-            if break_shift {
-                target_spot.x += break_dx
-                target_spot.z += break_dz
-            }
         } else {
             target_kind = GOAL_BREAK
             target_spot = break_place(after, people[i].break_slot).spot
@@ -973,7 +918,7 @@ priv fn stroll_target(mut p: Person, b: Building) -> Spot {
 }
 
 priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, visitor_heading: f32) {
-    if held {
+    if held && !p.leaving {
         if p.seated > 0.0 {
             if p.goal_kind == GOAL_STROLL { p.goal_kind = GOAL_BREAK }
             p.goal = Spot { x: p.spot.x, z: p.spot.z, heading: p.goal.heading }
@@ -1063,8 +1008,12 @@ pub fn step_network_with_errands(
                 people[i].errand = Goal.Own
                 people[i].has_corner = false
             }
-            let visitor: Option<u32> = if targeted[i] { visitor_beside(people, b, errands, i) } else { .None }
-            let held = visitor is .Some(_)
+            let visitor: Option<u32> = if targeted[i] && !people[i].leaving {
+                visitor_beside(people, b, errands, i)
+            } else {
+                .None
+            }
+            let held = visitor is .Some(_) && !people[i].leaving
             let visitor_heading = match visitor {
                 .Some(v) => facing(people[i].spot, body_spot(people[v.to_u64()])),
                 .None => people[i].spot.heading,
@@ -1117,7 +1066,7 @@ priv fn move_people_network(
         q.seated = std.f32.clamp(q.seated + (if sits { 2.0 } else { -2.0 }) * dt, 0.0, 1.0)
         q.gait = std.f32.clamp(q.gait + (if walks { 5.0 } else { -5.0 }) * dt, 0.0, 1.0)
         if there {
-            if q.leaving && q.goal_kind == GOAL_PORCH {
+            if q.leaving && q.goal_kind == GOAL_PORCH && at_spot(q.spot, porch_spot(b)) {
                 q.gone = true
                 q.seated = 0.0
                 q.gait = 0.0
@@ -1143,7 +1092,9 @@ priv fn move_people_network(
                     if at_spot(q.spot, q.goal) {
                         q.corner = q.goal
                         q.has_corner = true
-                        if q.leaving && q.goal_kind == GOAL_PORCH { q.gone = true }
+                        if q.leaving && q.goal_kind == GOAL_PORCH && at_spot(q.spot, porch_spot(b)) {
+                            q.gone = true
+                        }
                     } else if next_corner_network(mut net, q.spot, q.goal) is .Some(c) {
                         q.corner = c
                         q.has_corner = true
@@ -2032,6 +1983,7 @@ test "seated people keep their new place when the break room or an island change
         if people[i].thread != NOBODY && people[i].break_slot == 16 { seated = i }
     }
     let slot_seated = people[seated].break_slot
+    let old_seated_spot = people[seated].spot
     assert people[seated].seated == 1.0
     let walker = 80u64
     for _ in 0..3000 {
@@ -2058,7 +2010,15 @@ test "seated people keep their new place when the break room or an island change
     let b2 = building_of(people)
     let r2 = b2.rooms[room_index(b2, BREAK_ROOM_NUMBER)]
     assert r2.break_places > r1.break_places && break_layout(r2).columns > break_layout(r1).columns
-    assert people[seated].seated == 1.0 && at_spot(people[seated].spot, break_place(b2, slot_seated).spot)
+    assert room_at(b2, people[seated].spot) is .Some(BREAK_ROOM_NUMBER)
+    assert spot_on_ways(ways(b2), people[seated].spot)
+    assert std.f32.hypot(people[seated].spot.x - old_seated_spot.x, people[seated].spot.z - old_seated_spot.z) < 1.5
+    let new_seat = break_place(b2, slot_seated).spot
+    for _ in 0..600 {
+        step_people_test(mut runner, mut people, b2, 0.05)
+        if at_spot(people[seated].spot, new_seat) && people[seated].seated == 1.0 { break }
+    }
+    assert at_spot(people[seated].spot, new_seat) && people[seated].seated == 1.0
     assert walker < 80
     assert people[walker].seated == 0.0 && spot_inside(b2, BREAK_ROOM_NUMBER, people[walker].spot)
     assert spot_on_ways(ways(b2), people[walker].spot)
