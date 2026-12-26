@@ -2,7 +2,7 @@
 
 A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
 random character. Everyone has a desk: who works sits at it, who is idle walks around. Drag the plan to move over
-it, zoom with the wheel, a two-finger scroll or a pinch, and double-click to see the whole office again.
+it, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.
 
 - The office is one open space, without walls between the projects.
 - A thread and the subagents below it share an island of desks. The rug under it has the project's colour, and a sign

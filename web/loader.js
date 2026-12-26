@@ -131,6 +131,7 @@ const openOffice = async gl => {
 
   const controller = new AbortController()
   const { signal } = controller
+  let active = null
   canvas.addEventListener(
     'wheel',
     event => {
@@ -151,8 +152,9 @@ const openOffice = async gl => {
   canvas.addEventListener(
     'pointerdown',
     event => {
-      if (!event.isPrimary || event.button !== 0) return
+      if (active !== null || !event.isPrimary || event.button !== 0 || event.ctrlKey) return
       canvas.setPointerCapture(event.pointerId)
+      active = event.pointerId
       exports.office_press(state, event.offsetX, event.offsetY, canvas.clientWidth, canvas.clientHeight)
       canvas.style.cursor = 'grabbing'
     },
@@ -161,14 +163,20 @@ const openOffice = async gl => {
   canvas.addEventListener(
     'pointermove',
     event => {
-      if (!canvas.hasPointerCapture(event.pointerId)) return
+      if (event.pointerId !== active || !canvas.hasPointerCapture(event.pointerId)) return
+      if ((event.buttons & 1) === 0) {
+        canvas.releasePointerCapture(event.pointerId)
+        return
+      }
       exports.office_drag(state, event.offsetX, event.offsetY, canvas.clientWidth, canvas.clientHeight)
     },
     { signal },
   )
   canvas.addEventListener(
     'lostpointercapture',
-    () => {
+    event => {
+      if (event.pointerId !== active) return
+      active = null
       canvas.style.cursor = 'grab'
     },
     { signal },
@@ -250,14 +258,7 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
         ? h.canvas
             .attr('role', 'img')
             .attr('aria-label', 'An open-space office where working agents are people at their desks, and idle ones walk around')
-            .style({
-              display: 'block',
-              width: '100%',
-              height: '100%',
-              cursor: 'grab',
-              touchAction: 'none',
-              userSelect: 'none',
-            })
+            .style({ display: 'block', width: '100%', height: '100%' })
             .onMount(Office({}))
         : h.p
             .attr('role', 'alert')

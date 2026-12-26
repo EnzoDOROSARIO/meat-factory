@@ -61,7 +61,7 @@ priv fn vertex(s: Stance, at: Vec3, color: Vec3, texture: Texel) -> Vertex {
 /// The way someone faces who looks at the camera.
 pub const CAMERA_HEADING: f32 = 0.666
 
-/// The view's lens: a step ahead fills `LENS` times its size in the view's height.
+/// The view's lens: a length a step ahead spans `LENS / 2` times the view's height.
 pub const LENS: f32 = 2.9
 
 /// The way the camera looks, from the eye into the office. `CAMERA_HEADING` is the way back along this.
@@ -107,8 +107,7 @@ pub fn camera_eye(room: Vec3, aspect: f32) -> Vec3 {
 }
 
 /// WebGL's matrix, column by column, for an `eye` that looks into the office and a view `aspect` times as wide as it
-/// is high. The near and far planes follow the eye's height: the view reaches the floor a little past two and a half
-/// times the way to the middle of the floor.
+/// is high. Near and far follow the eye's height.
 pub fn camera_matrix(eye: Vec3, aspect: f32) -> Vec<f32> {
     let ahead = camera_ahead()
     let right = camera_right()
@@ -128,12 +127,12 @@ pub fn camera_matrix(eye: Vec3, aspect: f32) -> Vec<f32> {
     ]
 }
 
-/// The way from an `eye` through the place `nx`, `ny` of the view: both run from -1 to 1, `ny` upwards. The ray leaves
-/// the view through its edge when a pointer is outside it.
+/// The way from an eye through the place `nx`, `ny` of the view, `ny` upwards. Sideways and down it keeps going past
+/// the view; upwards it stops at `ny` 1.5, below the horizon.
 pub fn view_ray(aspect: f32, nx: f32, ny: f32) -> Vec3 {
     let zoom_x = LENS / aspect
-    let across = std.f32.clamp(nx, -1.0, 1.0) / zoom_x
-    let upwards = std.f32.clamp(ny, -1.0, 1.0) / LENS
+    let across = nx / zoom_x
+    let upwards = std.f32.min(ny, 1.5) / LENS
     add(camera_ahead(), add(scale(camera_right(), across), scale(camera_up(), upwards)))
 }
 

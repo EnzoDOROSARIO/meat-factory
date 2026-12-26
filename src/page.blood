@@ -225,8 +225,10 @@ pub struct Office {
     crowd: u32
     solid_vertices: u32
     glass_vertices: u32
-    /// The chosen view; all zeros until the person moves or zooms.
+    /// The chosen view; all zeros means automatic framing.
     view: View
+    /// The last press: the floor point it holds, where it went down and whether it moved; all zeros at first.
+    press: Press
 }
 
 /// The size of the `Office`.
@@ -281,24 +283,27 @@ pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) n
     WebGl.disable(BLEND)
 }
 
+priv fn view_place(x: f32, y: f32, width: f32, height: f32) -> (f32, f32, f32) {
+    (x / width * 2.0 - 1.0, 1.0 - y / height * 2.0, width / height)
+}
+
 /// Remembers the floor point under the pointer and where it was pressed, in CSS pixels.
 @export("office_press")
 pub fn office_press(mut office: Office, x: f32, y: f32, width: f32, height: f32) {
     if width <= 0.0 || height <= 0.0 { return }
     let b = building_of(office.people)
-    let nx = x / width * 2.0 - 1.0
-    let ny = 1.0 - y / height * 2.0
-    view_press(mut office.view, b, width / height, nx, ny, x, y)
+    let (nx, ny, aspect) = view_place(x, y, width, height)
+    view_press(office.view, mut office.press, b, aspect, nx, ny, x, y)
 }
 
-/// Drags the view so the point held at the press stays under the pointer, in CSS pixels.
+/// Drags the view so the point held at the press stays under the pointer, in CSS pixels, as long as the middle of the
+/// view stays over the building.
 @export("office_drag")
 pub fn office_drag(mut office: Office, x: f32, y: f32, width: f32, height: f32) {
     if width <= 0.0 || height <= 0.0 { return }
     let b = building_of(office.people)
-    let nx = x / width * 2.0 - 1.0
-    let ny = 1.0 - y / height * 2.0
-    view_drag(mut office.view, b, width / height, nx, ny, x, y)
+    let (nx, ny, aspect) = view_place(x, y, width, height)
+    view_drag(mut office.view, mut office.press, b, aspect, nx, ny, x, y)
 }
 
 /// Zooms about the floor point under the pointer: `delta_y` from the wheel in `delta_mode`, or a pinch.
@@ -308,14 +313,13 @@ pub fn office_wheel(
 ) {
     if width <= 0.0 || height <= 0.0 { return }
     let b = building_of(office.people)
-    let nx = x / width * 2.0 - 1.0
-    let ny = 1.0 - y / height * 2.0
-    view_wheel(mut office.view, b, width / height, nx, ny, delta_y, delta_mode, pinch)
+    let (nx, ny, aspect) = view_place(x, y, width, height)
+    view_wheel(mut office.view, b, aspect, nx, ny, delta_y, delta_mode, pinch)
 }
 
-/// Goes back to automatic framing of the whole office.
+/// Goes back to automatic framing of the whole office, unless the last press moved more than 3 CSS pixels.
 @export("office_whole")
-pub fn office_whole(mut office: Office) { view_whole(mut office.view) }
+pub fn office_whole(mut office: Office) { view_whole(mut office.view, mut office.press) }
 
 /// Takes the server's `reply` to the question that came with `notes`, empty when there was none, and asks the next one.
 /// `seed` makes the people who come in look different every time.
