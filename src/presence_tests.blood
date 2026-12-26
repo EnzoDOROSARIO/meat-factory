@@ -1,0 +1,124 @@
+namespace meat_factory
+
+/// A made-up server: what it runs, its subagents with their state, its pins, and all its threads.
+priv struct Server {
+    runs: Vec<str>
+    subagents: Vec<(str, str)>
+    pins: Vec<str>
+    threads: Vec<str>
+    /// How many operations it ran.
+    asked: u64
+}
+
+priv fn server() -> Server {
+    let threads: Vec<str> = []
+    for i in 0..250 { threads.push("t$i") }
+    Server { runs: ["t0"], subagents: [], pins: [], threads: threads, asked: 0 }
+}
+
+priv fn reply(s: Server, operation: str, input: str) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
+    if operation == "runs.list" {
+        let runs: Vec<str> = ["{\"kind\":\"trigger\",\"threadId\":\"t9\"}", "{\"kind\":\"agent.external.x\",\"threadId\":\"t8\"}"]
+        for thread in s.runs { runs.push("{\"kind\":\"agent.turn\",\"threadId\":\"$thread\",\"agent\":{\"id\":\"x\"}}") }
+        return "[${std.text.join(runs, ",")}]"
+    }
+    if operation == "threads.counts" {
+        let subagents: Vec<Subagent> = []
+        for (thread, _) in s.subagents { subagents.push(Subagent { thread: thread.clone() }) }
+        return std.json.encode(Counts { pinned: s.pins.len(), activeSubagents: subagents })
+    }
+    if operation == "threads.facts" {
+        let facts: Vec<Fact> = []
+        let threads = std.json.decode<FactsInput>(input)?.threads
+        assert threads.len() > 0 && threads.len() <= FACTS_LIMIT
+        for thread in threads {
+            let state = "idle"
+            for (subagent, its) in s.subagents { if subagent == thread { state = its.clone() } }
+            facts.push(Fact { thread: thread.clone(), state: state, pinned: s.pins.contains(thread) })
+        }
+        return std.json.encode(Facts { facts: facts })
+    }
+    assert operation == "threads.list"
+    let from = std.json.Cursor.new(input).str_or("cursor", "0")?
+    let start = std.num.parse_u64(from)?
+    let end = std.num.min(start + FACTS_LIMIT, s.threads.len())
+    let page: Vec<Thread> = []
+    for i in start..end { page.push(Thread { id: s.threads[i].clone() }) }
+    std.json.encode(Threads { threads: page, next: if end < s.threads.len() { .Some("$end") } else { .None } })
+}
+
+/// Runs a round from the question in `next`, leaves the next round's there, and gives who is present.
+priv fn play(mut s: Server, mut next: Question) -> str fails { std.json.Bad, std.Malformed, std.Overflow } {
+    s.asked = 0
+    loop {
+        s.asked += 1
+        // The page carries the notes as JSON.
+        let notes = std.json.decode<Notes>(std.json.encode(next.notes))?
+        let answered = answer(move notes, reply(s, next.operation, next.input)?)?
+        next = answered.next
+        if answered.present is .Some(present) {
+            let names = present.clone()
+            names.sort()
+            return std.text.join(names, " ")
+        }
+        assert next.wait == 0
+    }
+}
+
+test "working agents and pinned threads are present" {
+    let s = server()
+    let next = first_question()
+    let who = play(mut s, mut next)?
+    assert who == "t0"
+    assert next.wait == ROUND_WAIT
+
+    // A CLI's own subagent has no run; one that only waits is not working.
+    s.subagents = [("t1", "working"), ("t2", "waiting")]
+    who = play(mut s, mut next)?
+    assert who == "t0 t1"
+
+    // Pins are found on any page of the list, and then known without reading it again.
+    s.pins = ["t3", "t249"]
+    who = play(mut s, mut next)?
+    assert who == "t0 t1 t249 t3"
+    assert s.asked > 6
+    who = play(mut s, mut next)?
+    assert who == "t0 t1 t249 t3"
+    assert s.asked == 3
+
+    // One pin replaces another, a working thread is pinned, and its work ends.
+    s.pins = ["t4", "t1"]
+    who = play(mut s, mut next)?
+    assert who == "t0 t1 t4"
+    s.subagents = []
+    who = play(mut s, mut next)?
+    assert who == "t0 t1 t4"
+
+    s.pins = []
+    s.runs = []
+    who = play(mut s, mut next)?
+    assert who == ""
+}
+
+test "more pins than one question takes" {
+    let s = server()
+    for i in 50..200 { s.pins.push("t$i") }
+    let next = first_question()
+    let _ = play(mut s, mut next)?
+    let who = play(mut s, mut next)?
+    assert who.split(" ").len() == 151
+    assert s.asked == 4
+}
+
+test "a failed question keeps the pins and starts over later" {
+    let s = server()
+    s.pins = ["t5"]
+    let next = first_question()
+    let _ = play(mut s, mut next)?
+    let retry = unanswered(next.notes)
+    assert retry.wait == ROUND_WAIT
+    assert retry.operation == "runs.list"
+    let who = play(mut s, mut retry)?
+    assert who == "t0 t5"
+    assert s.asked == 3
+}

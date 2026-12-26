@@ -1,0 +1,164 @@
+// What only JavaScript can do for the office, which is written in Blood (`src/`): start its WebAssembly, pass its WebGL
+// calls and questions on, and give NOTREcode the view. `scripts/build.ts` puts this after `officeWasm`, the compiled
+// `src/`, and `characterTextures`, the PNGs in `assets/blocky-characters`, all in base64.
+
+const bytesOf = base64 => Uint8Array.from(atob(base64), char => char.charCodeAt(0))
+
+const office = await WebAssembly.compile(bytesOf(officeWasm))
+
+/** `CELL_PIXELS` in `src/page.blood`. */
+const cellPixels = 512
+const characters = await Promise.all(
+  characterTextures.map(png =>
+    createImageBitmap(new Blob([bytesOf(png)], { type: 'image/png' }), {
+      resizeWidth: cellPixels,
+      resizeHeight: cellPixels,
+      resizeQuality: 'high',
+    }),
+  ),
+)
+
+/** The functions `src/page.blood` declares in `WebGl` and `Page`. Blood knows a WebGL object by its place in `objects`. */
+const makeImports = ({ gl, bytes, onQuestion }) => {
+  const text = (pointer, length) => new TextDecoder().decode(bytes(pointer, length))
+  const objects = []
+  const keep = object => objects.push(object) - 1
+
+  return {
+    gl_create_program: () => keep(gl.createProgram()),
+    gl_create_shader: kind => keep(gl.createShader(kind)),
+    gl_shader_source: (shader, pointer, length) => gl.shaderSource(objects[shader], text(pointer, length)),
+    gl_compile_shader: shader => gl.compileShader(objects[shader]),
+    gl_attach_shader: (program, shader) => gl.attachShader(objects[program], objects[shader]),
+    gl_link_program: program => {
+      gl.linkProgram(objects[program])
+      if (!gl.getProgramParameter(objects[program], gl.LINK_STATUS)) {
+        throw new Error(`meat-factory: ${gl.getProgramInfoLog(objects[program])}`)
+      }
+    },
+    gl_use_program: program => gl.useProgram(objects[program]),
+    gl_get_attrib_location: (program, pointer, length) => gl.getAttribLocation(objects[program], text(pointer, length)),
+    gl_enable_vertex_attrib_array: location => gl.enableVertexAttribArray(location),
+    gl_vertex_attrib_floats: (location, count, stride, offset) =>
+      gl.vertexAttribPointer(location, count, gl.FLOAT, false, stride, offset),
+    gl_create_buffer: () => keep(gl.createBuffer()),
+    gl_bind_buffer: (target, buffer) => gl.bindBuffer(target, objects[buffer]),
+    gl_buffer_data: (target, pointer, count, vertexBytes, usage) =>
+      gl.bufferData(target, bytes(pointer, count * vertexBytes), usage),
+    gl_create_texture: () => keep(gl.createTexture()),
+    gl_bind_texture: (target, texture) => gl.bindTexture(target, objects[texture]),
+    gl_tex_image_empty: (target, width, height) =>
+      gl.texImage2D(target, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null),
+    gl_tex_sub_image_pixels: (target, x, y, width, height, pointer, length) =>
+      gl.texSubImage2D(target, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes(pointer, length)),
+    gl_tex_sub_image_character: (target, x, y, character) =>
+      gl.texSubImage2D(target, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, characters[character]),
+    gl_tex_parameteri: (target, name, value) => gl.texParameteri(target, name, value),
+    gl_generate_mipmap: target => gl.generateMipmap(target),
+    gl_enable: capability => gl.enable(capability),
+    gl_viewport: (x, y, width, height) => gl.viewport(x, y, width, height),
+    gl_clear: buffers => gl.clear(buffers),
+    gl_draw_arrays: (mode, first, count) => gl.drawArrays(mode, first, count),
+    page_ask: (operation, operationLength, input, inputLength, wait, notes, notesLength) =>
+      onQuestion({
+        operation: text(operation, operationLength),
+        input: JSON.parse(text(input, inputLength)),
+        wait,
+        notes: bytes(notes, notesLength).slice(),
+      }),
+  }
+}
+
+/** Starts an office of its own on `gl`'s canvas, drawn until `close`. */
+const openOffice = async gl => {
+  const { canvas } = gl
+  let question
+  const bytes = (pointer, length) => new Uint8Array(exports.memory.buffer, pointer >>> 0, length >>> 0)
+  const env = makeImports({ gl, bytes, onQuestion: asked => (question = asked) })
+  const { exports } = await WebAssembly.instantiate(office, { env })
+
+  const alloc = length => {
+    const pointer = exports.blood_alloc(length, 16) >>> 0
+    if (pointer === 0) throw new Error(`meat-factory: could not allocate ${length} bytes`)
+    return pointer
+  }
+  const places = exports.office_places()
+  const people = alloc(exports.office_bytes())
+  bytes(people, exports.office_bytes()).fill(0)
+  exports.office_open()
+
+  let before = performance.now()
+  let frame = 0
+  const draw = now => {
+    frame = requestAnimationFrame(draw)
+    const width = Math.round(canvas.clientWidth * devicePixelRatio)
+    const height = Math.round(canvas.clientHeight * devicePixelRatio)
+    if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
+    exports.office_frame(people, places, (now - before) / 1000, width, height)
+    before = now
+  }
+  frame = requestAnimationFrame(draw)
+
+  return {
+    question: () => question,
+    /** Hands over the server's reply to `question()`, `''` when it gave none; the office then has its next question. */
+    answer: reply => {
+      const given = [question.notes, new TextEncoder().encode(reply)].map(content => {
+        const pointer = alloc(content.length + 1)
+        bytes(pointer, content.length).set(content)
+        return { pointer, length: content.length }
+      })
+      const seed = Math.floor(Math.random() * 2 ** 32)
+      exports.office_answer(people, places, ...given.flatMap(({ pointer, length }) => [pointer, length]), seed)
+      for (const { pointer, length } of given) exports.blood_free(pointer, length + 1)
+    },
+    close: () => cancelAnimationFrame(frame),
+  }
+}
+
+export default ({ Effect, Schema, invoke, html, ui }) => {
+  const Message = ui.UiSchema.TaggedEnum({ WebGlMissing: {} })
+
+  const Office = ui.Mount.make('MeatFactoryOffice', { args: {} }, canvas =>
+    Effect.gen(function* () {
+      const gl = canvas.getContext('webgl', { antialias: true })
+      if (gl === null) return Message.WebGlMissing()
+      const opened = yield* Effect.acquireRelease(
+        Effect.promise(() => openOffice(gl)),
+        ({ close }) => Effect.sync(close),
+      )
+      while (true) {
+        const { operation, input, wait } = opened.question()
+        yield* Effect.sleep(wait)
+        const reply = yield* invoke(operation, input).pipe(
+          Effect.map(value => JSON.stringify(value)),
+          Effect.orElseSucceed(() => ''),
+        )
+        opened.answer(reply)
+      }
+    }),
+  )
+
+  const events = ui.UiSchema.TaggedEnum({})
+  const component = html.Html.component({
+    name: 'MeatFactory',
+    model: Schema.Struct({ webGl: Schema.Boolean }),
+    message: Message,
+    events,
+  }).make({
+    init: () => ({ webGl: true }),
+    update: { WebGlMissing: $ => $.set({ webGl: false }) },
+    view: (h, { webGl }) =>
+      webGl
+        ? h.canvas
+            .attr('role', 'img')
+            .attr('aria-label', 'An office where every working or pinned agent is a person walking around')
+            .style({ display: 'block', width: '100%', height: '100%' })
+            .onMount(Office({}))
+        : h.p
+            .attr('role', 'alert')
+            .style({ margin: '0', padding: '24px', color: 'var(--notre-color-fg)' })
+            .children('The office needs WebGL, which is off in this browser. In Chrome, turn on graphics acceleration in Settings > System, then relaunch.'),
+  })
+  return { component, events }
+}

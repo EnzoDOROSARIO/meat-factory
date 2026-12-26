@@ -1,0 +1,165 @@
+/// The office's side of the page: the WebGL calls that draw it, and the functions the page calls.
+///
+/// `web/loader.js` provides the two services below and calls the exports: `office_open` once, `office_frame` for every
+/// frame, and `office_answer` for every reply to a question. It owns the memory of the `[Person]`: `office_places` people,
+/// `office_bytes` of zeros at first.
+namespace meat_factory
+
+/// WebGL 1's own functions, with a number for each WebGL object.
+extern service WebGl {
+    fn create_program() -> u32 = "gl_create_program";
+    fn create_shader(kind: u32) -> u32 = "gl_create_shader";
+    fn shader_source(shader: u32, source: [u8]) = "gl_shader_source";
+    fn compile_shader(shader: u32) = "gl_compile_shader";
+    fn attach_shader(program: u32, shader: u32) = "gl_attach_shader";
+    /// Links the program and throws in the page when that fails.
+    fn link_program(program: u32) = "gl_link_program";
+    fn use_program(program: u32) = "gl_use_program";
+    fn attribute(program: u32, name: [u8]) -> u32 = "gl_get_attrib_location";
+    fn enable_attribute(location: u32) = "gl_enable_vertex_attrib_array";
+    fn attribute_floats(location: u32, count: u32, stride: u32, offset: u32) = "gl_vertex_attrib_floats";
+    fn create_buffer() -> u32 = "gl_create_buffer";
+    fn bind_buffer(target: u32, buffer: u32) = "gl_bind_buffer";
+    /// `vertex_bytes` is the size of one of `vertices`.
+    fn buffer_data(target: u32, vertices: [Vertex], vertex_bytes: u32, usage: u32) = "gl_buffer_data";
+    fn create_texture() -> u32 = "gl_create_texture";
+    fn bind_texture(target: u32, texture: u32) = "gl_bind_texture";
+    fn texture_size(target: u32, width: u32, height: u32) = "gl_tex_image_empty";
+    fn texture_pixels(target: u32, x: u32, y: u32, width: u32, height: u32, rgba: [u8]) = "gl_tex_sub_image_pixels";
+    /// Puts the texture of character `character` in the bound texture, its top left corner at `x`, `y`.
+    fn texture_character(target: u32, x: u32, y: u32, character: u32) = "gl_tex_sub_image_character";
+    fn texture_parameter(target: u32, name: u32, value: u32) = "gl_tex_parameteri";
+    fn generate_mipmap(target: u32) = "gl_generate_mipmap";
+    fn enable(capability: u32) = "gl_enable";
+    fn viewport(x: u32, y: u32, width: u32, height: u32) = "gl_viewport";
+    fn clear(buffers: u32) = "gl_clear";
+    fn draw_arrays(mode: u32, first: u32, count: u32) = "gl_draw_arrays";
+}
+
+extern service Page {
+    /// Runs `operation` on the server after `wait` milliseconds, then calls `office_answer` with `notes` and the reply.
+    fn ask(operation: [u8], input: [u8], wait: u32, notes: [u8]) = "page_ask";
+}
+
+priv const FRAGMENT_SHADER: u32 = 0x8B30
+priv const VERTEX_SHADER: u32 = 0x8B31
+priv const ARRAY_BUFFER: u32 = 0x8892
+priv const STREAM_DRAW: u32 = 0x88E0
+priv const TEXTURE_2D: u32 = 0x0DE1
+priv const TEXTURE_MIN_FILTER: u32 = 0x2801
+priv const LINEAR_MIPMAP_LINEAR: u32 = 0x2703
+priv const DEPTH_TEST: u32 = 0x0B71
+priv const COLOR_AND_DEPTH: u32 = 0x4100
+priv const TRIANGLES: u32 = 4
+
+/// Pixels along the side of a cell of the uploaded texture: half the size of Kenney's textures, which keeps the whole at
+/// 4096 pixels, a size every GPU takes. `web/loader.js` shrinks the characters to it.
+priv const CELL_PIXELS: u32 = 512
+
+/// The most people the office holds; whoever comes after them waits outside.
+priv const MOST_PEOPLE: u64 = 256
+/// A tab that was hidden resumes where it was instead of jumping ahead.
+priv const LONGEST_STEP: f32 = 0.1
+
+priv const VERTEX_SOURCE: str = """
+attribute vec4 position;
+attribute vec3 color;
+attribute vec2 place;
+varying vec3 shade;
+varying vec2 texel;
+void main() { gl_Position = position; shade = color; texel = place; }
+"""
+
+priv const FRAGMENT_SOURCE: str = """
+precision mediump float;
+varying vec3 shade;
+varying vec2 texel;
+uniform sampler2D characters;
+void main() { gl_FragColor = vec4(shade * texture2D(characters, texel).rgb, 1.0); }
+"""
+
+priv fn add_shader(program: u32, kind: u32, source: str) needs { WebGl } {
+    let shader = WebGl.create_shader(kind)
+    WebGl.shader_source(shader, source)
+    WebGl.compile_shader(shader)
+    WebGl.attach_shader(program, shader)
+}
+
+/// Puts every character in one texture, so that one draw call shows them all.
+priv fn upload_characters() needs { WebGl } {
+    WebGl.bind_texture(TEXTURE_2D, WebGl.create_texture())
+    WebGl.texture_size(TEXTURE_2D, CELLS_ACROSS * CELL_PIXELS, CELLS_DOWN * CELL_PIXELS)
+    for n in 0..CHARACTERS {
+        WebGl.texture_character(TEXTURE_2D, n % CELLS_ACROSS * CELL_PIXELS, n / CELLS_ACROSS * CELL_PIXELS, n)
+    }
+    let white = Vec.filled<u8>((CELL_PIXELS * CELL_PIXELS * 4).to_u64(), 255)
+    WebGl.texture_pixels(
+        TEXTURE_2D, WHITE_CELL % CELLS_ACROSS * CELL_PIXELS, WHITE_CELL / CELLS_ACROSS * CELL_PIXELS, CELL_PIXELS,
+        CELL_PIXELS, white,
+    )
+    WebGl.generate_mipmap(TEXTURE_2D)
+    WebGl.texture_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR_MIPMAP_LINEAR)
+}
+
+priv fn bind_floats(program: u32, name: str, count: u32, offset: u32) needs { WebGl } {
+    let location = WebGl.attribute(program, name)
+    WebGl.enable_attribute(location)
+    WebGl.attribute_floats(location, count, std.mem.size_of<Vertex>().to_u32(), offset)
+}
+
+priv fn send(question: Question) needs { Page } {
+    Page.ask(question.operation, question.input, question.wait, std.json.encode(question.notes))
+}
+
+/// How many people the page sets memory aside for.
+@export("office_places")
+pub fn office_places() -> u32 { MOST_PEOPLE.to_u32() }
+
+/// How much memory that is.
+@export("office_bytes")
+pub fn office_bytes() -> u32 { (MOST_PEOPLE * std.mem.size_of<Person>()).to_u32() }
+
+/// Prepares WebGL and asks the first question.
+@export("office_open")
+pub fn office_open() needs { WebGl, Page } {
+    let program = WebGl.create_program()
+    add_shader(program, VERTEX_SHADER, VERTEX_SOURCE)
+    add_shader(program, FRAGMENT_SHADER, FRAGMENT_SOURCE)
+    WebGl.link_program(program)
+    WebGl.use_program(program)
+    WebGl.enable(DEPTH_TEST)
+    upload_characters()
+    WebGl.bind_buffer(ARRAY_BUFFER, WebGl.create_buffer())
+    bind_floats(program, "position", 4, 0)
+    bind_floats(program, "color", 3, 16)
+    bind_floats(program, "place", 2, 28)
+    send(first_question())
+}
+
+/// Moves everyone on by `seconds` and draws them on a canvas of `width` by `height` pixels.
+@export("office_frame")
+pub fn office_frame(mut people: [Person], seconds: f32, width: u32, height: u32) needs { WebGl } {
+    step(mut people, std.f32.clamp(seconds, 0.0, LONGEST_STEP))
+    if width == 0 || height == 0 { return }
+    let vertices = draw(people, width.to_f32() / height.to_f32())
+    WebGl.viewport(0, 0, width, height)
+    WebGl.clear(COLOR_AND_DEPTH)
+    WebGl.buffer_data(ARRAY_BUFFER, vertices, std.mem.size_of<Vertex>().to_u32(), STREAM_DRAW)
+    WebGl.draw_arrays(TRIANGLES, 0, vertices.len().to_u32())
+}
+
+/// Takes the server's `reply` to the question that came with `notes`, empty when there was none, and asks the next one.
+/// `seed` makes the people who come in look different every time.
+@export("office_answer")
+pub fn office_answer(mut people: [Person], notes: [u8], reply: [u8], seed: u32) needs { Page } {
+    // Not JSON means that nothing is remembered yet, or that the server did not answer.
+    let remembered = std.json.decode_bytes<Notes>(notes) catch { std.json.Bad { .. } => first_question().notes }
+    let answered = try answer(remembered.clone(), reply)
+    match answered {
+        .Ok(a) => {
+            if a.present is .Some(present) { admit(mut people, present, seed) }
+            send(a.next)
+        }
+        .Err(_) => send(unanswered(move remembered)),
+    }
+}

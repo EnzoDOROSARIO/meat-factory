@@ -6,11 +6,13 @@ The agents of the threads you pinned are always there, also when idle.
 
 | Path | What it is |
 | --- | --- |
-| `src/office.blood` | The office, in [Blood](https://github.com/anomalyco/blood): where people walk and the triangles to draw |
-| `web/office.js` | The page's half: the WebGL canvas and the list of agents, read every 2 seconds: the running ones and those of pinned threads |
+| `src/office.blood` | The office, in [Blood](https://github.com/anomalyco/blood): who is in it, where people walk and the triangles to draw |
+| `src/presence.blood` | Which agents are in the office: what to ask the server, every 2 seconds, and what its replies mean |
+| `src/page.blood` | The WebGL calls, the shaders, and the functions the page calls |
+| `web/loader.js` | What a browser only lets JavaScript do: start the WebAssembly, pass its WebGL calls and questions on, decode the textures, and give NOTREcode the view |
 | `assets/blocky-characters/` | The 18 characters' textures, from Kenney's [Blocky Characters](https://kenney.nl/assets/blocky-characters) (CC0) |
 | `plugin/` | The NOTREcode plugin; `plugin/ui/office.js` is built |
-| `scripts/build.ts` | Blood → WebAssembly, put with the textures and `web/office.js` in one file |
+| `scripts/build.ts` | Blood → WebAssembly, put with the textures and `web/loader.js` in one file |
 
 The page has to allow WebAssembly: NOTREcode's `script-src` needs `'wasm-unsafe-eval'` (`plugins/web-app/src/route.ts`).
 Without it the view shows an error instead of the office.

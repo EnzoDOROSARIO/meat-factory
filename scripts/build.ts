@@ -1,7 +1,7 @@
 /**
- * Builds `plugin/ui/office.js`, the one file NOTREcode loads into its page: `src/office.blood` compiled to WebAssembly,
+ * Builds `plugin/ui/office.js`, the one file NOTREcode loads into its page: `src/` compiled to WebAssembly,
  * and the characters' textures, carried in base64 because the page may only load a plugin's `.js`, followed by
- * `web/office.js`.
+ * `web/loader.js`.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -22,10 +22,7 @@ execFileSync(
   {
     cwd: root,
     stdio: 'inherit',
-    env: {
-      ...process.env,
-      ...(has('wasm-ld') || process.env.BLOOD_WASM_LD !== undefined ? {} : { BLOOD_WASM_LD: join(root, 'scripts/wasm-ld') }),
-    },
+    env: { ...process.env, BLOOD_WASM_LD: join(root, 'scripts/wasm-ld') },
   },
 )
 const base64 = (path: string) => readFileSync(path).toString('base64')
@@ -37,6 +34,6 @@ writeFileSync(
   [
     `const officeWasm = '${base64(wasm)}'`,
     `const characterTextures = ${JSON.stringify(characters.map(file => base64(join(textures, file))))}`,
-    readFileSync(join(root, 'web/office.js'), 'utf8'),
+    readFileSync(join(root, 'web/loader.js'), 'utf8'),
   ].join('\n'),
 )

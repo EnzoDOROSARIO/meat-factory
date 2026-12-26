@@ -1,7 +1,8 @@
 #!/bin/sh
-# Rust ships LLVM's linker but not under the name Blood looks for, so this runs it as `wasm-ld`.
-# scripts/build.ts uses it only when no real `wasm-ld` is on the PATH (`brew install lld` gives you one).
+# The linker `scripts/build.ts` gives Blood. `--allow-undefined` leaves the functions `web/loader.js` provides as imports.
+# Without a `wasm-ld` on the PATH (`brew install lld` gives you one) it uses Rust's: LLVM's linker under another name.
+if command -v wasm-ld >/dev/null; then exec wasm-ld --allow-undefined "$@"; fi
 sysroot=$(rustc --print sysroot) || exit 1
 host=$(rustc --print host-tuple) || exit 1
 export DYLD_LIBRARY_PATH="$sysroot/lib"
-exec "$sysroot/lib/rustlib/$host/bin/rust-lld" -flavor wasm "$@"
+exec "$sysroot/lib/rustlib/$host/bin/rust-lld" -flavor wasm --allow-undefined "$@"

@@ -1,12 +1,12 @@
-/// The office: who is in it, where they walk, and the triangles that draw it.
-///
-/// Everything happens in this file; the page only owns the memory, the clock and the WebGL context. It calls
-/// `office_enter` once per new person, `office_step` once per frame, then `office_draw` and uploads what that wrote.
+/// The office: the people in it, where they walk, and the triangles that draw it. `src/presence.blood` says who comes in
+/// and `src/page.blood` shows it all.
 namespace meat_factory
 
-/// One working agent. The page keeps an array of these and never looks inside.
+/// A place for one agent in the office.
 @repr(C) @derive(Copy)
 pub struct Person {
+    /// `thread_key` of the agent's thread, or `NOBODY`.
+    thread: u64
     x: f32
     z: f32
     /// Where they are walking to.
@@ -22,8 +22,8 @@ pub struct Person {
     seed: u32
 }
 
-/// One corner of a triangle, ready for the GPU: clip-space position, colour, and the place in the page's texture whose
-/// colour multiplies it.
+/// One corner of a triangle, ready for the GPU: clip-space position, colour, and the place in the texture whose colour
+/// multiplies it. `office_open` tells WebGL where each of them is.
 @repr(C) @derive(Copy)
 pub struct Vertex {
     x: f32
@@ -65,7 +65,7 @@ priv const SPEED: f32 = 1.1
 /// Radians per second.
 priv const TURN_SPEED: f32 = 6.0
 
-/// How many characters there are to look like. The page's texture is a grid of cells, `CELLS_ACROSS` by `CELLS_DOWN`,
+/// How many characters there are to look like. The texture is a grid of cells, `CELLS_ACROSS` by `CELLS_DOWN`,
 /// with character `n` in cell `n` and plain white in the last one.
 priv const CHARACTERS: u32 = 18
 priv const CELLS_ACROSS: u32 = 8
@@ -78,6 +78,17 @@ priv const VERTICES_PER_BOX: u64 = 36
 priv const BOXES_PER_PERSON: u64 = 6
 /// The floor and the two far walls.
 priv const BOXES_PER_ROOM: u64 = 3
+
+/// The `thread` of a free place.
+priv const NOBODY: u64 = 0
+
+/// A number that stands for a thread's id (FNV-1a).
+@overflow(wrap)
+priv fn thread_key(id: str) -> u64 {
+    let key: u64 = 0xcbf29ce484222325
+    for i in 0..id.len() { key = (key ^ id.byte(i).to_u64()) * 0x100000001b3 }
+    if key == NOBODY { 1 } else { key }
+}
 
 @overflow(wrap)
 priv fn next_random(seed: u32) -> u32 {
@@ -96,8 +107,9 @@ priv fn pick_goal(mut p: Person) {
     p.goal_z = spread(p.seed) * (HALF_DEPTH - MARGIN)
 }
 
-pub fn enter(seed: u32) -> Person {
-    let p = Person { x: 0.0, z: 0.0, goal_x: 0.0, goal_z: 0.0, heading: 0.0, stride: 0.0, character: 0, seed: seed }
+/// The agent of thread `thread`, somewhere in the room.
+pub fn enter(thread: u64, seed: u32) -> Person {
+    let p = Person { thread: thread, x: 0.0, z: 0.0, goal_x: 0.0, goal_z: 0.0, heading: 0.0, stride: 0.0, character: 0, seed: seed }
     pick_goal(mut p)
     p.x = p.goal_x
     p.z = p.goal_z
@@ -204,7 +216,7 @@ priv fn swing_by(v: Vec3, sin: f32, cos: f32) -> Vec3 {
     Vec3 { x: v.x, y: v.y * cos - v.z * sin, z: v.y * sin + v.z * cos }
 }
 
-/// Where a corner of a box, given as signs, is in the page's texture, for the face on side `sign` of axis `axis`.
+/// Where a corner of a box, given as signs, is in the texture, for the face on side `sign` of axis `axis`.
 priv fn texture_at(net: Net, cell: u32, axis: u64, sign: f32, corner: Vec3) -> Texel {
     let front = net.sides.x + net.depth
     let (from, width, height, right, down) = match axis {
@@ -352,45 +364,53 @@ priv fn put_person(mut out: [Vertex], n: u64, c: Camera, p: Person) -> u64 {
     )
 }
 
-/// How many vertices `office_draw` writes for this many people.
-@export("office_vertices")
-pub fn office_vertices(people: u32) -> u32 {
-    ((BOXES_PER_ROOM + people.to_u64() * BOXES_PER_PERSON) * VERTICES_PER_BOX).to_u32()
-}
-
-/// Puts a new person in each slot of `people`, somewhere in the room.
-@export("office_enter")
-pub fn office_enter(mut people: [Person], seed: u32) {
+/// Everyone still in `present` stays where they are, the others leave, and new ones come in while there is room.
+pub fn admit(mut people: [Person], present: [str], seed: u32) {
+    let wanted: Vec<u64> = []
+    for id in present { wanted.push(thread_key(id)) }
+    for p in mut people {
+        if !wanted.contains(p.thread) { p.thread = NOBODY }
+    }
     let s = seed
-    for i in 0..people.len() {
-        people[i] = enter(s)
-        s = next_random(s)
+    for thread in wanted {
+        let free = people.len()
+        let inside = false
+        for i in 0..people.len() {
+            if people[i].thread == thread { inside = true }
+            if people[i].thread == NOBODY && free == people.len() { free = i }
+        }
+        if !inside && free < people.len() {
+            s = next_random(s)
+            people[free] = enter(thread, s)
+        }
     }
 }
 
-@export("office_step")
-pub fn office_step(mut people: [Person], dt: f32) {
-    for i in 0..people.len() { walk(mut people[i], dt) }
+pub fn step(mut people: [Person], dt: f32) {
+    for p in mut people {
+        if p.thread != NOBODY { walk(mut p, dt) }
+    }
 }
 
-/// Draws the room and everyone in it for a view `aspect` times as wide as it is high. `out` holds at least
-/// `office_vertices` vertices.
-@export("office_draw")
-pub fn office_draw(people: [Person], aspect: f32, mut out: [Vertex]) {
+/// The triangles of the room and everyone in it, for a view `aspect` times as wide as it is high.
+pub fn draw(people: [Person], aspect: f32) -> Vec<Vertex> {
+    let boxes = BOXES_PER_ROOM
+    for p in people {
+        if p.thread != NOBODY { boxes += BOXES_PER_PERSON }
+    }
+    let blank = Vertex { x: 0.0, y: 0.0, z: 0.0, w: 0.0, r: 0.0, g: 0.0, b: 0.0, u: 0.0, v: 0.0 }
+    let out = Vec.filled<Vertex>(boxes * VERTICES_PER_BOX, blank)
     let c = camera(aspect)
     let n = put_room(mut out, c)
-    for i in 0..people.len() { n = put_person(mut out, n, c, people[i]) }
-}
-
-test "the page's record sizes" {
-    // `web/office.js` lays out the page's memory with these numbers.
-    assert std.mem.size_of<Person>() == 32
-    assert std.mem.size_of<Vertex>() == 36
+    for p in people {
+        if p.thread != NOBODY { n = put_person(mut out, n, c, p) }
+    }
+    out
 }
 
 test "people keep walking and never leave the room" {
     for seed in 0..20 {
-        let p = enter(seed.to_u32() * 7919)
+        let p = enter(1, seed.to_u32() * 7919)
         let travelled: f32 = 0.0
         for _ in 0..3000 {
             let x = p.x
@@ -405,7 +425,7 @@ test "people keep walking and never leave the room" {
 }
 
 test "someone walking faces where they go" {
-    let p = enter(42)
+    let p = enter(1, 42)
     p.x = 0.0
     p.z = 0.0
     p.goal_x = 5.0
@@ -416,16 +436,12 @@ test "someone walking faces where they go" {
     assert std.f32.max(p.heading - std.f32.HALF_PI, std.f32.HALF_PI - p.heading) < 0.01
 }
 
-test "a frame fills exactly the vertices it promised, the room inside the view" {
-    let people: Vec<Person> = [enter(1), enter(2)]
-    let blank = Vertex { x: 0.0, y: 0.0, z: 0.0, w: 0.0, r: 0.0, g: 0.0, b: 0.0, u: 0.0, v: 0.0 }
-    let total = office_vertices(2).to_u64()
+test "a frame draws everyone, the room inside the view" {
+    let people: Vec<Person> = [enter(1, 1), enter(NOBODY, 0), enter(2, 2)]
     for aspect in [0.5f32, 1.0, 1.6, 3.0] {
-        let out = Vec.filled<Vertex>(total + 1, blank)
-        office_draw(people, aspect, mut out)
-        assert out[total].w == 0.0
-        for i in 0..total {
-            let v = out[i]
+        let vertices = draw(people, aspect)
+        assert vertices.len() == (BOXES_PER_ROOM + 2 * BOXES_PER_PERSON) * VERTICES_PER_BOX
+        for v in vertices {
             assert v.w > NEAR
             assert v.x >= -v.w && v.x <= v.w
             assert v.y >= -v.w && v.y <= v.w
@@ -434,9 +450,25 @@ test "a frame fills exactly the vertices it promised, the room inside the view" 
     }
 }
 
+test "people stay, leave and come in" {
+    let people = Vec.filled<Person>(3, enter(NOBODY, 0))
+    admit(mut people, ["a", "b"], 7)
+    step(mut people, 0.1)
+    let b = people[1]
+    assert people[0].thread == thread_key("a") && b.thread == thread_key("b") && people[2].thread == NOBODY
+
+    // "a" leaves, "b" stays where they are, and there is no room left for "e".
+    admit(mut people, ["b", "c", "d", "e"], 8)
+    assert people[0].thread == thread_key("c") && people[2].thread == thread_key("d")
+    assert people[1].thread == b.thread && people[1].x == b.x && people[1].character == b.character
+
+    admit(mut people, [], 9)
+    for p in people { assert p.thread == NOBODY }
+}
+
 test "new people look like any of the characters" {
     let seen = Vec.filled<u32>(CHARACTERS.to_u64(), 0)
-    for seed in 0..1000 { seen[enter(seed.to_u32() * 7919).character.to_u64()] += 1 }
+    for seed in 0..1000 { seen[enter(1, seed.to_u32() * 7919).character.to_u64()] += 1 }
     for i in 0..CHARACTERS.to_u64() { assert seen[i] > 0 }
 }
 
