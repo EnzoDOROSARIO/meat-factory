@@ -246,7 +246,7 @@ priv fn requeue_walking(mut errands: Errands, people: [u8; 16], count: u64) {
         let sender = i.to_u8()
         if among(people, count, sender) { continue }
         if together_in_meeting(errands, sender, target) { continue }
-        if errands.waiting_count.to_u64() >= MAX_WAITING_ERRANDS { continue }
+        if errands.waiting_count.to_u64() >= MAX_WAITING_ERRANDS - 1 { continue }
         enqueue_visit(mut errands, sender, target)
     }
 }
@@ -369,10 +369,11 @@ pub fn step_errands_waiting(
     let walk_limit = std.f32.max(VISIT_WALK_LIMIT_SECONDS, longest_walk)
     let wait_limit = std.f32.max(WAIT_AFTER_FIRST_ARRIVAL_SECONDS, longest_walk)
     let empty_limit = std.f32.max(EMPTY_ROOM_LIMIT_SECONDS, longest_walk)
+    let queued_limit = std.f32.max(WAITING_ERRAND_LIMIT_SECONDS, longest_walk + MEETING_LENGTH_SECONDS)
     let i = 0
     while i < errands.waiting_count.to_u64() {
         errands.waiting[i].waited += seconds
-        if errands.waiting[i].waited >= WAITING_ERRAND_LIMIT_SECONDS {
+        if errands.waiting[i].waited >= queued_limit {
             remove_waiting(mut errands, i)
         } else {
             i += 1
@@ -1241,4 +1242,44 @@ test "a missing person does not hold a room past its limits" {
     q_missing[3] = true
     for _ in 0..60 { step_errands_waiting(mut q, 1.0, none, q_missing, 0.0) }
     assert q.waiting_count == 0
+}
+
+test "a requeued visit never pushes out an older waiting errand" {
+    let e = Errands {}
+    begin(mut e, 200, [201, 202])
+    begin(mut e, 203, [204, 205])
+    for k in 0..15 {
+        let sender = (120 + 3 * k).to_u32()
+        begin(mut e, sender, [sender + 1, sender + 2])
+    }
+    assert e.waiting_count == 15
+    let oldest = e.waiting[0].people[0]
+    begin(mut e, 50, [100])
+    begin(mut e, 100, [101, 102])
+    let kept = false
+    let meeting = false
+    let visit = false
+    for i in 0..e.waiting_count.to_u64() {
+        let waiting = e.waiting[i]
+        if waiting.kind == WAITING_MEETING && waiting.people[0] == oldest { kept = true }
+        if waiting.kind == WAITING_MEETING && waiting.people[0] == 100 { meeting = true }
+        if waiting.kind == WAITING_VISIT && waiting.people[0] == 50 && waiting.people[1] == 100 { visit = true }
+    }
+    assert kept && meeting && !visit && e.waiting_count == 16
+}
+
+test "queued errands wait longer in a large building, including a meeting" {
+    let none: [bool; 256] = [false; 256]
+    let e = Errands {}
+    begin(mut e, 200, [201, 202])
+    begin(mut e, 203, [204, 205])
+    begin(mut e, 10, [11, 12])
+    let first: [bool; 256] = [false; 256]
+    first[200] = true
+    first[203] = true
+    step_errands_waiting(mut e, 1.0, first, none, 100.0)
+    for _ in 0..104 { step_errands_waiting(mut e, 1.0, none, none, 100.0) }
+    assert e.waiting_count == 1 && e.rooms[0].phase != ROOM_FREE
+    step_errands_waiting(mut e, 1.0, none, none, 100.0)
+    assert e.waiting_count == 0 && e.rooms[0].phase != ROOM_FREE
 }

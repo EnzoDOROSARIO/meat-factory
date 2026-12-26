@@ -121,7 +121,9 @@ pub fn errand_aim(
             let t = people[target.to_u64()]
             let body_t = body_spot(t)
             let body_p = body_spot(p)
-            if visit_staying_to(errands, target, person.to_u32()) && apart(body_p, body_t) <= BESIDE_REACH {
+            if (visit_staying_to(errands, person.to_u32(), target) ||
+                    visit_staying_to(errands, target, person.to_u32())) &&
+                apart(body_p, body_t) <= BESIDE_REACH && beside_connected(people, b, person, target.to_u64()) {
                 let goal = Spot { x: p.spot.x, z: p.spot.z, heading: facing(p.spot, body_t) }
                 ErrandAim {
                     kind: GOAL_BESIDE, goal,
@@ -300,8 +302,8 @@ priv fn free_point(net: Network, b: Building, target: Person, forbidden: [Spot])
             free_ok_d = d
         }
     }
-    let chosen = if free_ok { free_ok_spot } else if any_ok { any_ok_spot } else if free_any {
-        free_any_spot
+    let chosen = if free_ok { free_ok_spot } else if free_any { free_any_spot } else if any_ok {
+        any_ok_spot
     } else if any_any {
         any_any_spot
     } else {

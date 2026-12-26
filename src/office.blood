@@ -409,7 +409,9 @@ pub fn signs_of(b: Building, people: [Person], members: [Member]) -> Vec<Sign> {
     let signs: Vec<Sign> = []
     for island in 0..b.rooms[0].islands.len().to_u32() {
         let home = NOBODY
-        for p in people { if p.thread != NOBODY && !p.place.office && p.place.island == island { home = p.home } }
+        for p in people {
+            if p.thread != NOBODY && !p.gone && !p.place.office && p.place.island == island { home = p.home }
+        }
         let member = homes.index_of(home) ?? { continue }
         let sign = shown.index_of(home) ?? NOWHERE
         if sign == NOWHERE {
@@ -554,7 +556,8 @@ pub fn admit_round(mut people: [Person], members: [Member], seed: u32, animated:
     let before = building_of(people)
     for p in mut people {
         if !p.gone && p.thread != NOBODY && p.slot_pending &&
-            (p.goal_kind == GOAL_STROLL || at_spot(p.spot, break_place(before, p.break_slot).spot)) {
+            (p.works || p.place.office || p.break_slot == NO_BREAK || p.goal_kind == GOAL_STROLL ||
+                at_spot(p.spot, break_place(before, p.break_slot).spot)) {
             p.slot_pending = false
         }
     }
@@ -692,6 +695,16 @@ pub fn admit_round(mut people: [Person], members: [Member], seed: u32, animated:
         p.break_slot = slot
         keep_slots.push(slot)
     }
+    for p in mut people {
+        if !p.gone && p.thread != NOBODY && p.slot_pending &&
+            (p.works || p.place.office || p.break_slot == NO_BREAK) {
+            p.slot_pending = false
+        }
+    }
+    still_pending = false
+    for p in people {
+        if !p.gone && p.thread != NOBODY && p.slot_pending { still_pending = true }
+    }
     let keep_gone = compacted_resting || still_pending
     if keep_gone {
         for k in 0..gone_at.len() {
@@ -798,22 +811,44 @@ pub fn admit_round(mut people: [Person], members: [Member], seed: u32, animated:
                     people[i].sits_backwards = bp.backwards
                 } else if same_slot && people[i].errand == Goal.Own &&
                     (old_kind == GOAL_STROLL || old_kind == GOAL_BREAK) &&
-                    has_room(after, BREAK_ROOM_NUMBER) {
+                    (building_changed || slot_changed) && has_room(after, BREAK_ROOM_NUMBER) {
                     let old_r = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
                     let new_r = after.rooms[room_index(after, BREAK_ROOM_NUMBER)]
                     let group = old_slot.to_u64() / BREAK_PER_GROUP
                     let old_at = break_module_origin(old_r, group)
                     let new_at = break_module_origin(new_r, group)
-                    break_dx = (new_r.left.to_f32() - old_r.left.to_f32()) + (new_at.x - old_at.x)
-                    break_dz = (new_r.far.to_f32() - old_r.far.to_f32()) + (new_at.z - old_at.z)
-                    moved = Spot { x: old_spot.x + break_dx, z: old_spot.z + break_dz, heading: old_spot.heading }
-                    people[i].goal.x += break_dx
-                    people[i].goal.z += break_dz
-                    people[i].corner.x += break_dx
-                    people[i].corner.z += break_dz
-                    people[i].sits_backwards = break_place(after, people[i].break_slot).backwards
-                    break_shift = true
-                    if old_kind == GOAL_STROLL { keep_corner = true }
+                    let group_left = old_r.left.to_f32() + old_at.x
+                    let group_far = old_r.far.to_f32() + old_at.z
+                    let inside = old_spot.x >= group_left - 0.001 &&
+                        old_spot.x <= group_left + BREAK_MODULE_WIDTH + 0.001 &&
+                        old_spot.z >= group_far - 0.001 &&
+                        old_spot.z <= group_far + BREAK_MODULE_DEPTH + 0.001
+                    let shifted = false
+                    if inside {
+                        let dx = (new_r.left.to_f32() - old_r.left.to_f32()) + (new_at.x - old_at.x)
+                        let dz = (new_r.far.to_f32() - old_r.far.to_f32()) + (new_at.z - old_at.z)
+                        let candidate = Spot {
+                            x: old_spot.x + dx, z: old_spot.z + dz, heading: old_spot.heading,
+                        }
+                        if spot_on_ways(after_ways, candidate) {
+                            moved = candidate
+                            people[i].goal.x += dx
+                            people[i].goal.z += dz
+                            people[i].corner.x += dx
+                            people[i].corner.z += dz
+                            people[i].sits_backwards = break_place(after, people[i].break_slot).backwards
+                            break_dx = dx
+                            break_dz = dz
+                            break_shift = true
+                            shifted = true
+                            if old_kind == GOAL_STROLL { keep_corner = true }
+                        }
+                    }
+                    if !shifted {
+                        let hit = nearest_way_point(after, after_ways, old_spot, .Some(BREAK_ROOM_NUMBER))
+                        moved = admit_moved(old_spot, hit.x, hit.z)
+                        if people[i].seated > 0.0 && !at_spot(moved, old_spot) { people[i].seated = 0.0 }
+                    }
                 } else if building_changed || slot_changed {
                     let hit = nearest_way_point(after, after_ways, old_spot, .Some(BREAK_ROOM_NUMBER))
                     moved = admit_moved(old_spot, hit.x, hit.z)
@@ -948,9 +983,15 @@ priv fn stroll_target(mut p: Person, b: Building) -> Spot {
 
 priv fn think(mut p: Person, b: Building, dt: f32, visited: bool, held: bool, visitor_heading: f32) {
     if held {
-        if p.goal_kind == GOAL_STROLL && p.seated > 0.0 { p.goal_kind = GOAL_BREAK }
-        p.goal = Spot { x: p.spot.x, z: p.spot.z, heading: if p.seated == 0.0 { visitor_heading } else { p.goal.heading } }
-        p.has_corner = true
+        if p.seated > 0.0 {
+            if p.goal_kind == GOAL_STROLL { p.goal_kind = GOAL_BREAK }
+            p.goal = Spot { x: p.spot.x, z: p.spot.z, heading: p.goal.heading }
+        } else {
+            p.goal_kind = GOAL_PORCH
+            p.goal = Spot { x: p.spot.x, z: p.spot.z, heading: visitor_heading }
+        }
+        p.corner = p.goal
+        p.has_corner = false
         return
     }
     let target_kind = p.goal_kind
@@ -1889,6 +1930,17 @@ test "a group without a name takes no place in the sign texture" {
     }
 }
 
+test "a gone person does not choose an island's sign" {
+    let people = Vec.filled<Person>(8, enter(NOBODY, 0))
+    let members = [member("a", "pa", "a", true), member("b", "pb", "b", true)]
+    admit(mut people, members, 7)
+    let ia = slot_of(people, "a")
+    let ib = slot_of(people, "b")
+    people[ib].place = people[ia].place
+    people[ib].gone = true
+    let signs = signs_of(building_of(people), people, members)
+    assert signs.len() == 1 && signs[0].text == .Some("pa")
+}
 test "signs are beside each other in the texture, not on the characters or the white cell" {
     for n in 0..SIGNS {
         let at = sign_corner(n)

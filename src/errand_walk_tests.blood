@@ -890,3 +890,118 @@ test "256 people with 60 visits and two meetings cross no wall, walk at speed an
         assert close_point(people[i].spot, homes[i]) && people[i].seated == 1.0
     }
 }
+
+test "a held person walking to their desk stays standing" {
+    let runner = test_step()
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let r = b.rooms[room_index(b, OPEN_SPACE_ROOM_NUMBER)]
+    let centre = Spot {
+        x: r.left.to_f32() + r.width.to_f32() * 0.5,
+        z: r.far.to_f32() + r.depth.to_f32() * 0.5,
+        heading: 0.0,
+    }
+    people[1].spot = centre
+    people[1].goal = own_desk(b, people[1])
+    people[1].goal_kind = GOAL_DESK
+    people[1].seated = 0.0
+    people[1].has_corner = false
+    people[0].spot = Spot { x: centre.x + 0.5, z: centre.z, heading: 0.0 }
+    people[0].seated = 0.0
+    people[0].goal_kind = GOAL_BESIDE
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    errands.visits[0].state = VISIT_STAYING
+    errands.visits[0].time = VISIT_STAY_SECONDS
+    for _ in 0..20 { step_office(mut runner, mut people, b, mut errands, 0.05) }
+    assert people[1].seated == 0.0 && close_point(people[1].spot, centre)
+}
+
+test "a held person does not keep an old corner" {
+    let runner = test_step()
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
+    let b = building_of(people)
+    let r = b.rooms[room_index(b, OPEN_SPACE_ROOM_NUMBER)]
+    let centre = Spot {
+        x: r.left.to_f32() + r.width.to_f32() * 0.5,
+        z: r.far.to_f32() + r.depth.to_f32() * 0.5,
+        heading: 0.0,
+    }
+    people[1].spot = centre
+    people[1].goal = own_desk(b, people[1])
+    people[1].goal_kind = GOAL_DESK
+    people[1].seated = 0.0
+    people[1].corner = Spot { x: centre.x + 3.0, z: centre.z + 3.0, heading: 0.0 }
+    people[1].has_corner = true
+    people[0].spot = Spot { x: centre.x + 0.5, z: centre.z, heading: 0.0 }
+    people[0].seated = 0.0
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    errands.visits[0].state = VISIT_STAYING
+    errands.visits[0].time = VISIT_STAY_SECONDS
+    step_office(mut runner, mut people, b, mut errands, 0.05)
+    assert !people[1].has_corner && close_point(people[1].corner, people[1].spot)
+}
+
+test "a one-way visitor and a stopped target stay together through the stay" {
+    let runner = test_step()
+    let people = walking_people(8)
+    admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", false)], 7)
+    let b = building_of(people)
+    let strolling = false
+    for _ in 0..4000 {
+        step_people_test(mut runner, mut people, b, 0.05)
+        if people[1].goal_kind == GOAL_STROLL && !close_point(people[1].spot, people[1].goal) {
+            strolling = true
+            break
+        }
+    }
+    assert strolling
+    let errands = Errands {}
+    begin(mut errands, 0, [1])
+    let arrived = false
+    for _ in 0..6000 {
+        step_office(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[0].state == VISIT_STAYING { arrived = true; break }
+    }
+    assert arrived
+    let visitor = people[0].spot
+    let target = people[1].spot
+    let stayed = true
+    for _ in 0..60 {
+        step_office(mut runner, mut people, b, mut errands, 0.05)
+        if errands.visits[0].state != VISIT_STAYING { break }
+        if std.f32.hypot(people[0].spot.x - people[1].spot.x, people[0].spot.z - people[1].spot.z) >
+            BESIDE_REACH + 0.01 { stayed = false }
+        if !close_point(people[0].spot, visitor) || !close_point(people[1].spot, target) { stayed = false }
+    }
+    assert stayed
+    let gone_on = false
+    for _ in 0..4000 {
+        step_office(mut runner, mut people, b, mut errands, 0.05)
+        if !close_point(people[0].spot, visitor) && !close_point(people[1].spot, target) { gone_on = true; break }
+    }
+    assert gone_on
+}
+
+test "a free door or chair point beats an occupied good point" {
+    let people = walking_people(8)
+    admit(mut people, [member("a", "pa", "a", true), member("b", "pb", "b", true)], 7)
+    let b = building_of(people)
+    let net = test_network(b)
+    let target = people[0]
+    let target_room = room_at(b, target.spot)
+    let forbidden: Vec<Spot> = []
+    for idx in 0..net.point_count.to_u64() {
+        let p = net.points[idx]
+        if room_at(b, p) != target_room { continue }
+        if on_door(b, p) || on_chair(b, p) { continue }
+        forbidden.push(p)
+    }
+    let chosen = free_point(net, b, target, forbidden)
+    let taken = false
+    for p in forbidden { if close_point(p, chosen) { taken = true } }
+    assert !taken && (on_door(b, chosen) || on_chair(b, chosen))
+}

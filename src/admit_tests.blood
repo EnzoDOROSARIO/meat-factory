@@ -381,8 +381,26 @@ test "a resting person who starts to work before arriving has a real place room"
     admit_round(mut people, working, 9, true)
     let now = people[tenth]
     let b = building_of(people)
-    assert now.works && now.place.room == OPEN_SPACE_ROOM_NUMBER
+    assert now.works && !now.slot_pending && now.place.room == OPEN_SPACE_ROOM_NUMBER
     assert at_spot(now.goal, own_desk(b, now))
+    assert b.rooms[room_index(b, BREAK_ROOM_NUMBER)].break_places == 8
+}
+
+test "a pending break move is cleared when the person becomes pinned" {
+    let people = admit_people(60)
+    let members: Vec<Member> = []
+    for i in 0..40 { members.push(member("b$i", "p$i", "l$i", false)) }
+    admit(mut people, members.clone(), 7)
+    let stay: Vec<Member> = [members[0].clone(), members[1].clone(), members[2].clone(), members[10].clone()]
+    admit_round(mut people, stay, 8, false)
+    let tenth = slot_of(people, "b10")
+    assert people[tenth].slot_pending
+    let pinned_stay: Vec<Member> = [members[0].clone(), members[1].clone(), members[2].clone(), pinned("b10", false)]
+    admit_round(mut people, pinned_stay, 9, true)
+    let now = people[tenth]
+    let b = building_of(people)
+    assert !now.slot_pending && now.place.office && now.break_slot == NO_BREAK
+    assert b.rooms[room_index(b, BREAK_ROOM_NUMBER)].break_places == 8
 }
 
 test "a resting person visited before arriving has a real place room" {
@@ -412,4 +430,37 @@ test "a resting person visited before arriving has a real place room" {
     assert reached
     assert people[it].place.room == OPEN_SPACE_ROOM_NUMBER
     assert goal_of(errands, iv.to_u32()) == (Goal.Beside { person: it.to_u32() })
+}
+
+test "a walker outside their break group's area snaps to the new ways when columns shrink" {
+    let people = admit_people(60)
+    let members: Vec<Member> = []
+    for i in 0..41 { members.push(member("i$i", "p$i", "i$i", false)) }
+    admit(mut people, members.clone(), 7)
+    let b0 = building_of(people)
+    let walker = 0u64
+    for i in 0..people.len() {
+        if people[i].thread != NOBODY && people[i].break_slot / 8 == 2 { walker = i }
+    }
+    assert walker < 41
+    let old_spot = break_place(b0, 0).walkway_point
+    people[walker].spot = old_spot
+    people[walker].seated = 0.0
+    people[walker].goal_kind = GOAL_BREAK
+    people[walker].goal = break_place(b0, people[walker].break_slot).spot
+    people[walker].has_corner = false
+    admit_round(mut people, members.clone(), 8, true)
+    assert at_spot(people[walker].spot, old_spot)
+    let slot_before = people[walker].break_slot
+    let regrouped: Vec<Member> = []
+    for i in 0..41 { regrouped.push(member("i$i", "p", "i0", false)) }
+    admit_round(mut people, regrouped, 8, true)
+    let b1 = building_of(people)
+    let now = people[walker]
+    assert break_layout(b1.rooms[room_index(b1, BREAK_ROOM_NUMBER)]).columns <
+        break_layout(b0.rooms[room_index(b0, BREAK_ROOM_NUMBER)]).columns
+    assert now.break_slot == slot_before
+    assert spot_on_ways(ways(b1), now.spot)
+    assert room_at(b1, now.spot) is .Some(BREAK_ROOM_NUMBER)
+    assert std.f32.hypot(now.spot.x - old_spot.x, now.spot.z - old_spot.z) < 0.2
 }
