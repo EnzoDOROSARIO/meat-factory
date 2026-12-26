@@ -198,6 +198,23 @@ priv fn put_slab(mut out: Vec<Vertex>, at: Vec3, size: Vec3, color: Vec3) {
     put_box(mut out, still, Box { at: at, size: size, hinge: at.y, color: color, net: PLAIN }, WHITE_CELL, 0.0)
 }
 
+/// The texture has room for this many signs, in the cells after the characters. A sign is this large, in texels.
+pub const SIGNS: u64 = 40
+pub const SIGN_WIDTH: f32 = 1536.0
+pub const SIGN_HEIGHT: f32 = 192.0
+priv const SIGNS_PER_ROW_OF_CELLS: u64 = 20
+
+/// The top left corner of sign `n` in the whole texture, in texels: four side by side, five below each other in a cell's
+/// height. The first are beside the last characters, the others in the row of cells below.
+pub fn sign_corner(n: u64) -> Texel {
+    let below = n / SIGNS_PER_ROW_OF_CELLS
+    let at = n % SIGNS_PER_ROW_OF_CELLS
+    Texel {
+        x: (if below == 0 { 2.0f32 } else { 0.0 }) * CELL_SIZE + (at % 4).to_f32() * SIGN_WIDTH,
+        y: (2 + below).to_f32() * CELL_SIZE + (at / 4).to_f32() * SIGN_HEIGHT,
+    }
+}
+
 /// Metres per unit of Kenney's models, which are 2.7 units tall.
 priv const MODEL_SCALE: f32 = 0.65
 
@@ -307,6 +324,49 @@ priv fn free_place(p: Person, seated: [Person], office: bool) -> Place {
     }
     place.seat = first_free(seats)
     place
+}
+
+/// What the sign of room `room` says.
+@derive(Eq)
+pub struct Sign { room: u32, text: str }
+
+/// The name of a project as NOTREcode shows it: the last part of its path, with the one before it when another of
+/// `projects` has the same.
+priv fn project_name(project: str, projects: Vec<str>) -> str {
+    let parts = path_parts(project)
+    if parts.is_empty() { return "No project" }
+    let name = parts[parts.len() - 1].clone()
+    for other in projects {
+        let its = path_parts(other)
+        if other != project && parts.len() > 1 && !its.is_empty() && its[its.len() - 1] == name {
+            return "${parts[parts.len() - 2]}/$name"
+        }
+    }
+    name
+}
+
+priv fn path_parts(path: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in path.split("/") { if part != "" { parts.push(part.clone()) } }
+    parts
+}
+
+/// The signs of the rooms these people are in: each says its project's name.
+pub fn signs_of(b: Building, people: [Person], members: [Member]) -> Vec<Sign> {
+    let projects: Vec<str> = []
+    for m in members { projects.push(m.project.clone()) }
+    let signs: Vec<Sign> = []
+    for r in b.rooms {
+        for m in members {
+            let thread = thread_key(m.thread)
+            let here = false
+            for p in people { here = here || p.thread == thread && p.place.room == r.number }
+            if !here { continue }
+            signs.push(Sign { room: r.number, text: project_name(m.project, projects) })
+            break
+        }
+    }
+    signs
 }
 
 /// Lets in who is new, while there is room, and out who is not in `members`. Everyone keeps their desk until their room
@@ -552,6 +612,37 @@ test "people stay, leave and come in" {
 
     admit(mut people, [], 9)
     for p in people { assert p.thread == NOBODY }
+}
+
+test "every room has a sign with its project's name" {
+    let people = Vec.filled<Person>(9, enter(NOBODY, 0))
+    let members = [
+        member("a", "/home/me/shop", "a", true), member("b", "/home/me/shop", "a", true), pinned("c", true),
+        member("d", "/home/work/shop", "d", true), member("e", "notes", "e", true),
+    ]
+    admit(mut people, members, 7)
+    let texts: Vec<str> = []
+    for sign in signs_of(building_of(people), people, members) { texts.push(sign.text.clone()) }
+    texts.sort()
+    assert std.text.join(texts, ", ") == "No project, me/shop, notes, work/shop"
+}
+
+test "signs are beside each other in the texture, not on the characters or the white cell" {
+    for n in 0..SIGNS {
+        let at = sign_corner(n)
+        let (right, bottom) = (at.x + SIGN_WIDTH, at.y + SIGN_HEIGHT)
+        assert right <= CELLS_ACROSS.to_f32() * CELL_SIZE && bottom <= CELLS_DOWN.to_f32() * CELL_SIZE
+        for cell in 0..CELLS_ACROSS * CELLS_DOWN {
+            let x = (cell % CELLS_ACROSS).to_f32() * CELL_SIZE
+            let y = (cell / CELLS_ACROSS).to_f32() * CELL_SIZE
+            let apart = right <= x || at.x >= x + CELL_SIZE || bottom <= y || at.y >= y + CELL_SIZE
+            assert apart || (cell >= CHARACTERS && cell != WHITE_CELL)
+        }
+        for other in 0..n {
+            let its = sign_corner(other)
+            assert std.f32.abs(its.x - at.x) >= SIGN_WIDTH || std.f32.abs(its.y - at.y) >= SIGN_HEIGHT
+        }
+    }
 }
 
 test "new people look like any of the characters" {

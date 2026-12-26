@@ -21,6 +21,22 @@ const characters = await Promise.all(
   ),
 )
 
+/** A canvas with `text` in dark letters on white, from the left, smaller when it would not fit. */
+const writeSign = (text, width, height) => {
+  const canvas = Object.assign(document.createElement('canvas'), { width, height })
+  const context = canvas.getContext('2d')
+  const use = size => (context.font = `600 ${size}px system-ui, sans-serif`)
+  const largest = height * 0.8
+  use(largest)
+  use(Math.min(largest, (largest * width * 0.96) / context.measureText(text).width))
+  context.fillStyle = '#fff'
+  context.fillRect(0, 0, width, height)
+  context.fillStyle = '#1d2129'
+  context.textBaseline = 'middle'
+  context.fillText(text, width * 0.02, height / 2)
+  return canvas
+}
+
 /** The functions `src/page.blood` declares in `WebGl` and `Page`. Blood knows a WebGL object by its place in `objects`. */
 const makeImports = ({ gl, bytes, onQuestion }) => {
   const text = (pointer, length) => new TextDecoder().decode(bytes(pointer, length))
@@ -66,6 +82,8 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
       gl.texSubImage2D(target, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes(pointer, length)),
     gl_tex_sub_image_character: (target, x, y, character) =>
       gl.texSubImage2D(target, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, characters[character]),
+    gl_tex_sub_image_text: (target, x, y, width, height, pointer, length) =>
+      gl.texSubImage2D(target, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, writeSign(text(pointer, length), width, height)),
     gl_tex_parameteri: (target, name, value) => gl.texParameteri(target, name, value),
     gl_generate_mipmap: target => gl.generateMipmap(target),
     gl_enable: capability => gl.enable(capability),

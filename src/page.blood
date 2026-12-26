@@ -30,6 +30,8 @@ extern service WebGl {
     fn texture_pixels(target: u32, x: u32, y: u32, width: u32, height: u32, rgba: [u8]) = "gl_tex_sub_image_pixels";
     /// Puts the texture of character `character` in the bound texture, its top left corner at `x`, `y`.
     fn texture_character(target: u32, x: u32, y: u32, character: u32) = "gl_tex_sub_image_character";
+    /// Writes `text` on white in the bound texture, in a rectangle with its top left corner at `x`, `y`.
+    fn texture_text(target: u32, x: u32, y: u32, width: u32, height: u32, text: [u8]) = "gl_tex_sub_image_text";
     fn texture_parameter(target: u32, name: u32, value: u32) = "gl_tex_parameteri";
     fn generate_mipmap(target: u32) = "gl_generate_mipmap";
     fn enable(capability: u32) = "gl_enable";
@@ -156,9 +158,31 @@ priv fn load_kit() -> Kit needs { Page } {
     }
 }
 
-/// Furnishes the building; that stays in the GPU's memory until its rooms change.
-priv fn move_to(mut office: Office, b: Building) needs { WebGl, Page } {
-    let vertices = furnish(load_kit(), b)
+/// Writes the signs in the characters' texture, where `sign_corner` says.
+priv fn upload_signs(signs: [Sign]) needs { WebGl } {
+    let pixels = CELL_PIXELS.to_f32() / CELL_SIZE
+    for n in 0..std.num.min(signs.len(), SIGNS) {
+        let at = sign_corner(n)
+        WebGl.texture_text(
+            TEXTURE_2D, (at.x * pixels).to_u32(), (at.y * pixels).to_u32(), (SIGN_WIDTH * pixels).to_u32(),
+            (SIGN_HEIGHT * pixels).to_u32(), signs[n].text,
+        )
+    }
+    WebGl.generate_mipmap(TEXTURE_2D)
+}
+
+/// A number that changes when a sign does.
+priv fn signs_key(signs: [Sign]) -> u64 {
+    let texts: Vec<str> = []
+    for sign in signs { texts.push("${sign.room} ${sign.text}") }
+    thread_key(std.text.join(texts, "\n"))
+}
+
+/// Furnishes the building; that stays in the GPU's memory until its rooms or their signs change.
+priv fn move_to(mut office: Office, b: Building, signs: [Sign]) needs { WebGl, Page } {
+    upload_signs(signs)
+    office.signs = signs_key(signs)
+    let vertices = furnish(load_kit(), b, signs)
     bind_vertices(office.furniture)
     upload(vertices, STATIC_DRAW)
     office.furniture_vertices = vertices.len().to_u32()
@@ -173,6 +197,8 @@ priv fn send(question: Question) needs { Page } {
 pub struct Office {
     /// The most the office holds; whoever comes after them waits outside.
     people: [Person; 256]
+    /// The `signs_key` of the signs on its rooms.
+    signs: u64
     /// WebGL's numbers for the camera and for the two buffers of vertices.
     camera: u32
     furniture: u32
@@ -202,7 +228,8 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
     office.camera = WebGl.uniform(program, "camera")
     office.furniture = WebGl.create_buffer()
     office.crowd = WebGl.create_buffer()
-    move_to(mut office, building_of(office.people))
+    let b = building_of(office.people)
+    move_to(mut office, b, [])
     send(first_question())
 }
 
@@ -236,7 +263,8 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32) ne
                 let before = building_of(office.people)
                 admit(mut office.people, members, seed)
                 let after = building_of(office.people)
-                if after != before { move_to(mut office, after) }
+                let signs = signs_of(after, office.people, members)
+                if after != before || signs_key(signs) != office.signs { move_to(mut office, after, signs) }
             }
             send(a.next)
         }

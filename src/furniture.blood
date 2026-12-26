@@ -5,6 +5,7 @@ namespace meat_factory
 /// The walls between rooms are low, to look over them from above.
 priv const LOW_WALL: f32 = 0.4
 priv const LOW_WALL_WIDTH: f32 = 0.06
+priv const WALL_COLOR: Vec3 = Vec3 { x: 0.86, y: 0.88, z: 0.91 }
 /// Floors and mats are slabs this high, one on the other, in metres.
 priv const FLOOR_HEIGHT: f32 = 0.015
 
@@ -68,7 +69,7 @@ priv fn put_block(mut out: Vec<Vertex>, b: Building, r: Room, x: f32, z: f32, y:
 priv fn put_low_wall(mut out: Vec<Vertex>, b: Building, r: Room, x: f32, z: f32, width: f32, depth: f32) {
     let top: f32 = 0.05
     let height = LOW_WALL * UNIT
-    put_block(mut out, b, r, x, z, 0.0, vec3(width, height, depth), vec3(0.86, 0.88, 0.91))
+    put_block(mut out, b, r, x, z, 0.0, vec3(width, height, depth), WALL_COLOR)
     put_block(mut out, b, r, x - 0.01, z - 0.01, height, vec3(width + 0.02, top, depth + 0.02), vec3(0.78, 0.55, 0.38))
 }
 
@@ -191,8 +192,27 @@ priv fn put_room(mut out: Vec<Vertex>, kit: Kit, b: Building, r: Room) {
     if r.office { put_office(mut out, kit, b, r, s) } else { put_islands(mut out, kit, b, r, scale(color, 0.82)) }
 }
 
-/// The triangles of the building without its people.
-pub fn furnish(kit: Kit, b: Building) -> Vec<Vertex> {
+/// Sign `n` of the texture on the outside of the room's near wall, beside the way in. Its white takes the wall's colour.
+priv fn put_sign(mut out: Vec<Vertex>, b: Building, r: Room, n: u64) {
+    let from = sign_corner(n)
+    let height: f32 = 0.24
+    // The outermost texels stay out: smoothing mixes them with what is beside the sign in the texture.
+    let trim: f32 = 16.0
+    let s = stance(b, r, Spot { x: aisle(r, 0) + 0.44, z: r.depth.to_f32() + 0.005, heading: 0.0 }, 0.0)
+    let color = shade(WALL_COLOR, vec3(0.0, 0.0, 1.0))
+    for k in 0..6 {
+        let right = trim + (CORNER_U[k] + 1.0) * 0.5 * (SIGN_WIDTH - 2.0 * trim)
+        let down = trim + (1.0 - CORNER_V[k]) * 0.5 * (SIGN_HEIGHT - 2.0 * trim)
+        let at = scale(vec3(right * height / SIGN_HEIGHT, 0.08 + height - down * height / SIGN_HEIGHT, 0.0), UNIT)
+        out.push(vertex(s, at, color, Texel {
+            x: (from.x + right) / (CELLS_ACROSS.to_f32() * CELL_SIZE),
+            y: (from.y + down) / (CELLS_DOWN.to_f32() * CELL_SIZE),
+        }))
+    }
+}
+
+/// The triangles of the building without its people. Sign `n` of the texture is `signs[n]`.
+pub fn furnish(kit: Kit, b: Building, signs: [Sign]) -> Vec<Vertex> {
     let out: Vec<Vertex> = []
     let all = size(b)
     let wall = 0.07 * UNIT
@@ -201,5 +221,6 @@ pub fn furnish(kit: Kit, b: Building) -> Vec<Vertex> {
     )
     put_left_wall(mut out, kit, b)
     for r in b.rooms { put_room(mut out, kit, b, r) }
+    for n in 0..std.num.min(signs.len(), SIGNS) { put_sign(mut out, b, b.rooms[room_index(b, signs[n].room)], n) }
     out
 }

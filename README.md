@@ -3,7 +3,7 @@
 A [NOTREcode](https://github.com/astahmer/notrecode) plugin with one full view: an office where every agent is a person, each a
 random character. Everyone has a desk: who works sits at it, who is idle walks around in their room.
 
-- Every project has a room, an open space with low walls.
+- Every project has a room, an open space with low walls. A sign beside each room's door says the project's name.
 - In it, a thread and the subagents below it share an island of desks. A subagent of another project sits in that
   project's room.
 - Every pinned thread has an office of its own. Its subagents share an island in their project's room.
