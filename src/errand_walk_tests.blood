@@ -1141,3 +1141,133 @@ test "a held person whose thread ends walks to the door and is drawn until there
     }
     assert reached_porch
 }
+
+test "shrinking the plan while people walk to a meeting and while it runs keeps everyone off walls" {
+    let runner = test_step()
+    let people = walking_people(60)
+    let members: Vec<Member> = []
+    for i in 0..6u32 { members.push(member("m$i", "p$i", "l$i", true)) }
+    for i in 0..8u32 { members.push(pinned("boss$i", true)) }
+    admit(mut people, members.clone(), 7)
+    let b0 = building_of(people)
+    let errands = Errands {}
+    begin(mut errands, 0, [1, 2, 3, 4, 5])
+    let some = false
+    for _ in 0..4000 {
+        step_office(mut runner, mut people, b0, mut errands, 0.05)
+        let got = errand_arrivals(people, b0, errands)
+        let count = 0u64
+        for i in 0..6 { if got[i] { count += 1 } }
+        if count > 0 && count < 6 { some = true; break }
+    }
+    assert some
+    let shrink1: Vec<Member> = []
+    for i in 0..6 { shrink1.push(members[i].clone()) }
+    for i in 0..4u32 { shrink1.push(members[6 + i].clone()) }
+    for i in 4..8u32 { shrink1.push(member("boss$i", "p0", "l0", true)) }
+    let old_spots = snapshot_spots(people)
+    admit(mut people, shrink1.clone(), 8)
+    let b1 = building_of(people)
+    assert b1.width < b0.width
+    let all_walls1 = walls(b1)
+    let ways1 = ways(b1)
+    for i in 0..people.len() {
+        if people[i].thread == NOBODY { continue }
+        let p = people[i]
+        let old = old_spots[i]
+        assert spot_on_ways(ways1, p.spot)
+        let after_closed = closed_room_at(b1, p.spot)
+        if after_closed is .Some(number) {
+            let before_closed = closed_room_at(b0, old)
+            assert before_closed is .Some(old_number) && old_number == number
+        }
+        let old_inside = old.x >= 0.0 && old.x <= b1.width.to_f32() && old.z >= 0.0 && old.z <= b1.depth.to_f32()
+        if old_inside && closed_room_at(b1, old) is .None {
+            assert !link_crosses_wall(old, p.spot, all_walls1)
+        }
+    }
+    let all = false
+    for _ in 0..8000 {
+        let before = snapshot_spots(people)
+        step_office(mut runner, mut people, b1, mut errands, 0.05)
+        for i in 0..people.len() {
+            if people[i].thread == NOBODY { continue }
+            let from = Spot { x: before[i].x, z: before[i].z, heading: 0.0 }
+            let to = Spot { x: people[i].spot.x, z: people[i].spot.z, heading: 0.0 }
+            assert !link_crosses_wall(from, to, all_walls1)
+        }
+        let got = errand_arrivals(people, b1, errands)
+        let count = 0u64
+        for i in 0..6 { if got[i] { count += 1 } }
+        if count == 6 { all = true; break }
+    }
+    assert all
+    for i in 0..6 {
+        assert goal_of(errands, i.to_u32()) == Goal.Meeting { room: 0, place: i.to_u32() }
+        let at = meeting_place_at(b1, 0, i.to_u32())
+        assert at_spot(people[i].spot, at.spot)
+        if at.is_seat { assert people[i].seated == 1.0 }
+    }
+    let shrink2: Vec<Member> = []
+    for i in 0..6 { shrink2.push(members[i].clone()) }
+    for i in 0..8u32 { shrink2.push(member("boss$i", "p0", "l0", true)) }
+    let old_spots2 = snapshot_spots(people)
+    admit(mut people, shrink2, 9)
+    let b2 = building_of(people)
+    assert b2.width < b1.width
+    let ways2 = ways(b2)
+    let all_walls2 = walls(b2)
+    for i in 0..people.len() {
+        if people[i].thread == NOBODY { continue }
+        let p = people[i]
+        let old = old_spots2[i]
+        assert spot_on_ways(ways2, p.spot)
+        let before_closed = closed_room_at(b1, old)
+        let after_closed = closed_room_at(b2, p.spot)
+        if after_closed is .Some(number) {
+            assert before_closed is .Some(old_number) && old_number == number
+        }
+        let old_inside = old.x >= 0.0 && old.x <= b2.width.to_f32() && old.z >= 0.0 && old.z <= b2.depth.to_f32()
+        if after_closed is .None && old_inside && closed_room_at(b2, old) is .None {
+            assert !link_crosses_wall(old, p.spot, all_walls2)
+        }
+    }
+    for i in 0..6 {
+        assert goal_of(errands, i.to_u32()) == Goal.Meeting { room: 0, place: i.to_u32() }
+        let at = meeting_place_at(b2, 0, i.to_u32())
+        assert at_spot(people[i].spot, at.spot)
+        if at.is_seat { assert people[i].seated == 1.0 }
+    }
+    let back = false
+    for _ in 0..12000 {
+        let before = snapshot_spots(people)
+        step_office(mut runner, mut people, b2, mut errands, 0.05)
+        for i in 0..people.len() {
+            if people[i].thread == NOBODY { continue }
+            let from = Spot { x: before[i].x, z: before[i].z, heading: 0.0 }
+            let to = Spot { x: people[i].spot.x, z: people[i].spot.z, heading: 0.0 }
+            assert !link_crosses_wall(from, to, all_walls2)
+        }
+        let everyone = true
+        for i in 0..6 {
+            let p = people[i]
+            if goal_of(errands, i.to_u32()) != Goal.Own || !at_spot(p.spot, own_desk(b2, p)) || p.seated != 1.0 {
+                everyone = false
+            }
+        }
+        if everyone { back = true; break }
+        let still_meeting = false
+        for i in 0..6 {
+            if goal_of(errands, i.to_u32()) != Goal.Own { still_meeting = true }
+        }
+        if !still_meeting {
+            let every = true
+            for i in 0..6 {
+                let p = people[i]
+                if !at_spot(p.spot, own_desk(b2, p)) || p.seated != 1.0 { every = false }
+            }
+            if every { back = true; break }
+        }
+    }
+    assert back
+}

@@ -279,6 +279,14 @@ priv fn put_sign(mut out: Vec<Vertex>, b: Building, island: u64, n: u64, written
     put_block(mut out, Stance { x: s.x, z: s.z, sin: 0.0, cos: 1.0 }, -0.006, -0.006, top * UNIT, vec3(0.012, (WALL_HEIGHT - top) * UNIT, 0.012), FRAME_COLOR)
 }
 
+priv fn glass_wall_depth(w: Wall) -> f32 {
+    let ahead = camera_ahead()
+    let x = w.x + if w.along_x { w.length * 0.5 } else { 0.0 }
+    let y = GLASS_HEIGHT * UNIT * 0.5
+    let z = w.z + if w.along_x { 0.0 } else { w.length * 0.5 }
+    x * ahead.x + y * ahead.y + z * ahead.z
+}
+
 /// The building without its people. The text of `signs[n]` takes `written[n]` texels.
 pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furniture {
     let out = Furniture { solid: [], glass: [] }
@@ -290,13 +298,24 @@ pub fn furnish(kit: Kit, b: Building, signs: [Sign], written: Vec<f32>) -> Furni
     put_floor(mut out.solid, b)
     put_left_wall(mut out.solid, kit, b)
     let origin = corner_stance(b, 0, 0)
+    let glass_walls: Vec<Wall> = []
     for w in walls(b) {
-        if w.glass {
-            if !w.along_x && w.z == 0.0 {
-                put_glass(mut out, origin, w.x, 0.04, w.length - 0.04, w.along_x)
-            } else {
-                put_glass(mut out, origin, w.x, w.z, w.length, w.along_x)
-            }
+        if !w.glass { continue }
+        let depth = glass_wall_depth(w)
+        let at = glass_walls.len()
+        glass_walls.push(w)
+        let i = at
+        while i > 0 && glass_wall_depth(glass_walls[i - 1]) < depth {
+            glass_walls[i] = glass_walls[i - 1]
+            i -= 1
+        }
+        glass_walls[i] = w
+    }
+    for w in glass_walls {
+        if !w.along_x && w.z == 0.0 {
+            put_glass(mut out, origin, w.x, 0.04, w.length - 0.04, w.along_x)
+        } else {
+            put_glass(mut out, origin, w.x, w.z, w.length, w.along_x)
         }
     }
     for r in b.rooms {
@@ -366,5 +385,62 @@ test "islands next to each other never share a rug shade" {
                 assert std.f32.abs(its_shade - shade) > 0.2
             }
         }
+    }
+}
+
+priv fn glass_depths(f: Furniture) -> Vec<f32> {
+    let ahead = camera_ahead()
+    let out: Vec<f32> = []
+    let i = 0u64
+    while i + 5 < f.glass.len() {
+        let x: f32 = 0.0
+        let y: f32 = 0.0
+        let z: f32 = 0.0
+        for k in 0..6 {
+            let v = f.glass[i + k]
+            x += v.x / 6.0
+            y += v.y / 6.0
+            z += v.z / 6.0
+        }
+        out.push(x * ahead.x + y * ahead.y + z * ahead.z)
+        i += 6
+    }
+    out
+}
+
+test "glass panes are drawn from far to near whatever the order of the rooms" {
+    let corner = Corner {
+        at: vec3(0.0, 0.0, 0.0), normal: vec3(0.0, 1.0, 0.0), color: vec3(1.0, 1.0, 1.0),
+    }
+    let kit = Kit {
+        desk: one_corner_model(corner), chair: one_corner_model(corner), screen: one_corner_model(corner),
+        keyboard: one_corner_model(corner), mouse: one_corner_model(corner), wall: one_corner_model(corner),
+        window: one_corner_model(corner), doorway: one_corner_model(corner), open_bookcase: one_corner_model(corner),
+        closed_bookcase: one_corner_model(corner), books: one_corner_model(corner), plant: one_corner_model(corner),
+        cabinet: one_corner_model(corner), coffee_machine: one_corner_model(corner), low_bookcase: one_corner_model(corner),
+        laptop: one_corner_model(corner), lamp: one_corner_model(corner), rug: one_corner_model(corner),
+        sofa: one_corner_model(corner), armchair: one_corner_model(corner),
+    }
+    let places = [
+        Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false },
+        Place { room: 2, island: 0, seat: 0, office: true },
+        Place { room: 3, island: 0, seat: 0, office: true },
+    ]
+    let b = building_for(places, 0)
+    let depths = glass_depths(furnish(kit, b, [], []))
+    assert depths.len() >= 4
+    for i in 1..depths.len() {
+        assert depths[i - 1] >= depths[i] - 0.0001
+    }
+    let rooms = b.rooms.clone()
+    let last = rooms.len() - 1
+    let swapped = rooms.clone()
+    swapped[last] = rooms[last - 1].clone()
+    swapped[last - 1] = rooms[last].clone()
+    let other = Building { rooms: swapped, width: b.width, depth: b.depth }
+    let other_depths = glass_depths(furnish(kit, other, [], []))
+    assert other_depths.len() == depths.len()
+    for i in 1..other_depths.len() {
+        assert other_depths[i - 1] >= other_depths[i] - 0.0001
     }
 }

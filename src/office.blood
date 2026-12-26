@@ -509,28 +509,52 @@ priv fn admit_shifted_open(before: Building, after: Building, spot: Spot) -> Spo
     admit_shifted_open_ways(before, after, ways(after), spot)
 }
 
+priv fn admit_shifted_break_ways(before: Building, after: Building, after_ways: Ways, spot: Spot) -> Spot {
+    let old_r = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
+    let new_r = after.rooms[room_index(after, BREAK_ROOM_NUMBER)]
+    let shifted = admit_room_shift(spot, old_r, new_r)
+    let in_break = match room_at(after, shifted) {
+        .Some(number) => number == BREAK_ROOM_NUMBER,
+        .None => false,
+    }
+    if in_break && spot_on_ways(after_ways, shifted) { return shifted }
+    let hit = nearest_way_point(after, after_ways, shifted, .Some(BREAK_ROOM_NUMBER))
+    admit_moved(spot, hit.x, hit.z)
+}
+
 priv fn admit_shifted_open_ways(before: Building, after: Building, after_ways: Ways, spot: Spot) -> Spot {
-    if spot_on_ways(after_ways, spot) { return spot }
     let eps: f32 = 0.005
     let old_open = before.rooms[room_index(before, OPEN_SPACE_ROOM_NUMBER)]
     let new_open = after.rooms[room_index(after, OPEN_SPACE_ROOM_NUMBER)]
     let old_passage_x = (old_open.left + old_open.width).to_f32() + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
     let new_passage_x = (new_open.left + new_open.width).to_f32() + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
-    let old_row0 = old_open.far.to_f32() + row(old_open, 0)
-    let new_row0 = new_open.far.to_f32() + row(new_open, 0)
-    let old_last = old_open.far.to_f32() + row(old_open, old_open.lines.len())
-    let new_last = new_open.far.to_f32() + row(new_open, new_open.lines.len())
+    let old_row0 = old_open.far.to_f32() + walkway_z(old_open, 0)
+    let new_row0 = new_open.far.to_f32() + walkway_z(new_open, 0)
+    let old_last = old_open.far.to_f32() + walkway_z(old_open, old_open.lines.len())
+    let new_last = new_open.far.to_f32() + walkway_z(new_open, new_open.lines.len())
+    if spot_on_ways(after_ways, spot) && closed_room_at(after, spot) is .None { return spot }
     for m in 0..MEETING_ROOMS {
         let old_r = before.rooms[room_index(before, meeting_room_number(m))]
         let new_r = after.rooms[room_index(after, meeting_room_number(m))]
         let old_door_z = old_r.far.to_f32() + MEETING_DOOR_Z
         let old_left = old_r.left.to_f32()
         if std.f32.abs(spot.z - old_door_z) < eps && spot.x >= old_passage_x - eps && spot.x <= old_left + eps {
-            return Spot {
+            let moved = Spot {
                 x: spot.x + (new_r.left.to_f32() - old_left),
                 z: spot.z + (new_r.far.to_f32() - old_r.far.to_f32()),
                 heading: spot.heading,
             }
+            if closed_room_at(after, moved) is .None { return moved }
+        }
+    }
+    for n in 0..old_open.lines.len() + 1 {
+        let old_z = old_open.far.to_f32() + walkway_z(old_open, n)
+        if std.f32.abs(spot.z - old_z) < eps {
+            let new_n = std.num.min(n, new_open.lines.len())
+            let new_z = new_open.far.to_f32() + walkway_z(new_open, new_n)
+            let x = std.f32.clamp(spot.x, 0.5, new_passage_x)
+            let moved = Spot { x: x, z: new_z, heading: spot.heading }
+            if closed_room_at(after, moved) is .None { return moved }
         }
     }
     if std.f32.abs(spot.x - old_passage_x) < eps && spot.z >= old_row0 - eps && spot.z <= old_last + eps {
@@ -541,11 +565,8 @@ priv fn admit_shifted_open_ways(before: Building, after: Building, after_ways: W
             new_open.far.to_f32() - old_open.far.to_f32()
         }
         let z = std.f32.clamp(spot.z + z_shift, new_row0, new_last)
-        return admit_moved(spot, new_passage_x, z)
-    }
-    if std.f32.abs(spot.z - old_row0) < eps {
-        let x = std.f32.clamp(spot.x, 0.5, new_passage_x)
-        return admit_moved(spot, x, new_row0)
+        let moved = admit_moved(spot, new_passage_x, z)
+        if closed_room_at(after, moved) is .None { return moved }
     }
     spot
 }
@@ -817,16 +838,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                 }
             } else if number == BREAK_ROOM_NUMBER {
                 if building_changed || slot_changed {
-                    let old_r = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
-                    let new_r = after.rooms[room_index(after, BREAK_ROOM_NUMBER)]
-                    let shifted = admit_room_shift(old_spot, old_r, new_r)
-                    if spot_on_ways(after_ways, shifted) {
-                        moved = shifted
-                    } else {
-                        let hit = nearest_way_point(after, after_ways, shifted, .None)
-                        moved = admit_moved(old_spot, hit.x, hit.z)
-                    }
-
+                    moved = admit_shifted_break_ways(before, after, after_ways, old_spot)
                     if people[i].seated > 0.0 && !at_spot(moved, old_spot) &&
                         !at_spot(moved, break_place(after, people[i].break_slot).spot) {
                         people[i].seated = 0.0
@@ -880,7 +892,7 @@ pub fn admit(mut people: [Person], members: [Member], seed: u32) {
                 moved = Spot { x: old_spot.x, z: old_spot.z + new_door.z - old_door.z, heading: old_spot.heading }
             } else {
                 let shifted = admit_shifted_open_ways(before, after, after_ways, old_spot)
-                if spot_on_ways(after_ways, shifted) {
+                if spot_on_ways(after_ways, shifted) && closed_room_at(after, shifted) is .None {
                     moved = admit_moved(old_spot, shifted.x, shifted.z)
                 } else {
                     let hit = nearest_way_point(after, after_ways, shifted, .None)
@@ -1559,11 +1571,12 @@ priv fn check_kept(
                     assert spot_inside(after, BREAK_ROOM_NUMBER, p.spot)
                 }
             } else if has_room(after, number) {
+                let old_r = before.rooms[room_index(before, number)]
+                let new_r = after.rooms[room_index(after, number)]
+                let shifted = admit_room_shift(old_spot, old_r, new_r)
                 if p.seated > 0.0 && p.place == old_place {
                     assert at_spot(p.spot, own_desk(after, p))
-                } else if spot_inside(after, number, p.spot) {
-                    let old_r = before.rooms[room_index(before, number)]
-                    let new_r = after.rooms[room_index(after, number)]
+                } else if spot_inside(after, number, p.spot) && spot_inside(after, number, shifted) {
                     let old_x = old_spot.x - old_r.left.to_f32()
                     let old_z = old_spot.z - old_r.far.to_f32()
                     let new_x = p.spot.x - new_r.left.to_f32()

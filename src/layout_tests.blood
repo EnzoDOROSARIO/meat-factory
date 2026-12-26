@@ -44,19 +44,23 @@ priv fn layout_wall_on_office(w: Wall, r: Room) -> bool {
     side || door || top
 }
 
-priv fn layout_wall_on_meeting(w: Wall, r: Room, b: Building) -> bool {
+priv fn layout_wall_on_meeting(w: Wall, r: Room) -> bool {
     let left = r.left.to_f32()
     let far = r.far.to_f32()
     let right = left + r.width.to_f32()
     let near = far + r.depth.to_f32()
+    let width = r.width.to_f32()
+    let depth = r.depth.to_f32()
     let eps: f32 = 0.001
-    let side = !r.office && !w.along_x && w.glass &&
-        ((std.f32.abs(w.x - left) < eps) || (std.f32.abs(w.x - right) < eps)) &&
-        w.z >= far - eps && w.z + w.length <= near + eps
-    let end_wall = !r.office && w.along_x && w.x >= left - eps && w.x + w.length <= right + eps &&
-        ((std.f32.abs(w.z - far) < eps && w.glass) ||
-            (std.f32.abs(w.z - near) < eps && (w.glass || std.f32.abs(w.z - b.depth.to_f32()) < eps)))
-    side || end_wall
+    !r.office && w.glass && (
+        (w.along_x && std.f32.abs(w.x - left) < eps && std.f32.abs(w.length - width) < eps &&
+            (std.f32.abs(w.z - far) < eps || std.f32.abs(w.z - near) < eps)) ||
+        (!w.along_x &&
+            ((std.f32.abs(w.x - right) < eps && std.f32.abs(w.z - far) < eps &&
+                std.f32.abs(w.length - depth) < eps) ||
+                (std.f32.abs(w.x - left) < eps && std.f32.abs(w.z - (far + MEETING_DOOR_WIDTH)) < eps &&
+                    std.f32.abs(w.length - (depth - MEETING_DOOR_WIDTH)) < eps)))
+    )
 }
 
 priv fn layout_check_structure(b: Building) {
@@ -138,7 +142,7 @@ priv fn layout_check_structure(b: Building) {
         let on_office = false
         for r in offices { if layout_wall_on_office(w, r) { on_office = true } }
         let on_meeting = false
-        for r in meetings { if layout_wall_on_meeting(w, r, b) { on_meeting = true } }
+        for r in meetings { if layout_wall_on_meeting(w, r) { on_meeting = true } }
         assert on_building || on_office || on_meeting
         if w.along_x && w.x == 0.0 && w.z == 0.0 && std.f32.abs(w.length - b.width.to_f32()) < 0.001 {
             far_walls += 1
@@ -160,6 +164,36 @@ priv fn layout_check_structure(b: Building) {
         }
     }
     assert far_walls == 1
+    for i in 0..MEETING_ROOMS {
+        let r = b.rooms[room_index(b, meeting_room_number(i))]
+        let left = r.left.to_f32()
+        let far = r.far.to_f32()
+        let right = left + r.width.to_f32()
+        let near = far + r.depth.to_f32()
+        let width = r.width.to_f32()
+        let depth = r.depth.to_f32()
+        let eps: f32 = 0.001
+        let far_count = 0u64
+        let near_count = 0u64
+        let right_count = 0u64
+        let left_count = 0u64
+        for w in all {
+            if w.glass && w.along_x && std.f32.abs(w.x - left) < eps && std.f32.abs(w.length - width) < eps {
+                if std.f32.abs(w.z - far) < eps { far_count += 1 }
+                if std.f32.abs(w.z - near) < eps { near_count += 1 }
+            }
+            if w.glass && !w.along_x && std.f32.abs(w.x - right) < eps && std.f32.abs(w.z - far) < eps &&
+                std.f32.abs(w.length - depth) < eps {
+                right_count += 1
+            }
+            if w.glass && !w.along_x && std.f32.abs(w.x - left) < eps &&
+                std.f32.abs(w.z - (far + MEETING_DOOR_WIDTH)) < eps &&
+                std.f32.abs(w.length - (depth - MEETING_DOOR_WIDTH)) < eps {
+                left_count += 1
+            }
+        }
+        assert far_count == 1 && near_count == 1 && right_count == 1 && left_count == 1
+    }
 }
 
 priv fn layout_check_furniture(b: Building, w: Ways) {
@@ -606,7 +640,10 @@ test "people in the break area do not jump when a thread is unpinned" {
             heading: old.heading,
         }
         assert spot_on_ways(ways(after), p.spot)
-        assert !link_crosses_wall(shifted, p.spot, all_after)
+        assert closed_room_at(after, p.spot) is .None
+        if closed_room_at(after, shifted) is .None {
+            assert !link_crosses_wall(shifted, p.spot, all_after)
+        }
         layout_not_in_office(after, p)
         layout_not_in_wall(after, p.spot)
     }

@@ -563,3 +563,241 @@ test "a walker and a seated person of the last break group stay near when column
     assert at_spot(people[seated].spot, seated_target) && people[seated].seated == 1.0
     assert at_spot(people[walker].spot, walker_target)
 }
+
+priv fn test_closed_room_at(b: Building, spot: Spot) -> Option<u32> {
+    match room_at(b, spot) {
+        .Some(number) => {
+            let r = b.rooms[room_index(b, number)]
+            if r.office || is_meeting_room(number) { .Some(number) } else { .None }
+        }
+        .None => .None,
+    }
+}
+
+priv fn five_one_person_teams() -> Vec<Member> {
+    let members: Vec<Member> = []
+    for i in 0..5 { members.push(member("t$i", "p$i", "t$i", true)) }
+    members
+}
+
+test "an old passage point does not land in a meeting room when the plan changes" {
+    for start in [Spot { x: 9.5, z: 7.5, heading: 0.0 }, Spot { x: 9.75, z: 7.5, heading: 0.0 }] {
+        let people = admit_people(20)
+        let members = five_one_person_teams()
+        admit(mut people, members.clone(), 7)
+        let before = building_of(people)
+        assert before.width == 14 && before.depth == 10
+        let idx = slot_of(people, "t0")
+        people[idx].spot = start
+        people[idx].goal = start
+        people[idx].corner = start
+        people[idx].seated = 0.0
+        let after_members: Vec<Member> = []
+        for i in 0..4 { after_members.push(members[i].clone()) }
+        after_members.push(pinned("t4", true))
+        admit(mut people, after_members, 8)
+        let after = building_of(people)
+        assert after.width == 11 && after.depth == 10
+        assert test_closed_room_at(after, people[idx].spot) is .None
+        assert spot_on_ways(ways(after), people[idx].spot)
+    }
+    let places: Vec<Place> = []
+    for island in 0..5u32 {
+        places.push(Place { room: OPEN_SPACE_ROOM_NUMBER, island: island, seat: 0, office: false })
+    }
+    let before = building_for(places, 0)
+    assert before.width == 14 && before.depth == 10
+    let after = building_for(
+        [Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }], 32,
+    )
+    assert after.width == 11 && after.depth == 13
+    let old = Spot { x: 9.5, z: 7.5, heading: 0.0 }
+    assert room_at(before, old) is .None
+    assert spot_on_ways(ways(before), old)
+    let shifted = admit_shifted_open_ways(before, after, ways(after), old)
+    assert test_closed_room_at(after, shifted) is .None
+    assert spot_on_ways(ways(after), shifted)
+}
+
+test "an old later open row moves to the new row instead of a meeting room" {
+    let people = admit_people(20)
+    let members = five_one_person_teams()
+    admit(mut people, members.clone(), 7)
+    let before = building_of(people)
+    assert before.width == 14 && before.depth == 10
+    let idx = slot_of(people, "t0")
+    let old = Spot { x: 9.25, z: 5.5, heading: 0.0 }
+    people[idx].spot = old
+    people[idx].goal = old
+    people[idx].corner = old
+    people[idx].seated = 0.0
+    let after_members: Vec<Member> = []
+    for i in 0..4 { after_members.push(members[i].clone()) }
+    after_members.push(pinned("t4", true))
+    admit(mut people, after_members, 8)
+    let after = building_of(people)
+    assert after.width == 11 && after.depth == 10
+    assert test_closed_room_at(after, people[idx].spot) is .None
+    assert at_spot(people[idx].spot, Spot { x: 6.5, z: 5.5, heading: 0.0 })
+    assert spot_on_ways(ways(after), people[idx].spot)
+}
+
+test "a walker in the break area stays in it when the building shrinks" {
+    let people = admit_people(40)
+    let members: Vec<Member> = []
+    for i in 0..32 { members.push(member("i$i", "p", "team", false)) }
+    admit(mut people, members.clone(), 7)
+    let b0 = building_of(people)
+    let idx = slot_of(people, "i0")
+    let at = Spot { x: 8.0, z: 4.4, heading: 0.0 }
+    people[idx].spot = at
+    people[idx].goal = at
+    people[idx].corner = at
+    people[idx].has_corner = true
+    people[idx].goal_kind = GOAL_STROLL
+    people[idx].errand = Goal.Own
+    people[idx].seated = 0.0
+    people[idx].gait = 0.0
+    people[idx].seconds_until_move = 1000.0
+    assert room_at(b0, at) is .Some(BREAK_ROOM_NUMBER)
+    assert spot_on_ways(ways(b0), at)
+    let stay: Vec<Member> = [members[0].clone()]
+    admit(mut people, stay.clone(), 8)
+    let leaving = building_of(people)
+    let runner = test_step()
+    for _ in 0..6000 {
+        step_people_test(mut runner, mut people, leaving, 0.05)
+        let any = false
+        for p in people { if p.thread != NOBODY && p.leaving && !p.gone { any = true } }
+        if !any { break }
+    }
+    admit(mut people, stay, 9)
+    let b1 = building_of(people)
+    assert b1.width == 11 && b1.depth == 10
+    let now = people[idx]
+    assert room_at(b1, now.spot) is .Some(BREAK_ROOM_NUMBER)
+    assert spot_on_ways(ways(b1), now.spot)
+}
+
+test "a walker and a seated person of the last break group stay in the break room when the building shrinks a lot" {
+    let people = admit_people(80)
+    let members: Vec<Member> = []
+    for i in 0..64 { members.push(member("i$i", "p$i", "i$i", false)) }
+    admit(mut people, members.clone(), 7)
+    let b0 = building_of(people)
+    let r0 = b0.rooms[room_index(b0, BREAK_ROOM_NUMBER)]
+    let last_group = break_layout(r0).groups - 1
+    let walker = 80u64
+    let seated = 80u64
+    for i in 0..people.len() {
+        if people[i].thread == NOBODY { continue }
+        if people[i].break_slot.to_u64() / BREAK_PER_GROUP != last_group { continue }
+        if people[i].seated == 1.0 && seated == 80 { seated = i }
+        if people[i].seated == 0.0 && walker == 80 { walker = i }
+    }
+    assert walker < 80 && seated < 80
+    let regrouped: Vec<Member> = []
+    for i in 0..64 { regrouped.push(member("i$i", "p", "i0", false)) }
+    admit(mut people, regrouped, 8)
+    let b1 = building_of(people)
+    assert break_layout(b1.rooms[room_index(b1, BREAK_ROOM_NUMBER)]).columns < break_layout(r0).columns
+    let now_walker = people[walker]
+    let now_seated = people[seated]
+    assert spot_on_ways(ways(b1), now_walker.spot) && room_at(b1, now_walker.spot) is .Some(BREAK_ROOM_NUMBER)
+    assert spot_on_ways(ways(b1), now_seated.spot) && room_at(b1, now_seated.spot) is .Some(BREAK_ROOM_NUMBER)
+    let runner = test_step()
+    let walker_target = break_place(b1, now_walker.break_slot).spot
+    let seated_target = break_place(b1, now_seated.break_slot).spot
+    for _ in 0..3000 {
+        step_people_test(mut runner, mut people, b1, 0.05)
+        if at_spot(people[walker].spot, walker_target) && at_spot(people[seated].spot, seated_target) &&
+            people[seated].seated == 1.0 { break }
+    }
+    assert at_spot(people[seated].spot, seated_target) && people[seated].seated == 1.0
+    assert at_spot(people[walker].spot, walker_target)
+}
+
+test "after a plan change nobody lands in a closed room they were not in before" {
+    let pins: [u64; 4] = [0, 1, 5, 12]
+    let idles: [u64; 6] = [0, 1, 9, 17, 32, 64]
+    let island_counts: [u64; 5] = [1, 2, 5, 10, 20]
+    let plans: Vec<Building> = []
+    for pinned in pins {
+        for idle in idles {
+            for islands in island_counts {
+                let places: Vec<Place> = []
+                for island in 0..islands {
+                    places.push(Place {
+                        room: OPEN_SPACE_ROOM_NUMBER, island: island.to_u32(), seat: 0, office: false,
+                    })
+                }
+                for n in 0..pinned {
+                    places.push(Place { room: 2 + n.to_u32(), island: 0, seat: 0, office: true })
+                }
+                plans.push(building_for(places, idle))
+            }
+        }
+    }
+    for k in 0..plans.len() {
+        let before = plans[k]
+        let after_indices: Vec<u64> = []
+        if k + 1 < plans.len() { after_indices.push(k + 1) }
+        if k > 0 { after_indices.push(k - 1) }
+        for next in after_indices {
+            let after = plans[next]
+            let after_ways = ways(after)
+            let open = before.rooms[0]
+            let spots: Vec<Spot> = []
+            for n in 0..open.lines.len() + 1 {
+                spots.push(Spot {
+                    x: open.width.to_f32() + 0.25, z: open.far.to_f32() + walkway_z(open, n), heading: 0.0,
+                })
+            }
+            let passage_x = (open.left + open.width).to_f32() + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
+            let row0 = open.far.to_f32() + walkway_z(open, 0)
+            let last = open.far.to_f32() + walkway_z(open, open.lines.len())
+            spots.push(Spot { x: passage_x, z: (row0 + last) * 0.5, heading: 0.0 })
+            for m in 0..MEETING_ROOMS {
+                let r = before.rooms[room_index(before, meeting_room_number(m))]
+                spots.push(Spot {
+                    x: r.left.to_f32(), z: r.far.to_f32() + MEETING_DOOR_Z, heading: 0.0,
+                })
+            }
+            spots.push(break_place(before, 0).walkway_point)
+            let br = before.rooms[room_index(before, BREAK_ROOM_NUMBER)]
+            if br.depth > OFFICE_SIZE && br.left > 0 {
+                spots.push(Spot { x: 0.5, z: OFFICE_SIZE.to_f32() + FAR_ROW, heading: 0.0 })
+            }
+            for spot in spots {
+                assert spot_on_ways(ways(before), spot)
+                let old_room = room_at(before, spot)
+                let moved = match old_room {
+                    .Some(number) => {
+                        if number == BREAK_ROOM_NUMBER {
+                            admit_shifted_break_ways(before, after, after_ways, spot)
+                        } else {
+                            let old_r = before.rooms[room_index(before, number)]
+                            let new_r = after.rooms[room_index(after, number)]
+                            admit_room_shift(spot, old_r, new_r)
+                        }
+                    }
+                    .None => {
+                        let shifted = admit_shifted_open_ways(before, after, after_ways, spot)
+                        if spot_on_ways(after_ways, shifted) && closed_room_at(after, shifted) is .None {
+                            shifted
+                        } else {
+                            let hit = nearest_way_point(after, after_ways, shifted, .None)
+                            admit_moved(spot, hit.x, hit.z)
+                        }
+                    }
+                }
+                assert spot_on_ways(after_ways, moved)
+                let after_closed = closed_room_at(after, moved)
+                if after_closed is .Some(number) {
+                    let before_closed = closed_room_at(before, spot)
+                    assert before_closed is .Some(old_number) && old_number == number
+                }
+            }
+        }
+    }
+}

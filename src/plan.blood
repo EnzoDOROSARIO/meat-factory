@@ -336,6 +336,17 @@ pub fn room_at(b: Building, spot: Spot) -> Option<u32> {
     .None
 }
 
+pub fn closed_room_at(b: Building, spot: Spot) -> Option<u32> {
+    let eps: f32 = 0.001
+    for r in b.rooms {
+        if !r.office && !is_meeting_room(r.number) { continue }
+        let inside_x = spot.x >= r.left.to_f32() - eps && spot.x <= (r.left + r.width).to_f32() + eps
+        let inside_z = spot.z >= r.far.to_f32() - eps && spot.z <= (r.far + r.depth).to_f32() + eps
+        if inside_x && inside_z { return .Some(r.number) }
+    }
+    .None
+}
+
 /// The whole building with its porch, as a box centred on the origin, in metres: width, height, depth.
 pub fn size(b: Building) -> Vec3 {
     vec3((b.width.to_f32() + PORCH_DEPTH) * UNIT, WALL_HEIGHT * UNIT, b.depth.to_f32() * UNIT)
@@ -353,9 +364,7 @@ priv fn left_aisle(r: Room, column: u64) -> f32 { aisle(r, column * 2) }
 
 priv fn right_aisle(r: Room, column: u64) -> f32 { aisle(r, column * 2 + 1) }
 
-/// The rows go along x, from the first to the last aisle: row 0 is before the first line of islands, then there is one
-/// after every line. The last one is at the room's near edge.
-pub fn row(r: Room, n: u64) -> f32 {
+pub fn walkway_z(r: Room, n: u64) -> f32 {
     if n == 0 { return FAR_ROW }
     if n == r.lines.len() { return r.depth.to_f32() - 0.5 }
     line_start(r, n) - 0.5
@@ -437,7 +446,7 @@ pub fn walls(b: Building) -> Vec<Wall> {
         let depth = r.depth.to_f32()
         if r.number == BREAK_ROOM_NUMBER { continue }
         if is_meeting_room(r.number) {
-            add_meeting_walls(mut out, b, r)
+            add_meeting_walls(mut out, r)
             continue
         }
         if !r.office { continue }
@@ -455,7 +464,7 @@ pub fn walls(b: Building) -> Vec<Wall> {
     out
 }
 
-priv fn add_meeting_walls(mut out: Vec<Wall>, b: Building, r: Room) {
+priv fn add_meeting_walls(mut out: Vec<Wall>, r: Room) {
     let left = r.left.to_f32()
     let far = r.far.to_f32()
     let width = r.width.to_f32()
@@ -466,9 +475,7 @@ priv fn add_meeting_walls(mut out: Vec<Wall>, b: Building, r: Room) {
     add_wall(mut out, left, door_end, far + depth - door_end, false, true)
     if r.far > 0 { add_wall(mut out, left, far, width, true, true) }
     add_wall(mut out, left + width, far, depth, false, true)
-    add_wall(
-        mut out, left, far + depth, width, true, r.far + r.depth < b.depth,
-    )
+    add_wall(mut out, left, far + depth, width, true, true)
 }
 
 priv fn add_wall(mut out: Vec<Wall>, x: f32, z: f32, length: f32, along_x: bool, glass: bool) {
@@ -486,8 +493,8 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
     let extras: Vec<Spot> = []
     let open = b.rooms[0]
     let open_far = open.far.to_f32()
-    let open_row0 = open_far + row(open, 0)
-    let open_last = open_far + row(open, open.lines.len())
+    let open_row0 = open_far + walkway_z(open, 0)
+    let open_last = open_far + walkway_z(open, open.lines.len())
     let passage_x = (open.left + open.width).to_f32() + MEETING_PASSAGE_WIDTH.to_f32() * 0.5
     add_line(mut lines, false, LEFT_MARGIN, open_row0, open_last)
     for n in 1..(open.columns * 2) {
@@ -495,7 +502,7 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
     }
     add_line(mut lines, false, passage_x, open_row0, open_last)
     for n in 0..open.lines.len() + 1 {
-        let z = open_far + row(open, n)
+        let z = open_far + walkway_z(open, n)
         let left = if n == 0 { 0.5 } else { LEFT_MARGIN }
         add_line(mut lines, true, z, left, passage_x)
     }
@@ -509,6 +516,7 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
     let office_corridor = OFFICE_SIZE.to_f32() + FAR_ROW
     if br.depth > OFFICE_SIZE && br.left > 0 {
         add_line(mut lines, true, office_corridor, 0.5, spine_x)
+        add_line(mut lines, false, 0.5, office_corridor, open_row0)
     }
     let layout = break_layout(br)
     for n in 0..layout.rows {
@@ -557,10 +565,10 @@ priv fn collect_lines(b: Building) -> (Vec<Line>, Vec<Spot>) {
         if !r.office { continue }
         let door_x = left + LEFT_MARGIN
         let far_end = far + r.depth.to_f32()
-        add_line(mut lines, false, door_x, far + row(r, 0), far_end + FAR_ROW)
-        add_line(mut lines, false, left + r.width.to_f32() - RIGHT_MARGIN, far + row(r, 0), far + row(r, r.lines.len()))
-        add_line(mut lines, true, far + row(r, 0), door_x, left + r.width.to_f32() - RIGHT_MARGIN)
-        add_line(mut lines, true, far + row(r, r.lines.len()), door_x, left + r.width.to_f32() - RIGHT_MARGIN)
+        add_line(mut lines, false, door_x, far + walkway_z(r, 0), far_end + FAR_ROW)
+        add_line(mut lines, false, left + r.width.to_f32() - RIGHT_MARGIN, far + walkway_z(r, 0), far + walkway_z(r, r.lines.len()))
+        add_line(mut lines, true, far + walkway_z(r, 0), door_x, left + r.width.to_f32() - RIGHT_MARGIN)
+        add_line(mut lines, true, far + walkway_z(r, r.lines.len()), door_x, left + r.width.to_f32() - RIGHT_MARGIN)
         let desk = desk_spot(r, 0, 0)
         extras.push(Spot { x: left + desk.x, z: far + desk.z, heading: 0.0 })
         extras.push(Spot { x: door_x, z: far_end, heading: 0.0 })
@@ -1072,7 +1080,7 @@ pub fn nearest_way_point(b: Building, w: Ways, from: Spot, room: Option<u32>) ->
             cx >= r.left.to_f32() - 0.01 && cx <= (r.left + r.width).to_f32() + 0.01 &&
                 cz >= r.far.to_f32() - 0.01 && cz <= (r.far + r.depth).to_f32() + 0.01
         } else {
-            true
+            closed_room_at(b, candidate) is .None
         }
         let clear = if room is .Some(_) { true } else { !link_crosses_wall(from, candidate, all) }
         if allowed && clear {
@@ -1221,7 +1229,7 @@ test "every desk of the open space is somewhere else, beside an aisle" {
             for n in 0..(r.columns * 2) {
                 if spot.x == aisle(r, n) { on_aisle = true }
             }
-            assert on_aisle && spot.z > row(r, 0) && spot.z < row(r, r.lines.len())
+            assert on_aisle && spot.z > walkway_z(r, 0) && spot.z < walkway_z(r, r.lines.len())
             let side: f32 = if seat % 2 == 0 { 0.4 } else { -0.4 }
             let at = (((spot.x + side) * 100.0).to_u64(), (spot.z * 100.0).to_u64())
             assert !taken.contains(at)
@@ -1414,4 +1422,22 @@ test "many idle places widen the building to fit break room columns" {
     assert b.width > 6 && break_layout(r).columns >= 2
     assert r.break_places == MOST_BREAK_PLACES
     assert b.depth < 60
+}
+
+test "the passage before the offices reaches the first open row near the left end" {
+    let places: Vec<Place> = [place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)]
+    for number in 2..14u32 { places.push(place(number, 0, 0, true)) }
+    let b = building_for(places, 60)
+    assert b.rooms[room_index(b, BREAK_ROOM_NUMBER)].depth > OFFICE_SIZE
+    let office = b.rooms[room_index(b, 2)]
+    let door = Spot { x: office.left.to_f32() + LEFT_MARGIN, z: office.far.to_f32() + office.depth.to_f32(), heading: 0.0 }
+    let open = b.rooms[0]
+    let desk = desk_spot(open, 0, 0)
+    let target = Spot { x: open.left.to_f32() + desk.x, z: open.far.to_f32() + desk.z, heading: 0.0 }
+    let net = test_network(b)
+    let start = network_find(net, key_of(door.x, door.z))
+    let goal = network_find(net, key_of(target.x, target.z))
+    assert start != NO_NODE && goal != NO_NODE
+    network_dijkstra(mut net, start)
+    assert net.dist[goal.to_u64()] < 10.0
 }
