@@ -55,11 +55,16 @@ pub fn no_board() -> Board {
 
 pub fn has_columns(board: Board) -> bool { board.shown != 0 }
 
-pub fn board_change_between(from: Board, to: Board) -> BoardChange {
-    if from.shown != to.shown { return BoardChange {} }
-    for i in 0..from.shown.to_u64() {
-        if from.columns[i].state != to.columns[i].state { return BoardChange {} }
+pub fn same_board_columns(a: Board, b: Board) -> bool {
+    if a.shown != b.shown { return false }
+    for i in 0..a.shown.to_u64() {
+        if a.columns[i].state != b.columns[i].state { return false }
     }
+    true
+}
+
+pub fn board_change_between(from: Board, to: Board) -> BoardChange {
+    if !same_board_columns(from, to) { return BoardChange {} }
     let cards: [i32; 5] = [0; 5]
     for i in 0..from.shown.to_u64() {
         let from_column = from.columns[i]

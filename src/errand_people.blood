@@ -69,6 +69,25 @@ priv fn keep_whiteboard_thread(mut errands: Errands, thread: u64) {
     errands.whiteboard_pending_count += 1
 }
 
+pub fn round_board(
+    framed_since_round: bool, latest: Option<Board>, threads: [str], people: [Person],
+    mut board: Board, mut errands: Errands,
+) -> bool {
+    let came_or_went = false
+    let change = BoardChange {}
+    if latest is .Some(next) {
+        came_or_went = has_columns(board) != has_columns(next)
+        if same_board_columns(board, next) {
+            change = board_change_between(board, next)
+        } else {
+            forget_whiteboard_changes(mut errands)
+        }
+        board = next
+    }
+    round_whiteboard_visits(framed_since_round, has_columns(board), change, threads, people, mut errands)
+    came_or_went
+}
+
 priv fn round_whiteboard_visits(
     framed_since_round: bool, whiteboard: bool, change: BoardChange, threads: [str], people: [Person],
     mut errands: Errands,
@@ -97,13 +116,19 @@ priv fn round_whiteboard_visits(
             i += 1
         }
     }
-    let first_slot: Option<u32> = .None
+    let first_active: Option<u32> = .None
+    let first_waiting: Option<u32> = .None
     let first_pending: Option<u64> = .None
     for thread in threads {
         let key = thread_key(thread)
         if errand_slot_key(people, key) is .Some(slot) {
             begin_whiteboard_visit_with_people(mut errands, people, slot)
-            if first_slot is .None { first_slot = .Some(slot) }
+            let at = slot.to_u64()
+            if whiteboard_active(errands, slot.to_u8()) {
+                if first_active is .None { first_active = .Some(slot) }
+            } else if errands.whiteboard[at].state == WHITEBOARD_WAITING {
+                if first_waiting is .None { first_waiting = .Some(slot) }
+            }
         } else {
             keep_whiteboard_thread(mut errands, key)
             if first_pending is .None {
@@ -116,7 +141,8 @@ priv fn round_whiteboard_visits(
             }
         }
     }
-    if first_slot is .Some(slot) {
+    let holder: Option<u32> = if first_active is .Some(slot) { .Some(slot) } else { first_waiting }
+    if holder is .Some(slot) {
         let at = slot.to_u64()
         errands.whiteboard[at].change = add_board_changes(errands.whiteboard[at].change, change)
     } else if first_pending is .Some(key) {

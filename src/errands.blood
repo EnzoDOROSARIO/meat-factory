@@ -147,6 +147,13 @@ priv fn clear_whiteboard_pending(mut errands: Errands) {
     errands.whiteboard_pending_count = 0
 }
 
+priv fn forget_whiteboard_changes(mut errands: Errands) {
+    for i in 0..MAX_PEOPLE {
+        errands.whiteboard[i].change = BoardChange {}
+        errands.whiteboard_pending[i].change = BoardChange {}
+    }
+}
+
 pub fn clear_whiteboard_visits(mut errands: Errands) {
     for i in 0..MAX_PEOPLE { clear_whiteboard_visit(mut errands, i) }
     clear_whiteboard_pending(mut errands)

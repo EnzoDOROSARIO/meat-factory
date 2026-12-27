@@ -669,3 +669,131 @@ test "random rounds and steps keep the wall bounded and equal to the latest boar
         assert board_on_wall(latest, errands) == latest
     }
 }
+
+test "a busy first thread leaves the round change to a free second visitor" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(12)
+    admit(mut people, [
+        member("b", "p", "b", true), member("a", "p", "b", true),
+        member("c", "p", "b", true), member("d", "p", "b", true),
+    ], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let sb = slot_of(people, "b").to_u32()
+    let sc = slot_of(people, "c").to_u32()
+    let sd = slot_of(people, "d").to_u32()
+    let old = bc_board([1, 2, 3, 4, 5])
+    let latest = bc_board([1, 3, 3, 4, 4])
+    let board = old
+    let errands = Errands {}
+    begin(mut errands, sa, [sc, sd])
+    let here: [bool; 256] = [false; 256]
+    here[sa] = true
+    here[sc] = true
+    here[sd] = true
+    step_errands_test(mut errands, 1.0, here)
+    assert errands.rooms[0].phase == ROOM_MEETING
+    let board_came = round_board(
+        true, .Some(latest), ["a", "b"], people, mut board, mut errands,
+    )
+    assert !board_came && board == latest
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WAITING
+    assert errands.whiteboard[sb.to_u64()].state == WHITEBOARD_WALKING
+    assert board_on_wall(latest, errands) == old
+    let shown = false
+    let changes = 0u64
+    let a_visited = false
+    let done = false
+    for _ in 0..16000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        let wall = board_on_wall(latest, errands)
+        let a_state = errands.whiteboard[sa.to_u64()].state
+        let b_state = errands.whiteboard[sb.to_u64()].state
+        if wall != old {
+            if !shown {
+                shown = true
+                changes += 1
+                assert wall == latest && b_state == WHITEBOARD_STAYING
+                assert talking(people, b, errands)[sb.to_u64()]
+            } else {
+                assert wall == latest
+            }
+        } else {
+            assert !shown
+        }
+        if shown && a_state == WHITEBOARD_STAYING { a_visited = true }
+        if bc_home(people, b, errands, sa) && bc_home(people, b, errands, sb) { done = true; break }
+    }
+    assert shown && changes == 1 && a_visited && done
+    assert board_on_wall(latest, errands) == latest
+}
+
+test "a board with other columns forgets held changes but keeps visits and pending threads" {
+    let people = bw_people(8)
+    admit(mut people, [member("a", "p", "a", true)], 7)
+    let sa = slot_of(people, "a").to_u32()
+    let b0 = bc_board([1, 2, 3, 4, 5])
+    let b1 = bc_board([1, 3, 3, 4, 4])
+    let b2 = bc_board([1, 3, 3, 4, 3])
+    let other = bc_partial([1, 2, 3, 4, 5], [false, true, true, false, false])
+    let board = b0
+    let errands = Errands {}
+    assert !round_board(true, .Some(b1), ["a"], people, mut board, mut errands)
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    assert board_on_wall(b1, errands) == b0
+    assert !round_board(true, .Some(b2), ["child"], people, mut board, mut errands)
+    assert errands.whiteboard_pending_count == 1
+    assert errands.whiteboard_pending[0].thread == thread_key("child")
+    assert board_on_wall(b2, errands) == b0
+    let board_came = round_board(true, .Some(other), [], people, mut board, mut errands)
+    assert !board_came && board == other
+    assert board_on_wall(other, errands) == other
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    assert errands.whiteboard[sa.to_u64()].change == BoardChange {}
+    assert errands.whiteboard_pending_count == 1
+    assert errands.whiteboard_pending[0].thread == thread_key("child")
+    assert errands.whiteboard_pending[0].change == BoardChange {}
+}
+
+test "a round without a board keeps the known board and the held change" {
+    let runner = whiteboard_test_step()
+    let people = bw_people(8)
+    admit(mut people, [member("a", "p", "a", true)], 7)
+    let b = building_of(people)
+    let sa = slot_of(people, "a").to_u32()
+    let old = bc_board([1, 2, 3, 4, 5])
+    let latest = bc_board([1, 3, 3, 4, 4])
+    let change = board_change_between(old, latest)
+    let board = old
+    let errands = Errands {}
+    assert !round_board(true, .Some(latest), ["a"], people, mut board, mut errands)
+    assert board == latest
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    assert errands.whiteboard[sa.to_u64()].change == change
+    assert board_on_wall(latest, errands) == old
+    assert !round_board(true, .None, [], people, mut board, mut errands)
+    assert board == latest
+    assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
+    assert errands.whiteboard[sa.to_u64()].change == change
+    assert board_on_wall(latest, errands) == old
+    let shown = false
+    let done = false
+    for _ in 0..4000 {
+        bw_step(mut runner, mut people, b, mut errands, 0.05)
+        let wall = board_on_wall(latest, errands)
+        let state = errands.whiteboard[sa.to_u64()].state
+        if wall != old {
+            if !shown {
+                shown = true
+                assert wall == latest && state == WHITEBOARD_STAYING
+                assert talking(people, b, errands)[sa.to_u64()]
+            } else {
+                assert wall == latest
+            }
+        } else {
+            assert !shown
+        }
+        if bc_home(people, b, errands, sa) { done = true; break }
+    }
+    assert shown && done && board_on_wall(latest, errands) == latest
+}
