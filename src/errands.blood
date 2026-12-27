@@ -10,6 +10,7 @@ pub const VISIT_STAY_SECONDS: f32 = 4.0
 pub const VISIT_WALK_LIMIT_SECONDS: f32 = 60.0
 pub const WHITEBOARD_STAY_SECONDS: f32 = 6.0
 pub const WHITEBOARD_STAY_LIMIT_SECONDS: f32 = 30.0
+pub const WHITEBOARD_CHANGE_SECONDS: f32 = 3.0
 pub const WAIT_AFTER_FIRST_ARRIVAL_SECONDS: f32 = 20.0
 pub const MEETING_LENGTH_SECONDS: f32 = 6.0
 pub const WAITING_ERRAND_LIMIT_SECONDS: f32 = 60.0
@@ -105,6 +106,7 @@ priv struct WhiteboardVisit {
     place: u8 = 0
     time: f32 = 0.0
     stayed: f32 = 0.0
+    change: BoardChange = BoardChange {}
 }
 
 @repr(C)
@@ -112,6 +114,7 @@ priv struct WhiteboardVisit {
 priv struct PendingWhiteboard {
     thread: u64 = 0
     rounds: u8 = 0
+    change: BoardChange = BoardChange {}
 }
 
 priv const WHITEBOARD_PENDING_ROUNDS: u8 = 4
@@ -147,6 +150,15 @@ priv fn clear_whiteboard_pending(mut errands: Errands) {
 pub fn clear_whiteboard_visits(mut errands: Errands) {
     for i in 0..MAX_PEOPLE { clear_whiteboard_visit(mut errands, i) }
     clear_whiteboard_pending(mut errands)
+}
+
+pub fn board_on_wall(board: Board, errands: Errands) -> Board {
+    let held = BoardChange {}
+    for i in 0..MAX_PEOPLE { held = add_board_changes(held, errands.whiteboard[i].change) }
+    for i in 0..errands.whiteboard_pending_count.to_u64() {
+        held = add_board_changes(held, errands.whiteboard_pending[i].change)
+    }
+    board_minus_change(board, held)
 }
 
 priv fn whiteboard_active(errands: Errands, person: u8) -> bool {
@@ -212,8 +224,9 @@ priv fn begin_whiteboard_visit_with_people(mut errands: Errands, people: [Person
 }
 
 priv fn start_whiteboard_walking(mut errands: Errands, person: u64, place: u32) {
+    let change = errands.whiteboard[person].change
     errands.whiteboard[person] = WhiteboardVisit {
-        state: WHITEBOARD_WALKING, place: place.to_u8(), time: 0.0, stayed: 0.0,
+        state: WHITEBOARD_WALKING, place: place.to_u8(), time: 0.0, stayed: 0.0, change: change,
     }
     errands.desks[person] = NO_DESK
     clear_desk_talks_of(mut errands, person.to_u8())
@@ -521,7 +534,8 @@ priv fn start_meeting(mut errands: Errands, room: u64, people: [u8; 16], count: 
         let at = people[i].to_u64()
         let state = errands.whiteboard[at].state
         if state == WHITEBOARD_WALKING {
-            errands.whiteboard[at] = WhiteboardVisit { state: WHITEBOARD_WAITING }
+            let change = errands.whiteboard[at].change
+            errands.whiteboard[at] = WhiteboardVisit { state: WHITEBOARD_WAITING, change: change }
         } else if state == WHITEBOARD_STAYING {
             clear_whiteboard_visit(mut errands, at)
         }
@@ -753,6 +767,9 @@ priv fn step_errands_waiting_with_people(
                 } else {
                     errands.whiteboard[i].time = left
                     errands.whiteboard[i].stayed = stayed
+                    if stayed >= WHITEBOARD_CHANGE_SECONDS {
+                        errands.whiteboard[i].change = BoardChange {}
+                    }
                 }
             }
         }
@@ -1412,7 +1429,7 @@ priv fn check_errands(errands: Errands) {
         let visit = errands.whiteboard[i]
         assert visit.state <= WHITEBOARD_STAYING
         if visit.state == WHITEBOARD_NONE {
-            assert visit.place == 0 && visit.time == 0.0 && visit.stayed == 0.0
+            assert visit.place == 0 && visit.time == 0.0 && visit.stayed == 0.0 && visit.change == BoardChange {}
             continue
         }
         if visit.state == WHITEBOARD_WAITING {
@@ -1430,6 +1447,14 @@ priv fn check_errands(errands: Errands) {
             assert visit.time > 0.0 && visit.stayed < WHITEBOARD_STAY_LIMIT_SECONDS
         }
     }
+    for i in 0..MAX_PEOPLE {
+        let pending = errands.whiteboard_pending[i]
+        if i < errands.whiteboard_pending_count.to_u64() {
+            assert pending.thread != 0
+        } else {
+            assert pending.thread == 0 && pending.rounds == 0 && pending.change == BoardChange {}
+        }
+    }
 }
 test "all zeros mean no errand at all" {
     let e = Errands {}
@@ -1437,8 +1462,12 @@ test "all zeros mean no errand at all" {
         assert goal_of(e, i.to_u32()) == Goal.Own && e.visits[i].state == 0
         assert e.visits[i].target == 0 && e.visits[i].time == 0.0
         assert e.whiteboard[i].state == 0 && e.whiteboard[i].place == 0 &&
-            e.whiteboard[i].time == 0.0 && e.whiteboard[i].stayed == 0.0
+            e.whiteboard[i].time == 0.0 && e.whiteboard[i].stayed == 0.0 &&
+            e.whiteboard[i].change == BoardChange {}
+        assert e.whiteboard_pending[i].thread == 0 && e.whiteboard_pending[i].rounds == 0 &&
+            e.whiteboard_pending[i].change == BoardChange {}
     }
+    assert e.whiteboard_pending_count == 0
     for r in 0..MEETING_ROOMS { assert e.rooms[r].phase == ROOM_FREE && e.rooms[r].count == 0 }
     for i in 0..MAX_WAITING_ERRANDS { assert e.waiting[i].kind == 0 && e.waiting[i].waited == 0.0 }
     assert e.waiting_count == 0
@@ -1868,7 +1897,8 @@ test "leaving and clearing the whiteboard end its visits and free the places" {
     clear_whiteboard_visits(mut e)
     for i in 0..6u64 {
         assert e.whiteboard[i].state == WHITEBOARD_NONE && e.whiteboard[i].place == 0 &&
-            e.whiteboard[i].time == 0.0 && e.whiteboard[i].stayed == 0.0
+            e.whiteboard[i].time == 0.0 && e.whiteboard[i].stayed == 0.0 &&
+            e.whiteboard[i].change == BoardChange {}
     }
     let f = Errands {}
     begin_whiteboard_visit(mut f, 0)

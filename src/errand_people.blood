@@ -70,13 +70,15 @@ priv fn keep_whiteboard_thread(mut errands: Errands, thread: u64) {
 }
 
 priv fn round_whiteboard_visits(
-    framed_since_round: bool, whiteboard: bool, threads: [str], people: [Person], mut errands: Errands,
+    framed_since_round: bool, whiteboard: bool, change: BoardChange, threads: [str], people: [Person],
+    mut errands: Errands,
 ) {
     if !whiteboard {
         clear_whiteboard_visits(mut errands)
         return
     }
     if !framed_since_round {
+        for i in 0..MAX_PEOPLE { errands.whiteboard[i].change = BoardChange {} }
         clear_whiteboard_pending(mut errands)
         return
     }
@@ -86,6 +88,8 @@ priv fn round_whiteboard_visits(
         if errand_slot_key(people, pending.thread) is .Some(slot) {
             remove_whiteboard_pending(mut errands, i)
             begin_whiteboard_visit_with_people(mut errands, people, slot)
+            let at = slot.to_u64()
+            errands.whiteboard[at].change = add_board_changes(errands.whiteboard[at].change, pending.change)
         } else if pending.rounds + 1 >= WHITEBOARD_PENDING_ROUNDS {
             remove_whiteboard_pending(mut errands, i)
         } else {
@@ -93,13 +97,36 @@ priv fn round_whiteboard_visits(
             i += 1
         }
     }
+    let first_slot: Option<u32> = .None
+    let first_pending: Option<u64> = .None
     for thread in threads {
         let key = thread_key(thread)
-        let .Some(slot) = errand_slot_key(people, key) else {
+        if errand_slot_key(people, key) is .Some(slot) {
+            begin_whiteboard_visit_with_people(mut errands, people, slot)
+            if first_slot is .None { first_slot = .Some(slot) }
+        } else {
             keep_whiteboard_thread(mut errands, key)
-            continue
+            if first_pending is .None {
+                for j in 0..errands.whiteboard_pending_count.to_u64() {
+                    if errands.whiteboard_pending[j].thread == key {
+                        first_pending = .Some(key)
+                        break
+                    }
+                }
+            }
         }
-        begin_whiteboard_visit_with_people(mut errands, people, slot)
+    }
+    if first_slot is .Some(slot) {
+        let at = slot.to_u64()
+        errands.whiteboard[at].change = add_board_changes(errands.whiteboard[at].change, change)
+    } else if first_pending is .Some(key) {
+        for i in 0..errands.whiteboard_pending_count.to_u64() {
+            if errands.whiteboard_pending[i].thread == key {
+                errands.whiteboard_pending[i].change =
+                    add_board_changes(errands.whiteboard_pending[i].change, change)
+                break
+            }
+        }
     }
 }
 

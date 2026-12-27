@@ -473,7 +473,7 @@ test "a slot taken by another thread loses the whiteboard visit it had" {
     assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE &&
         errands.whiteboard[sa.to_u64()].place == 0 && goal_of(errands, sa) == Goal.Own
     let fresh = Errands {}
-    round_whiteboard_visits(true, true, ["a"], people, mut fresh)
+    round_whiteboard_visits(true, true, BoardChange {}, ["a"], people, mut fresh)
     for i in 0..MAX_PEOPLE { assert fresh.whiteboard[i].state == WHITEBOARD_NONE }
 }
 
@@ -567,7 +567,7 @@ test "the whiteboard going away on the way, at it, or back leaves everyone walki
             }
             assert far_from_board
         }
-        round_whiteboard_visits(true, false, [], people, mut errands)
+        round_whiteboard_visits(true, false, BoardChange {}, [], people, mut errands)
         assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE
         assert !talking(people, b, errands)[sa.to_u64()]
         let dark = test_step()
@@ -593,16 +593,16 @@ test "the whiteboard round ignores absent and leaving threads, and waits for one
     let people = bw_people(12)
     admit(mut people, [member("a", "p", "a", true)], 7)
     let errands = Errands {}
-    round_whiteboard_visits(true, true, ["ghost", "a-parent"], people, mut errands)
+    round_whiteboard_visits(true, true, BoardChange {}, ["ghost", "a-parent"], people, mut errands)
     for i in 0..MAX_PEOPLE { assert errands.whiteboard[i].state == WHITEBOARD_NONE }
-    round_whiteboard_visits(false, true, ["a"], people, mut errands)
+    round_whiteboard_visits(false, true, BoardChange {}, ["a"], people, mut errands)
     for i in 0..MAX_PEOPLE { assert errands.whiteboard[i].state == WHITEBOARD_NONE }
 
     admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 8)
     let sb = slot_of(people, "b").to_u32()
     let sa = slot_of(people, "a").to_u32()
     assert !people[sb.to_u64()].entered
-    round_whiteboard_visits(true, true, ["b"], people, mut errands)
+    round_whiteboard_visits(true, true, BoardChange {}, ["b"], people, mut errands)
     assert errands.whiteboard[sb.to_u64()].state == WHITEBOARD_WALKING
     let runner = whiteboard_test_step()
     let b = building_of(people)
@@ -636,7 +636,7 @@ test "the whiteboard round ignores absent and leaving threads, and waits for one
 
     admit(mut people, [member("a", "p", "a", true)], 9)
     let leaving = Errands {}
-    round_whiteboard_visits(true, true, ["b"], people, mut leaving)
+    round_whiteboard_visits(true, true, BoardChange {}, ["b"], people, mut leaving)
     for i in 0..MAX_PEOPLE { assert leaving.whiteboard[i].state == WHITEBOARD_NONE }
     assert people[sb.to_u64()].leaving && sa != sb
 }
@@ -739,16 +739,16 @@ test "the whiteboard round starts only with frames, and clears when the whiteboa
     admit(mut people, [member("a", "p", "a", true), member("b", "p", "b", true)], 7)
     let sa = slot_of(people, "a").to_u32()
     let errands = Errands {}
-    round_whiteboard_visits(false, true, ["a"], people, mut errands)
+    round_whiteboard_visits(false, true, BoardChange {}, ["a"], people, mut errands)
     assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_NONE
-    round_whiteboard_visits(true, true, ["a"], people, mut errands)
+    round_whiteboard_visits(true, true, BoardChange {}, ["a"], people, mut errands)
     assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
-    round_whiteboard_visits(true, true, ["a"], people, mut errands)
+    round_whiteboard_visits(true, true, BoardChange {}, ["a"], people, mut errands)
     assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING
-    round_whiteboard_visits(false, true, ["b"], people, mut errands)
+    round_whiteboard_visits(false, true, BoardChange {}, ["b"], people, mut errands)
     assert errands.whiteboard[sa.to_u64()].state == WHITEBOARD_WALKING &&
         errands.whiteboard[slot_of(people, "b")].state == WHITEBOARD_NONE
-    round_whiteboard_visits(true, false, ["a", "b"], people, mut errands)
+    round_whiteboard_visits(true, false, BoardChange {}, ["a", "b"], people, mut errands)
     for i in 0..MAX_PEOPLE { assert errands.whiteboard[i].state == WHITEBOARD_NONE }
 }
 
@@ -870,8 +870,8 @@ test "a board change for a thread not in the office yet waits for its own slot a
     let parent = slot_of(people, "parent").to_u32()
     let other = slot_of(people, "other").to_u32()
     let errands = Errands {}
-    round_whiteboard_visits(true, true, ["child"], people, mut errands)
-    round_whiteboard_visits(true, true, ["child"], people, mut errands)
+    round_whiteboard_visits(true, true, BoardChange {}, ["child"], people, mut errands)
+    round_whiteboard_visits(true, true, BoardChange {}, ["child"], people, mut errands)
     for i in 0..MAX_PEOPLE {
         assert errands.whiteboard[i].state == WHITEBOARD_NONE
     }
@@ -881,7 +881,7 @@ test "a board change for a thread not in the office yet waits for its own slot a
         member("child", "p", "parent", true),
     ], 8)
     let child = slot_of(people, "child").to_u32()
-    round_whiteboard_visits(true, true, [], people, mut errands)
+    round_whiteboard_visits(true, true, BoardChange {}, [], people, mut errands)
     assert errands.whiteboard[child.to_u64()].state == WHITEBOARD_WALKING
     assert errands.whiteboard[parent.to_u64()].state == WHITEBOARD_NONE
     assert errands.whiteboard[other.to_u64()].state == WHITEBOARD_NONE
@@ -910,46 +910,46 @@ test "a board change for a thread not in the office yet waits for its own slot a
 test "kept whiteboard threads expire, clear, and never start after old changes or no frames" {
     let duplicate_people = bw_people(8)
     let duplicate = Errands {}
-    round_whiteboard_visits(true, true, ["dup"], duplicate_people, mut duplicate)
-    round_whiteboard_visits(true, true, ["dup"], duplicate_people, mut duplicate)
+    round_whiteboard_visits(true, true, BoardChange {}, ["dup"], duplicate_people, mut duplicate)
+    round_whiteboard_visits(true, true, BoardChange {}, ["dup"], duplicate_people, mut duplicate)
     admit(mut duplicate_people, [member("dup", "p", "dup", true)], 7)
     let dup = slot_of(duplicate_people, "dup").to_u32()
-    round_whiteboard_visits(true, true, [], duplicate_people, mut duplicate)
+    round_whiteboard_visits(true, true, BoardChange {}, [], duplicate_people, mut duplicate)
     assert duplicate.whiteboard[dup.to_u64()].state == WHITEBOARD_WALKING
 
     let late_people = bw_people(8)
     let late = Errands {}
-    round_whiteboard_visits(true, true, ["late"], late_people, mut late)
-    for _ in 0..5 { round_whiteboard_visits(true, true, [], late_people, mut late) }
+    round_whiteboard_visits(true, true, BoardChange {}, ["late"], late_people, mut late)
+    for _ in 0..5 { round_whiteboard_visits(true, true, BoardChange {}, [], late_people, mut late) }
     admit(mut late_people, [member("late", "p", "late", true)], 7)
     let late_at = slot_of(late_people, "late").to_u32()
-    round_whiteboard_visits(true, true, [], late_people, mut late)
+    round_whiteboard_visits(true, true, BoardChange {}, [], late_people, mut late)
     assert late.whiteboard[late_at.to_u64()].state == WHITEBOARD_NONE
 
     let off_people = bw_people(8)
     let off = Errands {}
-    round_whiteboard_visits(true, true, ["gone"], off_people, mut off)
-    round_whiteboard_visits(true, false, [], off_people, mut off)
+    round_whiteboard_visits(true, true, BoardChange {}, ["gone"], off_people, mut off)
+    round_whiteboard_visits(true, false, BoardChange {}, [], off_people, mut off)
     admit(mut off_people, [member("gone", "p", "gone", true)], 7)
     let gone = slot_of(off_people, "gone").to_u32()
-    round_whiteboard_visits(true, true, [], off_people, mut off)
+    round_whiteboard_visits(true, true, BoardChange {}, [], off_people, mut off)
     assert off.whiteboard[gone.to_u64()].state == WHITEBOARD_NONE
 
     let hidden_people = bw_people(8)
     let hidden = Errands {}
-    round_whiteboard_visits(false, true, ["hidden"], hidden_people, mut hidden)
+    round_whiteboard_visits(false, true, BoardChange {}, ["hidden"], hidden_people, mut hidden)
     admit(mut hidden_people, [member("hidden", "p", "hidden", true)], 7)
     let hidden_at = slot_of(hidden_people, "hidden").to_u32()
-    round_whiteboard_visits(true, true, [], hidden_people, mut hidden)
+    round_whiteboard_visits(true, true, BoardChange {}, [], hidden_people, mut hidden)
     assert hidden.whiteboard[hidden_at.to_u64()].state == WHITEBOARD_NONE
 
     let paused_people = bw_people(8)
     let paused = Errands {}
-    round_whiteboard_visits(true, true, ["paused"], paused_people, mut paused)
-    round_whiteboard_visits(false, true, [], paused_people, mut paused)
+    round_whiteboard_visits(true, true, BoardChange {}, ["paused"], paused_people, mut paused)
+    round_whiteboard_visits(false, true, BoardChange {}, [], paused_people, mut paused)
     admit(mut paused_people, [member("paused", "p", "paused", true)], 7)
     let paused_at = slot_of(paused_people, "paused").to_u32()
-    round_whiteboard_visits(true, true, [], paused_people, mut paused)
+    round_whiteboard_visits(true, true, BoardChange {}, [], paused_people, mut paused)
     assert paused.whiteboard[paused_at.to_u64()].state == WHITEBOARD_NONE
 }
 
@@ -993,14 +993,14 @@ test "a whiteboard place held by a visitor is not given to a new or waiting visi
     )
     assert away <= BESIDE_REACH
     for names in [["n0"], ["n1"], ["n2"]] {
-        round_whiteboard_visits(true, true, names, people, mut errands)
+        round_whiteboard_visits(true, true, BoardChange {}, names, people, mut errands)
     }
     for name in ["n0", "n1", "n2"] {
         let at = slot_of(people, name).to_u32()
         assert errands.whiteboard[at.to_u64()].state == WHITEBOARD_WALKING
         assert errands.whiteboard[at.to_u64()].place != host_place
     }
-    round_whiteboard_visits(true, true, ["n3"], people, mut errands)
+    round_whiteboard_visits(true, true, BoardChange {}, ["n3"], people, mut errands)
     let n3 = slot_of(people, "n3").to_u32()
     assert errands.whiteboard[n3.to_u64()].state == WHITEBOARD_WAITING
 
@@ -1017,7 +1017,7 @@ test "a whiteboard place held by a visitor is not given to a new or waiting visi
     assert visitor_beside(people, b, errands, host.to_u64()) is .Some(_)
     assert errands.visits[guest.to_u64()].state == VISIT_STAYING
     assert errands.whiteboard[n3.to_u64()].state == WHITEBOARD_WAITING
-    round_whiteboard_visits(true, true, ["n4"], people, mut errands)
+    round_whiteboard_visits(true, true, BoardChange {}, ["n4"], people, mut errands)
     let n4 = slot_of(people, "n4").to_u32()
     assert errands.whiteboard[n4.to_u64()].state == WHITEBOARD_WAITING
     for name in ["n0", "n1", "n2"] {
@@ -1200,7 +1200,7 @@ test "a visitor whose whiteboard way point goes away chooses a new point and tal
     }
     assert away
     build_network(mut net, b, false)
-    round_whiteboard_visits(true, false, [], people, mut errands)
+    round_whiteboard_visits(true, false, BoardChange {}, [], people, mut errands)
     let first_step = people[guest.to_u64()].spot
     step_network_people_and_errands(mut people, b, mut net, mut errands, 0.05)
     let after_first = people[guest.to_u64()].spot

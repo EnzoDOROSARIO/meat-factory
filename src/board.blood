@@ -16,6 +16,10 @@ pub struct BoardColumn { state: CardState, cards: u32 }
 @derive(Copy, Eq)
 pub struct Board { columns: [BoardColumn; 5], shown: u32 }
 
+@repr(C)
+@derive(Copy, Eq)
+pub struct BoardChange { cards: [i32; 5] = [0; 5] }
+
 pub const COLUMN_ACROSS: u32 = 3
 pub const COLUMN_DOWN: u32 = 4
 pub const COLUMN_ROOM: u32 = COLUMN_ACROSS * COLUMN_DOWN
@@ -50,5 +54,37 @@ pub fn no_board() -> Board {
 }
 
 pub fn has_columns(board: Board) -> bool { board.shown != 0 }
+
+pub fn board_change_between(from: Board, to: Board) -> BoardChange {
+    if from.shown != to.shown { return BoardChange {} }
+    for i in 0..from.shown.to_u64() {
+        if from.columns[i].state != to.columns[i].state { return BoardChange {} }
+    }
+    let cards: [i32; 5] = [0; 5]
+    for i in 0..from.shown.to_u64() {
+        let from_column = from.columns[i]
+        let slot = state_number(from_column.state).to_u64()
+        cards[slot] = to.columns[i].cards.to_i32() - from_column.cards.to_i32()
+    }
+    BoardChange { cards: cards }
+}
+
+pub fn add_board_changes(a: BoardChange, b: BoardChange) -> BoardChange {
+    let cards = a.cards
+    for i in 0..5 { cards[i] = cards[i] + b.cards[i] }
+    BoardChange { cards: cards }
+}
+
+pub fn board_minus_change(board: Board, change: BoardChange) -> Board {
+    let out = board
+    let high = COLUMN_OVERFLOW.to_i32()
+    for i in 0..board.shown.to_u64() {
+        let column = board.columns[i]
+        let slot = state_number(column.state).to_u64()
+        let left = column.cards.to_i32() - change.cards[slot]
+        out.columns[i].cards = (if left < 0 { 0 } else if left > high { high } else { left }).to_u32()
+    }
+    out
+}
 
 test "no board has no columns" { assert no_board().shown == 0 }

@@ -40,7 +40,7 @@ Pinned threads have their own glass office and stay there when idle.
 
 NOTREcode's Board in miniature on the wall by the door: one post-it for each card, one column and one colour for each state. It follows the Board by itself, and a full column ends in a pile. No text of a card is shown.
 
-When an agent changes a card, its character walks to the whiteboard, shows the three dots for a moment, and goes back to what it was doing; changes made close together make one visit. A change made by a person in the page, or with the `notre` command in a shell, gives no visit.
+When an agent changes a card, its character walks to the whiteboard, shows the three dots for a moment while the post-its change, and goes back to what it was doing; changes made close together make one visit. A change made by a person in the page, or with the `notre` command in a shell, gives no visit.
 
 ![An agent in front of the whiteboard with three dots above its head](docs/images/whiteboard.webp)
 
