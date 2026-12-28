@@ -342,3 +342,178 @@ test "the whiteboard place is free for every covered building size" {
         }
     }
 }
+
+priv fn wb_buildings() -> Vec<Building> {
+    let out: Vec<Building> = []
+    out.push(building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)]))
+    out.push(building_for(test_places(16, 0)))
+    out.push(building_for(test_places(2, 2)))
+    out.push(building_for(test_places(12, 8)))
+    out
+}
+
+priv fn wb_bounds(b: Building) -> (f32, f32, f32, f32, f32) {
+    let origin = corner_stance(b, 0, 0)
+    (
+        origin.x + WB_FRAME_FRONT_FROM_WALL,
+        origin.z + WHITEBOARD_Z_START * UNIT,
+        origin.z + WHITEBOARD_Z_END * UNIT,
+        WHITEBOARD_BOTTOM * UNIT,
+        WHITEBOARD_TOP * UNIT,
+    )
+}
+
+priv fn wb_inside_points(b: Building, margin: f32) -> [Vec3; 5] {
+    let (front_x, z_low, z_high, y_low, y_high) = wb_bounds(b)
+    let mid_z = (z_low + z_high) * 0.5
+    let mid_y = (y_low + y_high) * 0.5
+    [
+        vec3(front_x, mid_y, mid_z),
+        vec3(front_x, mid_y, z_low + margin),
+        vec3(front_x, mid_y, z_high - margin),
+        vec3(front_x, y_low + margin, mid_z),
+        vec3(front_x, y_high - margin, mid_z),
+    ]
+}
+
+priv fn wb_outside_points(b: Building, margin: f32) -> [Vec3; 4] {
+    let (front_x, z_low, z_high, y_low, y_high) = wb_bounds(b)
+    let mid_z = (z_low + z_high) * 0.5
+    let mid_y = (y_low + y_high) * 0.5
+    [
+        vec3(front_x, mid_y, z_low - margin),
+        vec3(front_x, mid_y, z_high + margin),
+        vec3(front_x, y_low - margin, mid_z),
+        vec3(front_x, y_high + margin, mid_z),
+    ]
+}
+
+priv fn wb_zoomed_view(b: Building, aspect: f32) -> View {
+    let (front_x, z_low, z_high, y_low, y_high) = wb_bounds(b)
+    let middle = vec3(front_x, (y_low + y_high) * 0.5, (z_low + z_high) * 0.5)
+    let v = no_view()
+    let (nx, ny) = projected(b, v, aspect, middle)
+    for _ in 0..60 {
+        view_wheel(mut v, b, aspect, nx, ny, -1000.0, 0, false)
+    }
+    v
+}
+
+test "the whiteboard is hit at the middle and just inside every edge in automatic and zoomed views" {
+    let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [4, 7, 2, 1, 9])
+    for b in wb_buildings() {
+        let points = wb_inside_points(b, 0.01)
+        for aspect in [0.4f32, 1.0, 1.6, 3.0] {
+            let automatic = no_view()
+            let zoomed = wb_zoomed_view(b, aspect)
+            assert view_eye(zoomed, b, aspect).y < view_eye(automatic, b, aspect).y
+            for v in [automatic, zoomed] {
+                let eye = view_eye(v, b, aspect)
+                for p in points {
+                    let (nx, ny) = projected(b, v, aspect, p)
+                    assert whiteboard_hit(b, board, eye, aspect, nx, ny)
+                }
+            }
+        }
+    }
+}
+
+test "points just outside every edge of the whiteboard are not hits" {
+    let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [4, 7, 2, 1, 9])
+    for b in wb_buildings() {
+        let points = wb_outside_points(b, 0.01)
+        for aspect in [0.4f32, 1.0, 1.6, 3.0] {
+            let automatic = no_view()
+            let zoomed = wb_zoomed_view(b, aspect)
+            for v in [automatic, zoomed] {
+                let eye = view_eye(v, b, aspect)
+                for p in points {
+                    let (nx, ny) = projected(b, v, aspect, p)
+                    assert !whiteboard_hit(b, board, eye, aspect, nx, ny)
+                }
+            }
+        }
+    }
+}
+
+test "a board without columns is never a hit at places where a drawn board is hit" {
+    let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [4, 7, 2, 1, 9])
+    let hidden = Board { columns: [BoardColumn { state: .Done, cards: 12 }; 5], shown: 0 }
+    for b in wb_buildings() {
+        let points = wb_inside_points(b, 0.01)
+        for aspect in [0.4f32, 1.0, 1.6, 3.0] {
+            let automatic = no_view()
+            let zoomed = wb_zoomed_view(b, aspect)
+            for v in [automatic, zoomed] {
+                let eye = view_eye(v, b, aspect)
+                for p in points {
+                    let (nx, ny) = projected(b, v, aspect, p)
+                    assert whiteboard_hit(b, board, eye, aspect, nx, ny)
+                    assert !whiteboard_hit(b, hidden, eye, aspect, nx, ny)
+                }
+            }
+        }
+    }
+}
+
+test "the hit rectangle matches the smallest and largest drawn whiteboard y and z" {
+    let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [4, 7, 2, 1, 9])
+    for b in wb_buildings() {
+        let vertices = whiteboard_vertices(b, board)
+        assert vertices.len() > 0
+        let z_min = std.f32.INFINITY
+        let z_max = -std.f32.INFINITY
+        let y_min = std.f32.INFINITY
+        let y_max = -std.f32.INFINITY
+        for v in vertices {
+            z_min = std.f32.min(z_min, v.z)
+            z_max = std.f32.max(z_max, v.z)
+            y_min = std.f32.min(y_min, v.y)
+            y_max = std.f32.max(y_max, v.y)
+        }
+        assert z_min < z_max && y_min < y_max
+        let front_x = corner_stance(b, 0, 0).x + WB_FRAME_FRONT_FROM_WALL
+        let mid_z = (z_min + z_max) * 0.5
+        let mid_y = (y_min + y_max) * 0.5
+        let inside = [
+            vec3(front_x, mid_y, z_min + 0.02),
+            vec3(front_x, mid_y, z_max - 0.02),
+            vec3(front_x, y_min + 0.02, mid_z),
+            vec3(front_x, y_max - 0.02, mid_z),
+        ]
+        let outside = [
+            vec3(front_x, mid_y, z_min - 0.02),
+            vec3(front_x, mid_y, z_max + 0.02),
+            vec3(front_x, y_min - 0.02, mid_z),
+            vec3(front_x, y_max + 0.02, mid_z),
+        ]
+        let aspect: f32 = 1.6
+        let v = no_view()
+        let eye = view_eye(v, b, aspect)
+        for p in inside {
+            let (nx, ny) = projected(b, v, aspect, p)
+            assert whiteboard_hit(b, board, eye, aspect, nx, ny)
+        }
+        for p in outside {
+            let (nx, ny) = projected(b, v, aspect, p)
+            assert !whiteboard_hit(b, board, eye, aspect, nx, ny)
+        }
+    }
+}
+
+test "a ray away from the wall or a hit behind the eye is not a whiteboard hit" {
+    let board = wb_board([.Backlog, .Todo, .Doing, .Review, .Done], [4, 7, 2, 1, 9])
+    let b = building_for([wb_place(OPEN_SPACE_ROOM_NUMBER, 0, 0, false)])
+    let (front_x, z_low, z_high, y_low, y_high) = wb_bounds(b)
+    let mid_z = (z_low + z_high) * 0.5
+    let mid_y = (y_low + y_high) * 0.5
+    let behind = vec3(front_x - 0.05, mid_y, mid_z)
+    let away_ray = view_ray(3.0, 1.0, 0.0)
+    assert away_ray.x > 0.0
+    assert !whiteboard_hit(b, board, behind, 3.0, 1.0, 0.0)
+    let towards_ray = view_ray(1.6, 0.0, 0.0)
+    assert towards_ray.x < 0.0
+    assert !whiteboard_hit(b, board, behind, 1.6, 0.0, 0.0)
+    let in_front = vec3(front_x + 2.0, mid_y, mid_z)
+    assert !whiteboard_hit(b, board, in_front, 3.0, 1.0, 0.0)
+}

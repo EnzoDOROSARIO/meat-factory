@@ -173,16 +173,51 @@ priv fn put_column_cards(
     }
 }
 
+@derive(Copy)
+priv struct WhiteboardFrame {
+    wall_x: f32
+    z_low: f32
+    z_high: f32
+    y_low: f32
+    y_high: f32
+}
+
+priv fn whiteboard_frame(b: Building) -> WhiteboardFrame {
+    let origin = corner_stance(b, 0, 0)
+    WhiteboardFrame {
+        wall_x: origin.x,
+        z_low: origin.z + WHITEBOARD_Z_START * UNIT,
+        z_high: origin.z + WHITEBOARD_Z_END * UNIT,
+        y_low: WHITEBOARD_BOTTOM * UNIT,
+        y_high: WHITEBOARD_TOP * UNIT,
+    }
+}
+
+pub fn whiteboard_hit(
+    b: Building, board: Board, eye: Vec3, aspect: f32, nx: f32, ny: f32,
+) -> bool {
+    if !has_columns(board) { return false }
+    let ray = view_ray(aspect, nx, ny)
+    if ray.x >= 0.0 { return false }
+    let frame = whiteboard_frame(b)
+    let distance = (frame.wall_x + WB_FRAME_FRONT_FROM_WALL - eye.x) / ray.x
+    if distance <= 0.0 { return false }
+    let y = eye.y + ray.y * distance
+    if y < frame.y_low || y > frame.y_high { return false }
+    let z = eye.z + ray.z * distance
+    z >= frame.z_low && z <= frame.z_high
+}
+
 pub fn whiteboard_vertices(b: Building, board: Board) -> Vec<Vertex> {
     let out: Vec<Vertex> = []
     if !has_columns(board) { return out }
     let columns = std.num.min(board.shown, 5).to_u64()
-    let origin = corner_stance(b, 0, 0)
-    let wall_x = origin.x
-    let z_low = origin.z + WHITEBOARD_Z_START * UNIT
-    let z_high = origin.z + WHITEBOARD_Z_END * UNIT
-    let y_low = WHITEBOARD_BOTTOM * UNIT
-    let y_high = WHITEBOARD_TOP * UNIT
+    let frame = whiteboard_frame(b)
+    let wall_x = frame.wall_x
+    let z_low = frame.z_low
+    let z_high = frame.z_high
+    let y_low = frame.y_low
+    let y_high = frame.y_high
     let inner_low = z_low + WB_FRAME_WIDTH
     let inner_high = z_high - WB_FRAME_WIDTH
     let inner_y_low = y_low + WB_FRAME_WIDTH
