@@ -213,8 +213,9 @@ test "an id too long is not stored and that person cannot be clicked" {
 
     let p = enter(thread_key(long), 7)
     let ids = [empty_thread_id()]
+    let titles = [empty_title()]
     let m = member(long, "", long, true)
-    keep_members(mut ids, [p], [m])
+    keep_members(mut ids, mut titles, [p], [m])
     assert ids[0].len == 0
     let (_, target) = release_after(true, Under.Someone(thread_key(long)), false, [p], ids)
     assert target is .None
@@ -223,11 +224,81 @@ test "an id too long is not stored and that person cannot be clicked" {
 test "leaving people keep their ids and people get theirs when a round completes" {
     let ada = pointer_person("Ada")
     let ids = [empty_thread_id()]
-    keep_members(mut ids, [ada], [member("Ada", "", "Ada", true)])
+    let titles = [empty_title()]
+    keep_members(mut ids, mut titles, [ada], [member("Ada", "", "Ada", true)])
     assert thread_id_text(ids[0]) == "Ada"
     ada.leaving = true
-    keep_members(mut ids, [ada], [])
+    keep_members(mut ids, mut titles, [ada], [])
     assert thread_id_text(ids[0]) == "Ada"
+}
+
+test "titles are kept whole, cut between characters at 240 bytes with an ellipsis, and renamed" {
+    assert keep_title("").len == 0
+    assert title_text(keep_title("")) == ""
+    let exact = std.text.repeat("x", TITLE_BYTES)
+    assert exact.len() == TITLE_BYTES
+    assert title_text(keep_title(exact)) == exact
+
+    let pieces: Vec<str> = []
+    for _ in 0..236 { pieces.push("a") }
+    pieces.push("ébbbb")
+    let long = std.text.join(pieces, "")
+    assert long.len() == 242
+    let cut = keep_title(long)
+    assert cut.len.to_u64() <= TITLE_BYTES
+    let shown = title_text(cut)
+    assert shown.len() == 239
+    assert shown.ends_with("…")
+    assert shown.starts_with("aaaaaaaaaa")
+
+    let emoji = "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    let cut_emoji = keep_title(emoji)
+    assert cut_emoji.len.to_u64() <= TITLE_BYTES
+    assert title_text(cut_emoji).ends_with("…")
+
+    let people = [pointer_person("Ada")]
+    let ids = [empty_thread_id()]
+    let titles = [empty_title()]
+    keep_members(mut ids, mut titles, people, [
+        Member { thread: "Ada", project: "", lead: "Ada", pinned: false, working: true, title: "First" },
+    ])
+    assert title_text(titles[0]) == "First"
+    keep_members(mut ids, mut titles, people, [
+        Member { thread: "Ada", project: "", lead: "Ada", pinned: false, working: true, title: "Renamed" },
+    ])
+    assert title_text(titles[0]) == "Renamed"
+    keep_members(mut ids, mut titles, people, [
+        Member { thread: "Ada", project: "", lead: "Ada", pinned: false, working: true, title: "" },
+    ])
+    assert titles[0].len == 0
+}
+
+test "cancelling a press ends it without opening anything" {
+    let p = pointer_person("Ada")
+    let ids = [keep_thread_id("thread-ada")]
+    let people = [p]
+    let under = Under.Someone(thread_key("Ada"))
+    let pressing = true
+    cancel_press(mut pressing)
+    assert !pressing
+    let (_, target) = release_after(pressing, under, false, people, ids)
+    assert target is .None
+}
+
+test "after a drag is released a pointer over a person finds them again" {
+    let b = pointer_building()
+    let aspect: f32 = 1.6
+    let eye = pointer_eye(b, aspect)
+    let p = pointer_person("Ada")
+    let (nx, ny) = aim_at_body(b, p, eye, aspect)
+    let pressing = true
+    let moved_press = Press { held: vec3(0.0, 0.0, 0.0), x: 100.0, y: 100.0, moved: true }
+    let dragging = pressing && moved_press.moved
+    assert pointer_under([p], b, eye, aspect, nx, ny, dragging) is .Nothing
+    let after_release = false
+    let still_dragging = after_release && moved_press.moved
+    assert is_someone(pointer_under([p], b, eye, aspect, nx, ny, still_dragging), "Ada")
+    assert moved_press.moved
 }
 
 test "nothing is under the pointer while dragging" {

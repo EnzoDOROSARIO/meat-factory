@@ -67,6 +67,9 @@ extern service Page {
     fn ask(operation: [u8], input: [u8], wait: u32, notes: [u8]) = "page_ask";
     fn now() -> u64 = "page_now";
     fn open_thread(id: [u8]) = "page_open_thread";
+    fn pointer(clickable: u32) = "page_pointer";
+    fn show_name(name: [u8], x: f32, y: f32) = "page_show_name";
+    fn hide_name() = "page_hide_name";
 }
 
 priv const FRAGMENT_SHADER: u32 = 0x8B30
@@ -474,11 +477,19 @@ priv fn send(question: Question) needs { Page } {
 pub struct Office {
     /// The most the office holds; whoever comes after them waits outside.
     people: [Person; 256]
-    /// Each person's thread id as text in page memory, in the same slot as the person.
+    /// Each person's thread id and title as text in page memory, in the same slot as the person.
     ids: [ThreadId; 256]
+    titles: [TitleText; 256]
     /// A press is under way, and the thread of whoever was under it when it went down.
     pressing: bool
     pressed_under: Under
+    /// Where the mouse or pen pointer last was, in view units, and whether it has left.
+    pointer_on: bool
+    pointer_x: f32
+    pointer_y: f32
+    /// What the page was last told about the pointer and the label.
+    pointer_clickable: bool
+    label_shown: bool
     /// The `signs_key` of the signs above its islands.
     signs: u64
     camera: u32
@@ -597,7 +608,7 @@ pub fn office_open(mut office: Office) needs { WebGl, Page } {
 
 /// Lets everyone go on for `seconds` and draws the office on a canvas of `width` by `height` pixels.
 @export("office_frame")
-pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) needs { WebGl } {
+pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) needs { WebGl, Page } {
     let b = building_of(office.people)
     office.frame_number += 1
     let elapsed = std.f32.clamp(seconds, 0.0, LONGEST_STEP)
@@ -607,11 +618,15 @@ pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) n
         fill_whiteboard(mut office, b, wall)
         office.drawn_board = wall
     }
-    if width == 0 || height == 0 { return }
-    WebGl.viewport(0, 0, width, height)
-    WebGl.clear(COLOR_AND_DEPTH)
+    if width == 0 || height == 0 {
+        clear_pointer(mut office)
+        return
+    }
     let aspect = width.to_f32() / height.to_f32()
     let eye = view_eye(office.view, b, aspect)
+    show_hover(mut office, b, eye, aspect)
+    WebGl.viewport(0, 0, width, height)
+    WebGl.clear(COLOR_AND_DEPTH)
     WebGl.uniform_matrix(office.camera, camera_matrix(eye, aspect))
     WebGl.uniform_float(office.shadow_floor, 1.0)
     bind_vertices(office.furniture)
@@ -649,6 +664,70 @@ pub fn office_frame(mut office: Office, seconds: f32, width: u32, height: u32) n
 priv fn view_place(x: f32, y: f32, width: f32, height: f32) -> (f32, f32, f32) {
     (x / width * 2.0 - 1.0, 1.0 - y / height * 2.0, width / height)
 }
+
+priv fn clear_pointer(mut office: Office) needs { Page } {
+    office.pointer_on = false
+    if office.pointer_clickable {
+        office.pointer_clickable = false
+        Page.pointer(0)
+    }
+    if office.label_shown {
+        office.label_shown = false
+        Page.hide_name()
+    }
+}
+
+priv fn show_hover(mut office: Office, b: Building, eye: Vec3, aspect: f32) needs { Page } {
+    let dragging = office.pressing && office.press.moved
+    let under = if !office.pointer_on || dragging {
+        Under.Nothing
+    } else {
+        under_pointer(office.people, b, eye, aspect, office.pointer_x, office.pointer_y)
+    }
+    let clickable = match under {
+        .Someone(_) => true,
+        .Nothing => false,
+    }
+    if clickable != office.pointer_clickable {
+        office.pointer_clickable = clickable
+        Page.pointer(if clickable { 1 } else { 0 })
+    }
+    let shown = false
+    if person_slot(office.people, under) is .Some(slot) {
+        let title = office.titles[slot]
+        if title.len > 0 {
+            let head = label_anchor(b, office.people[slot])
+            if screen_place(camera_matrix(eye, aspect), head) is .Some((x, y)) {
+                Page.show_name(title.bytes[0..title.len.to_u64()], x, y)
+                shown = true
+            }
+        }
+    }
+    if shown {
+        office.label_shown = true
+    } else if office.label_shown {
+        office.label_shown = false
+        Page.hide_name()
+    }
+}
+
+/// Remembers what the pointer is over at `x`, `y`, in CSS pixels, for a mouse or pen.
+@export("office_point")
+pub fn office_point(mut office: Office, x: f32, y: f32, width: f32, height: f32) {
+    if width <= 0.0 || height <= 0.0 { return }
+    let (nx, ny, _) = view_place(x, y, width, height)
+    office.pointer_x = nx
+    office.pointer_y = ny
+    office.pointer_on = true
+}
+
+/// Forgets where the pointer was when it leaves the canvas.
+@export("office_leave")
+pub fn office_leave(mut office: Office) { office.pointer_on = false }
+
+/// Ends a press that the page stopped without a click.
+@export("office_cancel")
+pub fn office_cancel(mut office: Office) { cancel_press(mut office.pressing) }
 
 /// Remembers the floor point under the pointer, where it was pressed and who was under it, in CSS pixels.
 @export("office_press")
@@ -722,7 +801,7 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32, se
                 }
                 office.missed_seconds = 0.0
                 admit(mut office.people, members, seed)
-                keep_members(mut office.ids, office.people, members)
+                keep_members(mut office.ids, mut office.titles, office.people, members)
                 end_errands_of_changed_slots(slots, office.people, mut office.errands)
                 round_errands(animated, a.errands, office.people, mut office.errands)
                 let after = building_of(office.people)

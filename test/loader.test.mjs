@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { effect, notrecode } from './support.mjs'
 
 let loaderId = 0
 
@@ -60,9 +63,11 @@ export const loadLoader = async () => {
     instantiate: (module, imports) => instantiate(module, imports),
   }
   const module = await import(`../web/loader.js?test=${loaderId++}`)
-  const start = async ({ id = 'thread-ada', onOpen, width = 800, height = 500 } = {}) => {
+  const start = async ({ id = 'thread-ada', width = 800, height = 500 } = {}) => {
     const calls = []
     const listeners = []
+    let capturedEnv = null
+    let buffer = null
     const gl = {}
     const canvas = makeCanvas(gl, width, height)
     const root = {
@@ -76,16 +81,17 @@ export const loadLoader = async () => {
     const label = {
       textContent: '',
       style: {},
-      offsetWidth: 120,
+      get offsetWidth() {
+        return (this.textContent?.length ?? 0) * 10
+      },
       offsetHeight: 22,
-      clientWidth: 120,
-      clientHeight: 22,
       getBoundingClientRect() {
         return { width: this.offsetWidth, height: this.offsetHeight }
       },
     }
     instantiate = async (module, { env }) => {
-      const buffer = new ArrayBuffer(65536)
+      capturedEnv = env
+      buffer = new ArrayBuffer(65536)
       return {
         exports: {
           memory: { buffer },
@@ -104,13 +110,34 @@ export const loadLoader = async () => {
             new Uint8Array(buffer, 100, text.length).set(text)
             env.page_open_thread(100, text.length)
           },
+          office_cancel: () => calls.push('cancel'),
+          office_point: (state, x, y, w, h) => calls.push(['point', x, y, w, h]),
+          office_leave: () => calls.push('leave'),
           office_frame: () => {},
           office_answer: () => {},
         },
       }
     }
     const controller = await module.openOffice(gl, root, label)
-    return { controller, canvas, gl, root, label, calls, listeners, dispatch: canvas.dispatch.bind(canvas) }
+    const textOf = (name, at = 200) => {
+      const text = new TextEncoder().encode(name)
+      new Uint8Array(buffer, at, text.length).set(text)
+      return text.length
+    }
+    return {
+      controller,
+      canvas,
+      gl,
+      root,
+      label,
+      calls,
+      listeners,
+      env: capturedEnv,
+      showName: (name, x, y) => capturedEnv.page_show_name(200, textOf(name), x, y),
+      hideName: () => capturedEnv.page_hide_name(),
+      setPointer: value => capturedEnv.page_pointer(value),
+      dispatch: canvas.dispatch.bind(canvas),
+    }
   }
   return { ...module, start }
 }
@@ -141,11 +168,18 @@ test('pointerup of the active pointer releases, pointercancel and lost capture d
   cancelled.dispatch('pointerdown', pointer())
   cancelled.dispatch('pointercancel', pointer())
   assert.equal(cancelled.calls.filter(c => c === 'release').length, 0)
+  assert.equal(cancelled.calls.filter(c => c === 'cancel').length, 1)
   cancelled.dispatch('pointerup', pointer())
   assert.equal(cancelled.calls.filter(c => c === 'release').length, 0)
   cancelled.dispatch('pointerdown', pointer())
   cancelled.dispatch('lostpointercapture', pointer())
   assert.equal(cancelled.calls.filter(c => c === 'release').length, 0)
+  assert.equal(cancelled.calls.filter(c => c === 'cancel').length, 2)
+  cancelled.dispatch('pointerup', pointer())
+  assert.equal(cancelled.calls.filter(c => c === 'release').length, 0)
+  cancelled.dispatch('pointerdown', pointer())
+  cancelled.dispatch('pointermove', pointer({ buttons: 0 }))
+  assert.equal(cancelled.calls.filter(c => c === 'cancel').length, 3)
   cancelled.dispatch('pointerup', pointer())
   assert.equal(cancelled.calls.filter(c => c === 'release').length, 0)
 
@@ -169,7 +203,7 @@ test('page_open_thread sends exactly the thread panel and the root dispatches it
   dispatch('pointerdown', pointer())
   dispatch('pointerup', pointer())
   assert.equal(listeners.length, 1)
-  assert.equal(listeners[0].type, 'open-thread')
+  assert.equal(listeners[0].type, 'open-panel')
   assert.deepEqual(listeners[0].detail, { kind: 'thread', params: { threadId: 'thread-ada' } })
   assert.deepEqual(Object.keys(listeners[0].detail).sort(), ['kind', 'params'])
   assert.deepEqual(Object.keys(listeners[0].detail.params), ['threadId'])
@@ -185,3 +219,125 @@ test('page_open_thread sends exactly the thread panel and the root dispatches it
   assert.deepEqual(seen, [{ kind: 'thread', params: { threadId: 'hello' } }])
   assert.deepEqual(Object.keys(seen[0]).sort(), ['kind', 'params'])
 })
+
+test('a mouse or pen hovers, a finger does not, and pointerleave leaves', async () => {
+  const loader = await loadLoader()
+  const { dispatch, calls } = await loader.start()
+  dispatch('pointermove', pointer({ pointerType: 'touch', offsetX: 20, offsetY: 30 }))
+  assert.equal(calls.filter(c => Array.isArray(c) && c[0] === 'point').length, 0)
+  dispatch('pointermove', pointer({ pointerType: 'pen', offsetX: 20, offsetY: 30 }))
+  assert.deepEqual(calls.filter(c => Array.isArray(c) && c[0] === 'point'), [['point', 20, 30, 800, 500]])
+  dispatch('pointermove', pointer({ offsetX: 40, offsetY: 50, buttons: 0 }))
+  assert.equal(calls.filter(c => Array.isArray(c) && c[0] === 'point').length, 2)
+  dispatch('pointerleave', pointer())
+  assert.equal(calls.filter(c => c === 'leave').length, 1)
+})
+
+test('the cursor is grabbing while pressed, pointer when clickable, else grab', async () => {
+  const loader = await loadLoader()
+  const { canvas, dispatch, setPointer } = await loader.start()
+  assert.equal(canvas.style.cursor, 'grab')
+  setPointer(1)
+  assert.equal(canvas.style.cursor, 'pointer')
+  dispatch('pointerdown', pointer())
+  assert.equal(canvas.style.cursor, 'grabbing')
+  setPointer(0)
+  assert.equal(canvas.style.cursor, 'grabbing')
+  dispatch('pointerup', pointer())
+  assert.equal(canvas.style.cursor, 'grab')
+  setPointer(1)
+  assert.equal(canvas.style.cursor, 'pointer')
+  setPointer(0)
+  assert.equal(canvas.style.cursor, 'grab')
+})
+
+test('the label is text only, hides when asked, and stays inside the view with 8px of margin', async () => {
+  const loader = await loadLoader()
+  const { label, showName, hideName } = await loader.start({ width: 400, height: 300 })
+  let htmlWrites = 0
+  Object.defineProperty(label, 'innerHTML', {
+    get: () => '',
+    set: () => {
+      htmlWrites += 1
+    },
+  })
+  const nasty = '<img src=x onerror=alert(1)> & <b>hi</b>'
+  showName(nasty, 0.5, 0.5)
+  assert.equal(label.textContent, nasty)
+  assert.equal(htmlWrites, 0)
+  assert.equal(label.style.display, 'block')
+  hideName()
+  assert.equal(label.style.display, 'none')
+  assert.equal(label.textContent, '')
+
+  const long = 'a very long invented title '.repeat(20)
+  for (const [x, y] of [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [1, 1],
+    [0.5, 0.5],
+  ]) {
+    showName(long, x, y)
+    const left = parseFloat(label.style.left)
+    const top = parseFloat(label.style.top)
+    const maxWidth = parseFloat(label.style.maxWidth)
+    const width = Math.min(long.length * 10, maxWidth)
+    assert.ok(maxWidth <= 320 && maxWidth <= 400 - 16)
+    assert.ok(left >= 8 && left + width <= 400 - 8 + 1e-6, `left ${left} width ${width}`)
+    assert.ok(top >= 8 && top + 22 <= 300 - 8 + 1e-6, `top ${top}`)
+  }
+
+  assert.deepEqual(loader.placeLabel(0, 0, 400, 300, 100, 20), { left: 8, top: 8, maxWidth: 320 })
+  const right = loader.placeLabel(1, 1, 400, 300, 100, 20)
+  assert.equal(right.left, 292)
+  assert.equal(right.top, 272)
+  const veryLong = loader.placeLabel(0, 0, 400, 300, 1000, 20)
+  assert.equal(veryLong.maxWidth, 320)
+  assert.ok(veryLong.left + 320 <= 400 - 8)
+})
+
+test(
+  'the custom element event ends in the emitted OpenPanel with real @effect/ui',
+  { skip: notrecode === undefined ? 'NOTREcode is not present' : false },
+  async () => {
+    const loader = await loadLoader()
+    const from = (path) => import(pathToFileURL(join(notrecode, path)).href)
+    const ui = await from('packages/web-plugin/node_modules/@effect/ui/dist/index.js')
+    const html = await from('packages/web-plugin/node_modules/@effect/ui/dist/html/index.js')
+    const { Locator } = await from('packages/web-plugin/node_modules/@effect/ui/dist/testing/index.js')
+    const { HtmlScene } = await from('packages/web-plugin/node_modules/@effect/ui/dist/html/testing/index.js')
+    let officeMount
+    const capturedUi = {
+      ...ui,
+      Mount: {
+        ...ui.Mount,
+        make: (...args) => {
+          officeMount = ui.Mount.make(...args)
+          return officeMount
+        },
+      },
+    }
+    const module = loader.default({
+      Effect: effect.Effect,
+      Schema: effect.Schema,
+      invoke: () => effect.Effect.succeed({}),
+      html,
+      ui: capturedUi,
+    })
+    const program = effect.Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(module.component, {})
+      scene.expectMount(officeMount)
+      scene.fireElement({ events: {} }, Locator.tag('meat-factory-office'), 'open-panel', {
+        kind: 'thread',
+        params: { threadId: 'thread-real' },
+      })
+      const emitted = scene.current.emitted
+      scene.emitted(...emitted)
+      return emitted
+    })
+    const emitted = await effect.Effect.runPromise(effect.Effect.scoped(program))
+    assert.deepEqual(emitted, [{ _tag: 'OpenPanel', kind: 'thread', params: { threadId: 'thread-real' } }])
+    assert.deepEqual(Object.keys(emitted[0]).sort(), ['_tag', 'kind', 'params'])
+  },
+)

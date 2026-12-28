@@ -33,7 +33,13 @@ pub struct Kin { thread: str, parent: Option<str>, pinned: bool, started_subagen
 priv struct Hold { thread: str, rounds: u64 }
 
 @derive(std.Json)
-pub struct Thread { id: str, project: Option<str>, updatedAt: u64, archivedAt: Option<u64> }
+pub struct Thread {
+    id: str,
+    project: Option<str>,
+    updatedAt: u64,
+    archivedAt: Option<u64>,
+    title: Option<str> = .None,
+}
 
 /// Someone in the office.
 pub struct Member {
@@ -43,6 +49,8 @@ pub struct Member {
     lead: str
     pinned: bool
     working: bool
+    /// Empty when their thread has none.
+    title: str = ""
 }
 
 @derive(std.Json)
@@ -423,6 +431,19 @@ priv fn project_of(projects: [Thread], thread: str) -> str {
     project
 }
 
+priv fn title_of(projects: [Thread], thread: str) -> str {
+    let title = ""
+    for t in projects {
+        if t.id == thread {
+            match t.title {
+                .Some(text) => { title = text.clone() }
+                .None => { title = "" }
+            }
+        }
+    }
+    title
+}
+
 priv fn lead_of(
     thread: str, family: [Kin], present: Vec<str>, had_subagents: Vec<str>, projects: [Thread],
     resting_plain: [str],
@@ -463,6 +484,7 @@ priv fn complete(move notes: Notes, move errands: Vec<Errand>, now: u64) -> Answ
             lead: lead_of(thread, notes.family, island_present, had_subagents, notes.projects, resting_plain),
             pinned: if kin_of(notes.family, thread) is .Some(kin) { kin.pinned } else { false },
             working: working.contains(thread),
+            title: title_of(notes.projects, thread),
         })
     }
     let held = next_holds(notes)

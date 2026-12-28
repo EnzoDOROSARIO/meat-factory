@@ -36,8 +36,28 @@ const writeSign = (text, width, height) => {
   return { canvas, written: Math.min(width, Math.ceil(context.measureText(text).width + 2 * margin)) }
 }
 
+/** Places the name label above a head point (`x`, `y` from 0 to 1) whole inside the view with 8px of margin. */
+export const placeLabel = (x, y, viewWidth, viewHeight, labelWidth, labelHeight) => {
+  const margin = 8
+  const gap = 4
+  const maxWidth = Math.max(0, Math.min(320, viewWidth - 2 * margin))
+  const width = Math.min(Math.max(0, labelWidth), maxWidth)
+  const height = Math.max(0, labelHeight)
+  const left = Math.min(Math.max(x * viewWidth - width / 2, margin), Math.max(margin, viewWidth - margin - width))
+  const top = Math.min(Math.max(y * viewHeight - gap - height, margin), Math.max(margin, viewHeight - margin - height))
+  return { left, top, maxWidth }
+}
+
 /** The functions `src/page.blood` declares in `WebGl` and `Page`. Blood knows a WebGL object by its place in `objects`. */
-export const makeImports = ({ gl, bytes, onQuestion, onOpen }) => {
+export const makeImports = ({
+  gl,
+  bytes,
+  onQuestion,
+  onOpen,
+  onPointer = () => {},
+  onShowName = () => {},
+  onHideName = () => {},
+}) => {
   const text = (pointer, length) => new TextDecoder().decode(bytes(pointer, length))
   const objects = []
   const keep = object => objects.push(object) - 1
@@ -131,6 +151,9 @@ export const makeImports = ({ gl, bytes, onQuestion, onOpen }) => {
     page_now: () => BigInt(Date.now()),
     page_open_thread: (pointer, length) =>
       onOpen({ kind: 'thread', params: { threadId: text(pointer, length) } }),
+    page_pointer: clickable => onPointer(clickable !== 0),
+    page_show_name: (pointer, length, x, y) => onShowName(text(pointer, length), x, y),
+    page_hide_name: () => onHideName(),
   }
 }
 
@@ -141,12 +164,43 @@ export const openOffice = async (gl, root, label = null) => {
   canvas.style.touchAction = 'none'
   canvas.style.userSelect = 'none'
   let question
+  let active = null
+  let clickable = false
+  const updateCursor = () => {
+    canvas.style.cursor = active !== null ? 'grabbing' : clickable ? 'pointer' : 'grab'
+  }
+  const showName = (name, x, y) => {
+    if (label === null) return
+    label.textContent = name
+    const viewWidth = canvas.clientWidth
+    const viewHeight = canvas.clientHeight
+    const maxWidth = Math.max(0, Math.min(320, viewWidth - 16))
+    label.style.maxWidth = `${maxWidth}px`
+    label.style.display = 'block'
+    const measured = label.getBoundingClientRect ? label.getBoundingClientRect() : { width: 0, height: 0 }
+    const width = label.offsetWidth || measured.width || 0
+    const height = label.offsetHeight || measured.height || 0
+    const placed = placeLabel(x, y, viewWidth, viewHeight, width, height)
+    label.style.left = `${placed.left}px`
+    label.style.top = `${placed.top}px`
+  }
+  const hideName = () => {
+    if (label === null) return
+    label.style.display = 'none'
+    label.textContent = ''
+  }
   const bytes = (pointer, length) => new Uint8Array(exports.memory.buffer, pointer >>> 0, length >>> 0)
   const env = makeImports({
     gl,
     bytes,
     onQuestion: asked => (question = asked),
-    onOpen: panel => root.dispatchEvent(new CustomEvent('open-thread', { detail: panel })),
+    onOpen: panel => root.dispatchEvent(new CustomEvent('open-panel', { detail: panel })),
+    onPointer: value => {
+      clickable = value
+      updateCursor()
+    },
+    onShowName: showName,
+    onHideName: hideName,
   })
   const { exports } = await WebAssembly.instantiate(office, { env })
 
@@ -165,7 +219,6 @@ export const openOffice = async (gl, root, label = null) => {
   const setMotion = () => exports.office_motion(state, motion.matches)
   setMotion()
   motion.addEventListener('change', setMotion, { signal })
-  let active = null
   canvas.addEventListener(
     'wheel',
     event => {
@@ -190,7 +243,7 @@ export const openOffice = async (gl, root, label = null) => {
       canvas.setPointerCapture(event.pointerId)
       active = event.pointerId
       exports.office_press(state, event.offsetX, event.offsetY, canvas.clientWidth, canvas.clientHeight)
-      canvas.style.cursor = 'grabbing'
+      updateCursor()
     },
     { signal },
   )
@@ -201,7 +254,7 @@ export const openOffice = async (gl, root, label = null) => {
       exports.office_release(state)
       active = null
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId)
-      canvas.style.cursor = 'grab'
+      updateCursor()
     },
     { signal },
   )
@@ -210,19 +263,33 @@ export const openOffice = async (gl, root, label = null) => {
     event => {
       if (event.pointerId !== active) return
       active = null
-      canvas.style.cursor = 'grab'
+      exports.office_cancel(state)
+      updateCursor()
     },
     { signal },
   )
   canvas.addEventListener(
     'pointermove',
     event => {
+      if (event.pointerType !== 'touch') {
+        exports.office_point(state, event.offsetX, event.offsetY, canvas.clientWidth, canvas.clientHeight)
+      }
       if (event.pointerId !== active || !canvas.hasPointerCapture(event.pointerId)) return
       if ((event.buttons & 1) === 0) {
-        canvas.releasePointerCapture(event.pointerId)
+        active = null
+        exports.office_cancel(state)
+        if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId)
+        updateCursor()
         return
       }
       exports.office_drag(state, event.offsetX, event.offsetY, canvas.clientWidth, canvas.clientHeight)
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'pointerleave',
+    () => {
+      exports.office_leave(state)
     },
     { signal },
   )
@@ -231,7 +298,8 @@ export const openOffice = async (gl, root, label = null) => {
     event => {
       if (event.pointerId !== active) return
       active = null
-      canvas.style.cursor = 'grab'
+      exports.office_cancel(state)
+      updateCursor()
     },
     { signal },
   )
@@ -296,7 +364,7 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
   })
   const OfficeElement = html.Html.customElement({
     tag: 'meat-factory-office',
-    events: { 'open-thread': Panel },
+    events: { 'open-panel': Panel },
   })
 
   const Office = ui.Mount.make('MeatFactoryOffice', { args: {} }, root =>
@@ -337,14 +405,37 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
     view: (h, { webGl }) =>
       webGl
         ? OfficeElement(h)
-            .style({ display: 'block', width: '100%', height: '100%', position: 'relative' })
-            .on('open-thread', ({ kind, params }) => Message.OpenPanel({ kind, params }))
+            .style({ display: 'block', width: '100%', height: '100%', position: 'relative', overflow: 'hidden' })
+            .on('open-panel', ({ kind, params }) => Message.OpenPanel({ kind, params }))
             .onMount(Office({}))
             .children(
               h.canvas
                 .attr('role', 'img')
-                .attr('aria-label', 'An office where working agents are people at their desks, pinned agents stay at their own desk in glass offices against the far wall, also when idle, and idle agents who are not pinned rest in the open break area; a person visits the one they wrote to, or meets in a room when they wrote to several; drag to move over the plan, zoom with the wheel or a pinch, and double-click to see the whole office again')
+                .attr('aria-label', 'An office where working agents are people at their desks, pinned agents stay at their own desk in glass offices against the far wall, also when idle, and idle agents who are not pinned rest in the open break area; a person visits the one they wrote to, or meets in a room when they wrote to several; hover over a person to see their thread name, click to open it, drag to move over the plan, zoom with the wheel or a pinch, and double-click to see the whole office again')
                 .style({ display: 'block', width: '100%', height: '100%' }),
+              h.div
+                .attr('data-meat-factory-name', '')
+                .attr('aria-hidden', 'true')
+                .style({
+                  position: 'absolute',
+                  left: '0',
+                  top: '0',
+                  display: 'none',
+                  maxWidth: 'min(320px, calc(100% - 16px))',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  font: '13px var(--notre-font-sans, system-ui, sans-serif)',
+                  lineHeight: '1.35',
+                  padding: '2px 6px',
+                  border: '1px solid var(--notre-color-border, var(--notre-color-fg))',
+                  borderRadius: '4px',
+                  background: 'var(--notre-color-bg)',
+                  color: 'var(--notre-color-fg)',
+                  pointerEvents: 'none',
+                  boxSizing: 'border-box',
+                  userSelect: 'none',
+                }),
             )
         : h.p
             .attr('role', 'alert')

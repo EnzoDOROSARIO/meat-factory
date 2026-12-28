@@ -48,7 +48,7 @@ Turn it on in **Settings > Plugins > Meat factory > Whiteboard**. It is off by d
 
 ### Moving around
 
-People come in and leave by the door. Drag to move over the office, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.
+People come in and leave by the door. Hover over a person to see the title of their thread, and click to open it. Drag to move over the office, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.
 
 ## Install
 
@@ -123,13 +123,13 @@ Then the clone can be deleted. Meat factory disappears from ⌘K while NOTREcode
 
 ## What it reads
 
-While the office is open, it asks your NOTREcode server which agents work, which are idle or pinned, which project they belong to, and who wrote to whom and when. The server's answer about messages also contains their text; the plugin does not use it, show it or keep it. The names of your projects are the only text of yours shown in the office. With the whiteboard on, the server also counts the cards of your Board by state and sends those counts; for each recent Board change made by an agent or an MCP client, it sends the thread id, a change number and the time, but no card title, id or text. While the whiteboard is on, the server keeps those visits in memory for one minute, at most 100. The choice of the whiteboard option is stored in NOTREcode's data folder on your machine. Nothing is sent anywhere else.
+While the office is open, it asks your NOTREcode server which agents work, which are idle or pinned, which project they belong to, and who wrote to whom and when. It also reads the id and title of each thread it shows: they stay in the page's memory only, the title appears when you hover over that person, and clicking opens the thread in NOTREcode. The server's answer about messages also contains their text; the plugin does not use it, show it or keep it. The names of your projects and the titles of threads are the text shown in the office. With the whiteboard on, the server also counts the cards of your Board by state and sends those counts; for each recent Board change made by an agent or an MCP client, it sends the thread id, a change number and the time, but no card title, id or text. While the whiteboard is on, the server keeps those visits in memory for one minute, at most 100. The choice of the whiteboard option is stored in NOTREcode's data folder on your machine. Nothing is sent anywhere else.
 
 ## Limits
 
 - It needs WebGL, which nearly every browser has; without it the view says so
 - At most 256 people are shown
-- It is a view only: clicking on a person does nothing
+- Hovering a person shows the title of their thread; clicking opens it in NOTREcode
 - Changes show after a few seconds, because it asks the server about every 2 seconds
 - An idle subagent leaves by the door 15 minutes after its last activity; threads that are done, archived or idle for hours are not in the office, unless they are pinned
 

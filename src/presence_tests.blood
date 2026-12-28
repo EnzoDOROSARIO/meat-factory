@@ -13,6 +13,7 @@ priv struct FakeServer {
     /// Threads with the one they are a subagent of, and threads with their project; the others have none.
     parents: Vec<(str, str)>
     projects: Vec<(str, str)>
+    titles: Vec<(str, str)>
     subagent_counts: Vec<(str, u64)>
     now: u64
     settle_after: u64
@@ -34,7 +35,7 @@ priv fn server() -> FakeServer {
     for i in 0..250 { threads.push("t$i") }
     FakeServer {
         runs: ["t0"], subagents: [], pins: [], idle: [], done: [], unknown: [], threads: threads, parents: [],
-        projects: [], subagent_counts: [], now: TEST_NOW, settle_after: 21600000, updated: [], archived: [],
+        projects: [], titles: [], subagent_counts: [], now: TEST_NOW, settle_after: 21600000, updated: [], archived: [],
         elsewhere: [], snoozed: [], states: [], wake_timers: [], wake_events: [], asked: 0, operations: [],
         board_reply: "{\"columns\":[],\"visits\":[]}",
     }
@@ -85,6 +86,7 @@ priv fn thread_row(s: FakeServer, thread: str) -> Thread {
         project: second(s.projects, thread),
         updatedAt: updated_at(s, thread),
         archivedAt: if s.archived.contains(thread) { .Some(1) } else { .None },
+        title: second(s.titles, thread),
     }
 }
 
@@ -264,6 +266,29 @@ test "working agents, and pinned threads that rest, are present" {
     s.runs = []
     who = play(mut s, mut next)?
     assert who == " / "
+}
+
+test "a reply without a title still decodes and a rename shows at the next round" {
+    let bare = std.json.decode<Thread>(
+        "{\"id\":\"t1\",\"project\":null,\"updatedAt\":1,\"archivedAt\":null}",
+    )?
+    assert bare.title is .None
+    let titled = std.json.decode<Thread>(
+        "{\"id\":\"t1\",\"project\":null,\"updatedAt\":1,\"archivedAt\":null,\"title\":\"First\"}",
+    )?
+    assert titled.title is .Some("First")
+
+    let s = server()
+    s.titles = [("t0", "First name")]
+    let next = first_question()
+    let before = members(mut s, mut next)?
+    for m in before { if m.thread == "t0" { assert m.title == "First name" } }
+    s.titles = [("t0", "Renamed")]
+    let after = members(mut s, mut next)?
+    for m in after { if m.thread == "t0" { assert m.title == "Renamed" } }
+    s.titles = []
+    let gone = members(mut s, mut next)?
+    for m in gone { if m.thread == "t0" { assert m.title == "" } }
 }
 
 test "idle threads rest, done ones are not there" {

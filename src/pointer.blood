@@ -1,6 +1,6 @@
-/// What the pointer is over: nobody, or a person's `thread_key`.
 namespace meat_factory
 
+/// What the pointer is over: nobody, or a person's `thread_key`.
 @repr(C, u8) @derive(Copy, Eq)
 pub enum Under {
     Nothing
@@ -9,6 +9,8 @@ pub enum Under {
 
 /// The most bytes of a thread's id kept for a click.
 pub const THREAD_ID_BYTES: u64 = 64
+/// The most bytes of a person's title kept for a label.
+pub const TITLE_BYTES: u64 = 240
 
 /// A thread's id as text in page memory. Len 0 means it did not fit and was not kept.
 @repr(C) @derive(Copy, Eq)
@@ -17,7 +19,16 @@ pub struct ThreadId {
     bytes: [u8; 64]
 }
 
+/// A thread's title as text in page memory. Len 0 means there is no title.
+@repr(C) @derive(Copy, Eq)
+pub struct TitleText {
+    len: u32
+    bytes: [u8; 240]
+}
+
 pub fn empty_thread_id() -> ThreadId { ThreadId { len: 0, bytes: [0; 64] } }
+
+pub fn empty_title() -> TitleText { TitleText { len: 0, bytes: [0; 240] } }
 
 /// Keeps a thread's id whole, or nothing when it is empty or too long.
 pub fn keep_thread_id(id: str) -> ThreadId {
@@ -31,6 +42,29 @@ pub fn keep_thread_id(id: str) -> ThreadId {
 pub fn thread_id_text(id: ThreadId) -> str {
     if id.len == 0 { return "" }
     std.text.from_utf8_lossy(id.bytes[0..id.len.to_u64()])
+}
+
+/// Keeps a title, cut between characters at 240 bytes with an ellipsis when it is longer.
+pub fn keep_title(title: str) -> TitleText {
+    let out = empty_title()
+    if title.is_empty() { return out }
+    if title.len() <= TITLE_BYTES {
+        for i in 0..title.len() { out.bytes[i] = title.byte(i) }
+        out.len = title.len().to_u32()
+    } else {
+        let cut = title.floor_char_boundary(TITLE_BYTES - 3)
+        for i in 0..cut { out.bytes[i] = title.byte(i) }
+        out.bytes[cut] = 0xE2
+        out.bytes[cut + 1] = 0x80
+        out.bytes[cut + 2] = 0xA6
+        out.len = (cut + 3).to_u32()
+    }
+    out
+}
+
+pub fn title_text(title: TitleText) -> str {
+    if title.len == 0 { return "" }
+    std.text.from_utf8_lossy(title.bytes[0..title.len.to_u64()])
 }
 
 /// The body box of a person: half its width, its forward and backward reach, and its top.
@@ -51,6 +85,12 @@ priv fn body_lift(b: Building, p: Person) -> f32 {
 pub fn head_top(b: Building, p: Person) -> Vec3 {
     let s = place_stance(b, p.spot, p.seated, p.sits_backwards)
     vec3(s.x, TALK_HEAD_TOP + body_lift(b, p), s.z)
+}
+
+/// Where a label above a person's head points.
+pub fn label_anchor(b: Building, p: Person) -> Vec3 {
+    let top = head_top(b, p)
+    vec3(top.x, top.y + TALK_GAP, top.z)
 }
 
 priv fn local_x(s: Stance, x: f32, z: f32) -> f32 { x * s.cos - z * s.sin }
@@ -129,23 +169,41 @@ pub fn pointer_under(
     under_pointer(people, b, eye, aspect, nx, ny)
 }
 
-/// Copies the ids of everyone in `members` into their slots; someone leaving keeps theirs.
-pub fn keep_members(mut ids: [ThreadId], people: [Person], members: [Member]) {
+/// Copies the ids and titles of everyone in `members` into their slots; someone leaving keeps theirs.
+pub fn keep_members(mut ids: [ThreadId], mut titles: [TitleText], people: [Person], members: [Member]) {
+    let keys: Vec<u64> = []
+    for m in members { keys.push(thread_key(m.thread)) }
     for i in 0..people.len() {
-        if i >= ids.len() { break }
+        if i >= ids.len() || i >= titles.len() { break }
         let p = people[i]
         if p.thread == NOBODY {
             ids[i] = empty_thread_id()
+            titles[i] = empty_title()
             continue
         }
-        for m in members {
-            if thread_key(m.thread) == p.thread {
+        for j in 0..members.len() {
+            if keys[j] == p.thread {
+                let m = members[j]
                 ids[i] = keep_thread_id(m.thread)
+                titles[i] = keep_title(m.title)
                 break
             }
         }
     }
 }
+
+/// The slot of the drawn person a pointer target names.
+pub fn person_slot(people: [Person], under: Under) -> Option<u64> {
+    let .Someone(thread) = under else { return .None }
+    for i in 0..people.len() {
+        let p = people[i]
+        if p.thread == thread && drawn(p) { return .Some(i) }
+    }
+    .None
+}
+
+/// Ends a press without opening anything.
+pub fn cancel_press(mut pressing: bool) { pressing = false }
 
 /// Ends a press and gives the thread it opens: the person under the press, if it did not move and their id was kept.
 pub fn release_after(
