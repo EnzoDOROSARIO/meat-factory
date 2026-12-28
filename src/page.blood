@@ -66,6 +66,7 @@ extern service Page {
     /// Runs `operation` on the server after `wait` milliseconds, then calls `office_answer` with `notes` and the reply.
     fn ask(operation: [u8], input: [u8], wait: u32, notes: [u8]) = "page_ask";
     fn now() -> u64 = "page_now";
+    fn open_thread(id: [u8]) = "page_open_thread";
 }
 
 priv const FRAGMENT_SHADER: u32 = 0x8B30
@@ -473,6 +474,11 @@ priv fn send(question: Question) needs { Page } {
 pub struct Office {
     /// The most the office holds; whoever comes after them waits outside.
     people: [Person; 256]
+    /// Each person's thread id as text in page memory, in the same slot as the person.
+    ids: [ThreadId; 256]
+    /// A press is under way, and the thread of whoever was under it when it went down.
+    pressing: bool
+    pressed_under: Under
     /// The `signs_key` of the signs above its islands.
     signs: u64
     camera: u32
@@ -644,13 +650,26 @@ priv fn view_place(x: f32, y: f32, width: f32, height: f32) -> (f32, f32, f32) {
     (x / width * 2.0 - 1.0, 1.0 - y / height * 2.0, width / height)
 }
 
-/// Remembers the floor point under the pointer and where it was pressed, in CSS pixels.
+/// Remembers the floor point under the pointer, where it was pressed and who was under it, in CSS pixels.
 @export("office_press")
 pub fn office_press(mut office: Office, x: f32, y: f32, width: f32, height: f32) {
     if width <= 0.0 || height <= 0.0 { return }
     let b = building_of(office.people)
     let (nx, ny, aspect) = view_place(x, y, width, height)
+    let eye = view_eye(office.view, b, aspect)
+    office.pressed_under = under_pointer(office.people, b, eye, aspect, nx, ny)
+    office.pressing = true
     view_press(office.view, mut office.press, b, aspect, nx, ny, x, y)
+}
+
+/// Opens the thread pressed when the press did not move, then ends the press.
+@export("office_release")
+pub fn office_release(mut office: Office) needs { Page } {
+    let (pressing, target) = release_after(
+        office.pressing, office.pressed_under, office.press.moved, office.people, office.ids,
+    )
+    office.pressing = pressing
+    if target is .Some(id) { Page.open_thread(id) }
 }
 
 /// Drags the view so the point held at the press stays under the pointer, in CSS pixels, as long as the middle of the
@@ -703,6 +722,7 @@ pub fn office_answer(mut office: Office, notes: [u8], reply: [u8], seed: u32, se
                 }
                 office.missed_seconds = 0.0
                 admit(mut office.people, members, seed)
+                keep_members(mut office.ids, office.people, members)
                 end_errands_of_changed_slots(slots, office.people, mut office.errands)
                 round_errands(animated, a.errands, office.people, mut office.errands)
                 let after = building_of(office.people)

@@ -37,7 +37,7 @@ const writeSign = (text, width, height) => {
 }
 
 /** The functions `src/page.blood` declares in `WebGl` and `Page`. Blood knows a WebGL object by its place in `objects`. */
-const makeImports = ({ gl, bytes, onQuestion }) => {
+export const makeImports = ({ gl, bytes, onQuestion, onOpen }) => {
   const text = (pointer, length) => new TextDecoder().decode(bytes(pointer, length))
   const objects = []
   const keep = object => objects.push(object) - 1
@@ -129,18 +129,25 @@ const makeImports = ({ gl, bytes, onQuestion }) => {
         notes: bytes(notes, notesLength).slice(),
       }),
     page_now: () => BigInt(Date.now()),
+    page_open_thread: (pointer, length) =>
+      onOpen({ kind: 'thread', params: { threadId: text(pointer, length) } }),
   }
 }
 
 /** Starts an office of its own on `gl`'s canvas, drawn until `close`. */
-const openOffice = async gl => {
+export const openOffice = async (gl, root, label = null) => {
   const { canvas } = gl
   canvas.style.cursor = 'grab'
   canvas.style.touchAction = 'none'
   canvas.style.userSelect = 'none'
   let question
   const bytes = (pointer, length) => new Uint8Array(exports.memory.buffer, pointer >>> 0, length >>> 0)
-  const env = makeImports({ gl, bytes, onQuestion: asked => (question = asked) })
+  const env = makeImports({
+    gl,
+    bytes,
+    onQuestion: asked => (question = asked),
+    onOpen: panel => root.dispatchEvent(new CustomEvent('open-thread', { detail: panel })),
+  })
   const { exports } = await WebAssembly.instantiate(office, { env })
 
   const alloc = length => {
@@ -184,6 +191,26 @@ const openOffice = async gl => {
       active = event.pointerId
       exports.office_press(state, event.offsetX, event.offsetY, canvas.clientWidth, canvas.clientHeight)
       canvas.style.cursor = 'grabbing'
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'pointerup',
+    event => {
+      if (event.pointerId !== active) return
+      exports.office_release(state)
+      active = null
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId)
+      canvas.style.cursor = 'grab'
+    },
+    { signal },
+  )
+  canvas.addEventListener(
+    'pointercancel',
+    event => {
+      if (event.pointerId !== active) return
+      active = null
+      canvas.style.cursor = 'grab'
     },
     { signal },
   )
@@ -259,14 +286,26 @@ const openOffice = async gl => {
 }
 
 export default ({ Effect, Schema, invoke, html, ui }) => {
-  const Message = ui.UiSchema.TaggedEnum({ WebGlMissing: {} })
+  const Panel = Schema.Struct({
+    kind: Schema.String,
+    params: Schema.Record(Schema.String, Schema.Json),
+  })
+  const Message = ui.UiSchema.TaggedEnum({
+    WebGlMissing: {},
+    OpenPanel: { kind: Schema.String, params: Schema.Record(Schema.String, Schema.Json) },
+  })
+  const OfficeElement = html.Html.customElement({
+    tag: 'meat-factory-office',
+    events: { 'open-thread': Panel },
+  })
 
-  const Office = ui.Mount.make('MeatFactoryOffice', { args: {} }, canvas =>
+  const Office = ui.Mount.make('MeatFactoryOffice', { args: {} }, root =>
     Effect.gen(function* () {
-      const gl = canvas.getContext('webgl', { antialias: true })
+      const canvas = root.querySelector('canvas')
+      const gl = canvas === null ? null : canvas.getContext('webgl', { antialias: true })
       if (gl === null) return Message.WebGlMissing()
       const opened = yield* Effect.acquireRelease(
-        Effect.promise(() => openOffice(gl)),
+        Effect.promise(() => openOffice(gl, root, root.querySelector('[data-meat-factory-name]'))),
         ({ close }) => Effect.sync(close),
       )
       while (true) {
@@ -281,7 +320,9 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
     }),
   )
 
-  const events = ui.UiSchema.TaggedEnum({})
+  const events = ui.UiSchema.TaggedEnum({
+    OpenPanel: { kind: Schema.String, params: Schema.Record(Schema.String, Schema.Json) },
+  })
   const component = html.Html.component({
     name: 'MeatFactory',
     model: Schema.Struct({ webGl: Schema.Boolean }),
@@ -289,14 +330,22 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
     events,
   }).make({
     init: () => ({ webGl: true }),
-    update: { WebGlMissing: $ => $.set({ webGl: false }) },
+    update: {
+      WebGlMissing: $ => $.set({ webGl: false }),
+      OpenPanel: ($, { kind, params }) => $.emit(events.OpenPanel({ kind, params })),
+    },
     view: (h, { webGl }) =>
       webGl
-        ? h.canvas
-            .attr('role', 'img')
-            .attr('aria-label', 'An office where working agents are people at their desks, pinned agents stay at their own desk in glass offices against the far wall, also when idle, and idle agents who are not pinned rest in the open break area; a person visits the one they wrote to, or meets in a room when they wrote to several; drag to move over the plan, zoom with the wheel or a pinch, and double-click to see the whole office again')
-            .style({ display: 'block', width: '100%', height: '100%' })
+        ? OfficeElement(h)
+            .style({ display: 'block', width: '100%', height: '100%', position: 'relative' })
+            .on('open-thread', ({ kind, params }) => Message.OpenPanel({ kind, params }))
             .onMount(Office({}))
+            .children(
+              h.canvas
+                .attr('role', 'img')
+                .attr('aria-label', 'An office where working agents are people at their desks, pinned agents stay at their own desk in glass offices against the far wall, also when idle, and idle agents who are not pinned rest in the open break area; a person visits the one they wrote to, or meets in a room when they wrote to several; drag to move over the plan, zoom with the wheel or a pinch, and double-click to see the whole office again')
+                .style({ display: 'block', width: '100%', height: '100%' }),
+            )
         : h.p
             .attr('role', 'alert')
             .style({ margin: '0', padding: '24px', color: 'var(--notre-color-fg)' })

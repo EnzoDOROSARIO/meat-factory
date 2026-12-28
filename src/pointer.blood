@@ -1,0 +1,174 @@
+/// What the pointer is over: nobody, or a person's `thread_key`.
+namespace meat_factory
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Under {
+    Nothing
+    Someone(u64)
+}
+
+/// The most bytes of a thread's id kept for a click.
+pub const THREAD_ID_BYTES: u64 = 64
+
+/// A thread's id as text in page memory. Len 0 means it did not fit and was not kept.
+@repr(C) @derive(Copy, Eq)
+pub struct ThreadId {
+    len: u32
+    bytes: [u8; 64]
+}
+
+pub fn empty_thread_id() -> ThreadId { ThreadId { len: 0, bytes: [0; 64] } }
+
+/// Keeps a thread's id whole, or nothing when it is empty or too long.
+pub fn keep_thread_id(id: str) -> ThreadId {
+    let out = empty_thread_id()
+    if id.is_empty() || id.len() > THREAD_ID_BYTES { return out }
+    for i in 0..id.len() { out.bytes[i] = id.byte(i) }
+    out.len = id.len().to_u32()
+    out
+}
+
+pub fn thread_id_text(id: ThreadId) -> str {
+    if id.len == 0 { return "" }
+    std.text.from_utf8_lossy(id.bytes[0..id.len.to_u64()])
+}
+
+/// The body box of a person: half its width, its forward and backward reach, and its top.
+priv const BODY_HALF_WIDTH: f32 = 0.58
+priv const BODY_BACK: f32 = 0.34
+priv const BODY_FRONT: f32 = 0.34
+priv const SEATED_FRONT: f32 = 0.75
+priv const BODY_MARGIN: f32 = 0.06
+
+priv fn body_lift(b: Building, p: Person) -> f32 {
+    match break_seat_place(b, p) {
+        .Some(place) => (place.seat_height - BREAK_BASE_SEAT_HEIGHT) * UNIT * p.seated,
+        .None => 0.0,
+    }
+}
+
+/// Where a person's head top is, with the same seat lift as their drawn body.
+pub fn head_top(b: Building, p: Person) -> Vec3 {
+    let s = place_stance(b, p.spot, p.seated, p.sits_backwards)
+    vec3(s.x, TALK_HEAD_TOP + body_lift(b, p), s.z)
+}
+
+priv fn local_x(s: Stance, x: f32, z: f32) -> f32 { x * s.cos - z * s.sin }
+
+priv fn local_z(s: Stance, x: f32, z: f32) -> f32 { x * s.sin + z * s.cos }
+
+priv fn hit_axis(origin: f32, direction: f32, lo: f32, hi: f32, t_min: f32, t_max: f32) -> (f32, f32, bool) {
+    if std.f32.abs(direction) < 1e-7 {
+        return (t_min, t_max, origin >= lo && origin <= hi)
+    }
+    let a = (lo - origin) / direction
+    let b = (hi - origin) / direction
+    let near = std.f32.min(a, b)
+    let far = std.f32.max(a, b)
+    let next_min = std.f32.max(t_min, near)
+    let next_max = std.f32.min(t_max, far)
+    (next_min, next_max, next_min <= next_max)
+}
+
+/// Whether the ray from `eye` along `ray` crosses `p`'s body; gives how far away it first does.
+priv fn body_hit(b: Building, p: Person, eye: Vec3, ray: Vec3) -> Option<f32> {
+    let s = place_stance(b, p.spot, p.seated, p.sits_backwards)
+    let dx = eye.x - s.x
+    let dz = eye.z - s.z
+    let ox = local_x(s, dx, dz)
+    let oz = local_z(s, dx, dz)
+    let oy = eye.y
+    let rx = local_x(s, ray.x, ray.z)
+    let rz = local_z(s, ray.x, ray.z)
+    let ry = ray.y
+    let seated = std.f32.clamp(p.seated, 0.0, 1.0)
+    let front = std.f32.lerp(BODY_FRONT, SEATED_FRONT, seated)
+    let top = TALK_HEAD_TOP + body_lift(b, p) + BODY_MARGIN
+    let t_min: f32 = 0.0
+    let t_max = std.f32.INFINITY
+    let (a, c, x_ok) = hit_axis(ox, rx, -BODY_HALF_WIDTH, BODY_HALF_WIDTH, t_min, t_max)
+    if !x_ok { return .None }
+    t_min = a
+    t_max = c
+    let (a, c, y_ok) = hit_axis(oy, ry, 0.0, top, t_min, t_max)
+    if !y_ok { return .None }
+    t_min = a
+    t_max = c
+    let (a, c, z_ok) = hit_axis(oz, rz, -BODY_BACK, front, t_min, t_max)
+    if !z_ok { return .None }
+    t_min = a
+    t_max = c
+    .Some(t_min)
+}
+
+/// The nearest drawn person whose body the pointer's ray crosses.
+pub fn under_pointer(
+    people: [Person], b: Building, eye: Vec3, aspect: f32, nx: f32, ny: f32,
+) -> Under {
+    let ray = view_ray(aspect, nx, ny)
+    let best = Under.Nothing
+    let best_t = std.f32.INFINITY
+    let best_thread = std.u64.MAX
+    for p in people {
+        if !drawn(p) { continue }
+        let .Some(t) = body_hit(b, p, eye, ray) else { continue }
+        if t < best_t || (t == best_t && p.thread < best_thread) {
+            best = .Someone(p.thread)
+            best_t = t
+            best_thread = p.thread
+        }
+    }
+    best
+}
+
+/// What is under the pointer, nothing while a press has moved the plan.
+pub fn pointer_under(
+    people: [Person], b: Building, eye: Vec3, aspect: f32, nx: f32, ny: f32, moved: bool,
+) -> Under {
+    if moved { return .Nothing }
+    under_pointer(people, b, eye, aspect, nx, ny)
+}
+
+/// Copies the ids of everyone in `members` into their slots; someone leaving keeps theirs.
+pub fn keep_members(mut ids: [ThreadId], people: [Person], members: [Member]) {
+    for i in 0..people.len() {
+        if i >= ids.len() { break }
+        let p = people[i]
+        if p.thread == NOBODY {
+            ids[i] = empty_thread_id()
+            continue
+        }
+        for m in members {
+            if thread_key(m.thread) == p.thread {
+                ids[i] = keep_thread_id(m.thread)
+                break
+            }
+        }
+    }
+}
+
+/// Ends a press and gives the thread it opens: the person under the press, if it did not move and their id was kept.
+pub fn release_after(
+    pressing: bool, under: Under, moved: bool, people: [Person], ids: [ThreadId],
+) -> (bool, Option<str>) {
+    if !pressing || moved { return (false, .None) }
+    let .Someone(thread) = under else { return (false, .None) }
+    let count = std.num.min(people.len(), ids.len())
+    for i in 0..count {
+        let p = people[i]
+        if p.thread != thread || !drawn(p) { continue }
+        let id = ids[i]
+        if id.len == 0 { return (false, .None) }
+        return (false, .Some(thread_id_text(id)))
+    }
+    (false, .None)
+}
+
+/// Where a person's head point lands in the view: from 0 to 1, from the top left.
+pub fn screen_place(m: [f32], p: Vec3) -> Option<(f32, f32)> {
+    let x = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]
+    let y = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]
+    let w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]
+    if w <= 0.0001 { return .None }
+    .Some((x / w * 0.5 + 0.5, 0.5 - y / w * 0.5))
+}

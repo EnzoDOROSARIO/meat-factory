@@ -1,0 +1,256 @@
+namespace meat_factory
+
+priv fn pointer_building() -> Building {
+    building_for([
+        Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false },
+        Place { room: 2, island: 0, seat: 0, office: true },
+    ])
+}
+
+priv fn pointer_person(name: str) -> Person {
+    let p = enter(thread_key(name), 7)
+    p.spot = Spot { x: 1.2, z: 1.0, heading: 0.3 }
+    p.place = Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }
+    p.seated = 0.0
+    p.gait = 0.0
+    p.works = true
+    p
+}
+
+priv fn is_someone(under: Under, name: str) -> bool {
+    match under {
+        .Someone(key) => key == thread_key(name),
+        .Nothing => false,
+    }
+}
+
+priv fn aim_at_body(b: Building, p: Person, eye: Vec3, aspect: f32) -> (f32, f32) {
+    let s = place_stance(b, p.spot, p.seated, p.sits_backwards)
+    let middle = vec3(s.x, 0.95, s.z)
+    let m = camera_matrix(eye, aspect)
+    let (sx, sy) = screen_place(m, middle) ?? (0.0, 0.0)
+    (sx * 2.0 - 1.0, 1.0 - sy * 2.0)
+}
+
+priv fn pointer_eye(b: Building, aspect: f32) -> Vec3 {
+    view_eye(View { chosen: false, eye: vec3(0.0, 0.0, 0.0) }, b, aspect)
+}
+
+test "a ray through a person finds them standing, walking, seated, resting, meeting, at the whiteboard and in an office" {
+    let b = pointer_building()
+    let aspect: f32 = 1.6
+    let eye = pointer_eye(b, aspect)
+
+    let standing = pointer_person("Ada")
+    let (nx, ny) = aim_at_body(b, standing, eye, aspect)
+    assert is_someone(under_pointer([standing], b, eye, aspect, nx, ny), "Ada")
+
+    let walking = pointer_person("Bo")
+    walking.spot = Spot { x: 2.0, z: 3.2, heading: 1.1 }
+    walking.gait = 1.0
+    let (nx, ny) = aim_at_body(b, walking, eye, aspect)
+    assert is_someone(under_pointer([walking], b, eye, aspect, nx, ny), "Bo")
+
+    let desk = pointer_person("Cy")
+    desk.place = Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 1, office: false }
+    desk.spot = desk_in_building(b, desk.place)
+    desk.seated = 1.0
+    desk.sits_backwards = false
+    let (nx, ny) = aim_at_body(b, desk, eye, aspect)
+    assert is_someone(under_pointer([desk], b, eye, aspect, nx, ny), "Cy")
+
+    let resting = pointer_person("Dee")
+    resting.works = false
+    resting.place = Place { room: OPEN_SPACE_ROOM_NUMBER, island: 0, seat: 0, office: false }
+    resting.break_slot = 5
+    let break_at = break_place(b, resting.break_slot)
+    resting.spot = break_at.spot
+    resting.seated = 1.0
+    resting.sits_backwards = break_at.backwards
+    let (nx, ny) = aim_at_body(b, resting, eye, aspect)
+    assert is_someone(under_pointer([resting], b, eye, aspect, nx, ny), "Dee")
+
+    let meeting = pointer_person("Eve")
+    meeting.spot = meeting_place_at(b, 0, 0).spot
+    meeting.seated = 1.0
+    let (nx, ny) = aim_at_body(b, meeting, eye, aspect)
+    assert is_someone(under_pointer([meeting], b, eye, aspect, nx, ny), "Eve")
+
+    let writer = pointer_person("Fay")
+    writer.spot = whiteboard_place(0)
+    let (nx, ny) = aim_at_body(b, writer, eye, aspect)
+    assert is_someone(under_pointer([writer], b, eye, aspect, nx, ny), "Fay")
+
+    let pinned = pointer_person("Gus")
+    pinned.place = Place { room: 2, island: 0, seat: 0, office: true }
+    pinned.spot = desk_in_building(b, pinned.place)
+    pinned.seated = 1.0
+    let (nx, ny) = aim_at_body(b, pinned, eye, aspect)
+    assert is_someone(under_pointer([pinned], b, eye, aspect, nx, ny), "Gus")
+}
+
+test "a person is found at the whole view and zoomed in, and a ray beside them finds nobody" {
+    let b = pointer_building()
+    let aspect: f32 = 1.6
+    let p = pointer_person("Ada")
+
+    let whole = camera_eye(size(b), aspect)
+    let (nx, ny) = aim_at_body(b, p, whole, aspect)
+    assert is_someone(under_pointer([p], b, whole, aspect, nx, ny), "Ada")
+    let s = place_stance(b, p.spot, p.seated, p.sits_backwards)
+    let beside = vec3(s.x + 1.3 * s.cos, 0.95, s.z - 1.3 * s.sin)
+    let (sx, sy) = screen_place(camera_matrix(whole, aspect), beside) ?? (0.0, 0.0)
+    assert under_pointer([p], b, whole, aspect, sx * 2.0 - 1.0, 1.0 - sy * 2.0) is .Nothing
+
+    let v = View { chosen: false, eye: vec3(0.0, 0.0, 0.0) }
+    for _ in 0..20 { view_wheel(mut v, b, aspect, 0.0, 0.0, -1000.0, 0, false) }
+    let near = view_eye(v, b, aspect)
+    let near_person = p
+    near_person.spot = Spot { x: 1.2, z: 1.0, heading: 0.3 }
+    let (nx, ny) = aim_at_body(b, near_person, near, aspect)
+    assert is_someone(under_pointer([near_person], b, near, aspect, nx, ny), "Ada")
+}
+
+test "someone not drawn is not found" {
+    let b = pointer_building()
+    let aspect: f32 = 1.6
+    let eye = pointer_eye(b, aspect)
+    let p = pointer_person("Ada")
+    let (nx, ny) = aim_at_body(b, p, eye, aspect)
+
+    let gone = p
+    gone.gone = true
+    assert under_pointer([gone], b, eye, aspect, nx, ny) is .Nothing
+    let waiting = p
+    waiting.delay = 0.5
+    assert under_pointer([waiting], b, eye, aspect, nx, ny) is .Nothing
+    let empty = p
+    empty.thread = NOBODY
+    assert under_pointer([empty], b, eye, aspect, nx, ny) is .Nothing
+}
+
+test "of two overlapping people the nearest wins, whatever the slot order" {
+    let b = pointer_building()
+    let aspect: f32 = 1.6
+    let eye = pointer_eye(b, aspect)
+    let near = pointer_person("Near")
+    let far = pointer_person("Far")
+    near.spot = Spot { x: 0.0, z: 0.0, heading: 0.0 }
+    let s = place_stance(b, near.spot, near.seated, near.sits_backwards)
+    let target_y: f32 = 0.6
+    let lambda = (eye.y - target_y) / (eye.y - 0.95)
+    let far_spot = Spot {
+        x: (eye.x + lambda * (s.x - eye.x) - corner_stance(b, 0, 0).x) / UNIT,
+        z: (eye.z + lambda * (s.z - eye.z) - corner_stance(b, 0, 0).z) / UNIT,
+        heading: 0.0,
+    }
+    far.spot = far_spot
+    let (nx, ny) = aim_at_body(b, near, eye, aspect)
+    let under = under_pointer([near, far], b, eye, aspect, nx, ny)
+    assert is_someone(under, "Near")
+    let reversed = under_pointer([far, near], b, eye, aspect, nx, ny)
+    assert is_someone(reversed, "Near")
+}
+
+test "press and release opens the pressed thread only without moving" {
+    let p = pointer_person("Ada")
+    let ids = [keep_thread_id("thread-ada")]
+    let people = [p]
+    let under = Under.Someone(thread_key("Ada"))
+
+    let (pressing, target) = release_after(true, under, false, people, ids)
+    assert !pressing
+    assert target is .Some("thread-ada")
+    let (again, second) = release_after(pressing, under, false, people, ids)
+    assert !again && second is .None
+    let (none, unpressed) = release_after(false, under, false, people, ids)
+    assert !none && unpressed is .None
+    let (_, moved) = release_after(true, under, true, people, ids)
+    assert moved is .None
+    let (_, nobody) = release_after(true, Under.Nothing, false, people, ids)
+    assert nobody is .None
+}
+
+test "a press that moves more than 3 CSS pixels opens nothing, whether it starts or ends on a character" {
+    let b = pointer_building()
+    let aspect: f32 = 1.6
+    let p = pointer_person("Ada")
+    let ids = [keep_thread_id("thread-ada")]
+    let people = [p]
+    let under = Under.Someone(thread_key("Ada"))
+    let v = View { chosen: false, eye: vec3(0.0, 0.0, 0.0) }
+    let press = Press { held: vec3(0.0, 0.0, 0.0), x: 100.0, y: 100.0, moved: false }
+    view_press(v, mut press, b, aspect, 0.0, 0.0, 100.0, 100.0)
+    view_drag(mut v, mut press, b, aspect, 0.0, 0.0, 103.0, 100.0)
+    let (_, small) = release_after(true, under, press.moved, people, ids)
+    assert small is .Some("thread-ada")
+    view_press(v, mut press, b, aspect, 0.0, 0.0, 100.0, 100.0)
+    view_drag(mut v, mut press, b, aspect, 0.02, 0.0, 104.0, 100.0)
+    let (_, moved) = release_after(true, under, press.moved, people, ids)
+    assert moved is .None
+    view_press(v, mut press, b, aspect, 0.0, 0.0, 104.0, 100.0)
+    view_drag(mut v, mut press, b, aspect, -0.02, 0.0, 100.0, 100.0)
+    let (_, ended_elsewhere) = release_after(true, under, press.moved, people, ids)
+    assert ended_elsewhere is .None
+}
+
+test "a slot given to someone else before release does not open the wrong thread" {
+    let p = pointer_person("Bo")
+    let ids = [keep_thread_id("thread-bo")]
+    let people = [p]
+    let (_, target) = release_after(true, Under.Someone(thread_key("Ada")), false, people, ids)
+    assert target is .None
+}
+
+test "an id too long is not stored and that person cannot be clicked" {
+    let long = "01234567890123456789012345678901234567890123456789012345678901234"
+    assert long.len() == THREAD_ID_BYTES + 1
+    let stored = keep_thread_id(long)
+    assert stored.len == 0
+    let exact = "0123456789012345678901234567890123456789012345678901234567890123"
+    assert exact.len() == THREAD_ID_BYTES
+    assert keep_thread_id(exact).len == THREAD_ID_BYTES
+
+    let p = enter(thread_key(long), 7)
+    let ids = [empty_thread_id()]
+    let m = member(long, "", long, true)
+    keep_members(mut ids, [p], [m])
+    assert ids[0].len == 0
+    let (_, target) = release_after(true, Under.Someone(thread_key(long)), false, [p], ids)
+    assert target is .None
+}
+
+test "leaving people keep their ids and people get theirs when a round completes" {
+    let ada = pointer_person("Ada")
+    let ids = [empty_thread_id()]
+    keep_members(mut ids, [ada], [member("Ada", "", "Ada", true)])
+    assert thread_id_text(ids[0]) == "Ada"
+    ada.leaving = true
+    keep_members(mut ids, [ada], [])
+    assert thread_id_text(ids[0]) == "Ada"
+}
+
+test "nothing is under the pointer while dragging" {
+    let b = pointer_building()
+    let aspect: f32 = 1.6
+    let eye = pointer_eye(b, aspect)
+    let p = pointer_person("Ada")
+    let (nx, ny) = aim_at_body(b, p, eye, aspect)
+    assert is_someone(pointer_under([p], b, eye, aspect, nx, ny, false), "Ada")
+    assert pointer_under([p], b, eye, aspect, nx, ny, true) is .Nothing
+}
+
+test "the label place is above the head and follows a walking person" {
+    let b = pointer_building()
+    let aspect: f32 = 1.6
+    let eye = pointer_eye(b, aspect)
+    let p = pointer_person("Ada")
+    let m = camera_matrix(eye, aspect)
+    let (x0, y0) = screen_place(m, head_top(b, p)) ?? (0.0, 0.0)
+    let body = place_stance(b, p.spot, p.seated, p.sits_backwards)
+    let (bx, by) = screen_place(m, vec3(body.x, 0.95, body.z)) ?? (0.0, 0.0)
+    assert y0 < by
+    p.spot = Spot { x: p.spot.x + 1.0, z: p.spot.z + 0.5, heading: 0.3 }
+    let (x1, y1) = screen_place(m, head_top(b, p)) ?? (0.0, 0.0)
+    assert x1 != x0 || y1 != y0
+}
