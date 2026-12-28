@@ -155,6 +155,7 @@ export const makeImports = ({
     page_now: () => BigInt(Date.now()),
     page_open_thread: (pointer, length) =>
       onOpen({ kind: 'thread', params: { threadId: text(pointer, length) } }),
+    page_open_board: () => onOpen({ kind: 'backlog.board', params: {} }),
     page_pointer: clickable => onPointer(clickable !== 0),
     page_show_name: (pointer, length, x, y) => onShowName(text(pointer, length), x, y),
     page_hide_name: () => onHideName(),
@@ -441,7 +442,7 @@ export default ({ Effect, Schema, invoke, html, ui }) => {
             .children(
               h.canvas
                 .attr('role', 'img')
-                .attr('aria-label', 'An office where working agents are people at their desks, pinned agents stay at their own desk in glass offices against the far wall, also when idle, and idle agents who are not pinned rest in the open break area; a person visits the one they wrote to, or meets in a room when they wrote to several; hover over a person to see their thread name, click to open it, drag to move over the plan, zoom with the wheel or a pinch, and double-click to see the whole office again')
+                .attr('aria-label', 'An office where working agents are people at their desks, pinned agents stay at their own desk in glass offices against the far wall, also when idle, and idle agents who are not pinned rest in the open break area; a person visits the one they wrote to, or meets in a room when they wrote to several; hover over a person to see their thread name, click to open it; a click on the whiteboard, when it is shown, opens the Board; drag to move over the plan, zoom with the wheel or a pinch, and double-click to see the whole office again')
                 .style({ display: 'block', width: '100%', height: '100%' }),
               h.div
                 .attr('data-meat-factory-name', '')

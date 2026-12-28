@@ -67,6 +67,7 @@ extern service Page {
     fn ask(operation: [u8], input: [u8], wait: u32, notes: [u8]) = "page_ask";
     fn now() -> u64 = "page_now";
     fn open_thread(id: [u8]) = "page_open_thread";
+    fn open_board() = "page_open_board";
     fn pointer(clickable: u32) = "page_pointer";
     fn show_name(name: [u8], x: f32, y: f32) = "page_show_name";
     fn hide_name() = "page_hide_name";
@@ -480,7 +481,6 @@ pub struct Office {
     /// Each person's thread id and title as text in page memory, in the same slot as the person.
     ids: [ThreadId; 256]
     titles: [TitleText; 256]
-    /// A press is under way, and the thread of whoever was under it when it went down.
     pressing: bool
     pressed_under: Under
     /// True while the mouse or pen pointer is there; where it last was, in view units.
@@ -682,13 +682,11 @@ priv fn show_hover(mut office: Office, b: Building, eye: Vec3, aspect: f32) need
         Under.Nothing
     } else {
         pointer_under(
-            office.people, b, eye, aspect, office.pointer_x, office.pointer_y, office.pressing, office.press.moved,
+            office.people, b, office.board, eye, aspect, office.pointer_x, office.pointer_y, office.pressing,
+            office.press.moved,
         )
     }
-    let clickable = match under {
-        .Someone(_) => true,
-        .Nothing => false,
-    }
+    let clickable = under_clickable(under)
     if clickable != office.pointer_clickable {
         office.pointer_clickable = clickable
         Page.pointer(if clickable { 1 } else { 0 })
@@ -728,26 +726,27 @@ pub fn office_leave(mut office: Office) { office.pointer_on = false }
 @export("office_cancel")
 pub fn office_cancel(mut office: Office) { cancel_press(mut office.pressing) }
 
-/// Remembers the floor point under the pointer, where it was pressed and who was under it, in CSS pixels.
+/// Remembers the floor point under the pointer, where it was pressed and what was under it, in CSS pixels.
 @export("office_press")
 pub fn office_press(mut office: Office, x: f32, y: f32, width: f32, height: f32) {
     if width <= 0.0 || height <= 0.0 { return }
     let b = building_of(office.people)
     let (nx, ny, aspect) = view_place(x, y, width, height)
     let eye = view_eye(office.view, b, aspect)
-    office.pressed_under = under_pointer(office.people, b, eye, aspect, nx, ny)
+    office.pressed_under = under_pointer(office.people, b, office.board, eye, aspect, nx, ny)
     office.pressing = true
     view_press(office.view, mut office.press, b, aspect, nx, ny, x, y)
 }
 
-/// Opens the thread pressed when the press did not move, then ends the press.
 @export("office_release")
 pub fn office_release(mut office: Office) needs { Page } {
+    let opens_board = release_opens_board(office.pressing, office.pressed_under, office.press.moved)
     let (pressing, target) = release_after(
         office.pressing, office.pressed_under, office.press.moved, office.people, office.ids,
     )
     office.pressing = pressing
     if target is .Some(id) { Page.open_thread(id) }
+    if opens_board { Page.open_board() }
 }
 
 /// Drags the view so the point held at the press stays under the pointer, in CSS pixels, as long as the middle of the

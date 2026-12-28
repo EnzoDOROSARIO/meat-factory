@@ -46,6 +46,8 @@ When an agent changes a card, its character walks to the whiteboard, shows the t
 
 Turn it on in **Settings > Plugins > Meat factory > Whiteboard**. It is off by default and needs the Board plugin.
 
+A click on the whiteboard opens NOTREcode's Board in a new tab next to the office; when the Board is already open, that tab comes forward instead.
+
 ### Moving around
 
 People come in and leave by the door. Hover over a person to see the title of their thread, and click them or tap them with a finger to open their thread as a tab next to the office. Drag to move over the office, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.

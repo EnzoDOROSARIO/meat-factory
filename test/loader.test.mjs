@@ -63,7 +63,7 @@ export const loadLoader = async () => {
     instantiate: (module, imports) => instantiate(module, imports),
   }
   const module = await import(`../web/loader.js?test=${loaderId++}`)
-  const start = async ({ id = 'thread-ada', width = 800, height = 500 } = {}) => {
+  const start = async ({ id = 'thread-ada', openBoard = false, width = 800, height = 500 } = {}) => {
     const calls = []
     const listeners = []
     let capturedEnv = null
@@ -106,6 +106,10 @@ export const loadLoader = async () => {
           office_whole: () => calls.push('whole'),
           office_release: () => {
             calls.push('release')
+            if (openBoard) {
+              env.page_open_board()
+              return
+            }
             const text = new TextEncoder().encode(id)
             new Uint8Array(buffer, 100, text.length).set(text)
             env.page_open_thread(100, text.length)
@@ -230,6 +234,30 @@ test('page_open_thread sends exactly the thread panel and the root dispatches it
   imports.page_open_thread(0, 5)
   assert.deepEqual(seen, [{ kind: 'thread', params: { threadId: 'hello' } }])
   assert.deepEqual(Object.keys(seen[0]).sort(), ['kind', 'params'])
+})
+
+test('page_open_board sends exactly the Board panel and the root dispatches it', async () => {
+  const loader = await loadLoader()
+  const { dispatch, listeners } = await loader.start({ openBoard: true })
+  dispatch('pointerdown', pointer())
+  dispatch('pointerup', pointer())
+  assert.equal(listeners.length, 1)
+  assert.equal(listeners[0].type, 'open-panel')
+  assert.deepEqual(listeners[0].detail, { kind: 'backlog.board', params: {} })
+  assert.deepEqual(Object.keys(listeners[0].detail).sort(), ['kind', 'params'])
+  assert.deepEqual(Object.keys(listeners[0].detail.params), [])
+
+  const seen = []
+  const imports = loader.makeImports({
+    gl: {},
+    bytes: () => new Uint8Array(new TextEncoder().encode('hello')),
+    onQuestion() {},
+    onOpen: panel => seen.push(panel),
+  })
+  imports.page_open_board()
+  assert.deepEqual(seen, [{ kind: 'backlog.board', params: {} }])
+  assert.deepEqual(Object.keys(seen[0]).sort(), ['kind', 'params'])
+  assert.deepEqual(Object.keys(seen[0].params), [])
 })
 
 test('a mouse or pen hovers, a finger does not, and pointerleave leaves', async () => {

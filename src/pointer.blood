@@ -1,11 +1,13 @@
 namespace meat_factory
 
-/// What the pointer is over: nobody, or a person's `thread_key`.
 @repr(C, u8) @derive(Copy, Eq)
 pub enum Under {
     Nothing
     Someone(u64)
+    Whiteboard
 }
+
+pub fn under_clickable(under: Under) -> bool { match under { .Someone(_) | .Whiteboard => true, .Nothing => false } }
 
 pub const THREAD_ID_BYTES: u64 = 64
 pub const TITLE_BYTES: u64 = 240
@@ -143,9 +145,8 @@ priv fn body_hit(b: Building, p: Person, eye: Vec3, ray: Vec3) -> Option<f32> {
     .Some(t_min)
 }
 
-/// The nearest drawn person whose body the pointer's ray crosses.
 pub fn under_pointer(
-    people: [Person], b: Building, eye: Vec3, aspect: f32, nx: f32, ny: f32,
+    people: [Person], b: Building, board: Board, eye: Vec3, aspect: f32, nx: f32, ny: f32,
 ) -> Under {
     let ray = view_ray(aspect, nx, ny)
     let best = Under.Nothing
@@ -160,14 +161,20 @@ pub fn under_pointer(
             best_thread = p.thread
         }
     }
+    if best is .Nothing && whiteboard_hit(b, board, eye, aspect, nx, ny) { return .Whiteboard }
     best
 }
 
 pub fn pointer_under(
-    people: [Person], b: Building, eye: Vec3, aspect: f32, nx: f32, ny: f32, pressing: bool, moved: bool,
+    people: [Person], b: Building, board: Board, eye: Vec3, aspect: f32, nx: f32, ny: f32, pressing: bool,
+    moved: bool,
 ) -> Under {
     if pressing && moved { return .Nothing }
-    under_pointer(people, b, eye, aspect, nx, ny)
+    under_pointer(people, b, board, eye, aspect, nx, ny)
+}
+
+pub fn release_opens_board(pressing: bool, under: Under, moved: bool) -> bool {
+    pressing && !moved && under is .Whiteboard
 }
 
 /// Copies the ids and titles of everyone in `members` into their slots; someone leaving keeps theirs.
