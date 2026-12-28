@@ -288,17 +288,23 @@ test "cancelling a press ends it without opening anything" {
 test "after a drag is released a pointer over a person finds them again" {
     let b = pointer_building()
     let aspect: f32 = 1.6
-    let eye = pointer_eye(b, aspect)
     let p = pointer_person("Ada")
+    let ids = [keep_thread_id("thread-ada")]
+    let people = [p]
+    let under = Under.Someone(thread_key("Ada"))
+    let v = View { chosen: false, eye: vec3(0.0, 0.0, 0.0) }
+    let press = Press { held: vec3(0.0, 0.0, 0.0), x: 100.0, y: 100.0, moved: false }
+    view_press(v, mut press, b, aspect, 0.0, 0.0, 100.0, 100.0)
+    view_drag(mut v, mut press, b, aspect, 0.02, 0.0, 104.0, 100.0)
+    assert press.moved
+    let eye = view_eye(v, b, aspect)
     let (nx, ny) = aim_at_body(b, p, eye, aspect)
     let pressing = true
-    let moved_press = Press { held: vec3(0.0, 0.0, 0.0), x: 100.0, y: 100.0, moved: true }
-    let dragging = pressing && moved_press.moved
-    assert pointer_under([p], b, eye, aspect, nx, ny, dragging) is .Nothing
-    let after_release = false
-    let still_dragging = after_release && moved_press.moved
-    assert is_someone(pointer_under([p], b, eye, aspect, nx, ny, still_dragging), "Ada")
-    assert moved_press.moved
+    assert pointer_under([p], b, eye, aspect, nx, ny, pressing, press.moved) is .Nothing
+    let (after_release, target) = release_after(pressing, under, press.moved, people, ids)
+    assert !after_release && target is .None
+    assert press.moved
+    assert is_someone(pointer_under([p], b, eye, aspect, nx, ny, after_release, press.moved), "Ada")
 }
 
 test "nothing is under the pointer while dragging" {
@@ -307,8 +313,34 @@ test "nothing is under the pointer while dragging" {
     let eye = pointer_eye(b, aspect)
     let p = pointer_person("Ada")
     let (nx, ny) = aim_at_body(b, p, eye, aspect)
-    assert is_someone(pointer_under([p], b, eye, aspect, nx, ny, false), "Ada")
-    assert pointer_under([p], b, eye, aspect, nx, ny, true) is .Nothing
+    assert is_someone(pointer_under([p], b, eye, aspect, nx, ny, false, false), "Ada")
+    assert pointer_under([p], b, eye, aspect, nx, ny, true, true) is .Nothing
+    assert is_someone(pointer_under([p], b, eye, aspect, nx, ny, false, true), "Ada")
+}
+
+test "a person behind the left wall is found only through the door opening, never through the wall" {
+    let b = pointer_building()
+    let aspect: f32 = 1.6
+    let porch = pointer_person("Ada")
+    porch.spot = porch_spot(b)
+    porch.seated = 0.0
+    let s = place_stance(b, porch.spot, porch.seated, porch.sits_backwards)
+    let wall = corner_stance(b, 0, 0)
+
+    let through_wall = vec3(10.0, 3.0, s.z + 20.0)
+    let (nx, ny) = aim_at_body(b, porch, through_wall, aspect)
+    assert under_pointer([porch], b, through_wall, aspect, nx, ny) is .Nothing
+
+    let through_door = vec3(10.0, 3.0, s.z)
+    let (nx, ny) = aim_at_body(b, porch, through_door, aspect)
+    assert is_someone(under_pointer([porch], b, through_door, aspect, nx, ny), "Ada")
+
+    let inside = porch
+    inside.spot = Spot { x: 0.1, z: porch.spot.z, heading: porch.spot.heading }
+    assert inside.spot.x >= 0.0
+    let (nx, ny) = aim_at_body(b, inside, through_wall, aspect)
+    assert is_someone(under_pointer([inside], b, through_wall, aspect, nx, ny), "Ada")
+    assert wall.x > s.x
 }
 
 test "the label place is above the head and follows a walking person" {

@@ -7,9 +7,7 @@ pub enum Under {
     Someone(u64)
 }
 
-/// The most bytes of a thread's id kept for a click.
 pub const THREAD_ID_BYTES: u64 = 64
-/// The most bytes of a person's title kept for a label.
 pub const TITLE_BYTES: u64 = 240
 
 /// A thread's id as text in page memory. Len 0 means it did not fit and was not kept.
@@ -30,7 +28,6 @@ pub fn empty_thread_id() -> ThreadId { ThreadId { len: 0, bytes: [0; 64] } }
 
 pub fn empty_title() -> TitleText { TitleText { len: 0, bytes: [0; 240] } }
 
-/// Keeps a thread's id whole, or nothing when it is empty or too long.
 pub fn keep_thread_id(id: str) -> ThreadId {
     let out = empty_thread_id()
     if id.is_empty() || id.len() > THREAD_ID_BYTES { return out }
@@ -44,7 +41,6 @@ pub fn thread_id_text(id: ThreadId) -> str {
     std.text.from_utf8_lossy(id.bytes[0..id.len.to_u64()])
 }
 
-/// Keeps a title, cut between characters at 240 bytes with an ellipsis when it is longer.
 pub fn keep_title(title: str) -> TitleText {
     let out = empty_title()
     if title.is_empty() { return out }
@@ -67,27 +63,19 @@ pub fn title_text(title: TitleText) -> str {
     std.text.from_utf8_lossy(title.bytes[0..title.len.to_u64()])
 }
 
-/// The body box of a person: half its width, its forward and backward reach, and its top.
+/// The body box of a person: half its width, its backward and forward reach, and a margin.
 priv const BODY_HALF_WIDTH: f32 = 0.58
 priv const BODY_BACK: f32 = 0.34
 priv const BODY_FRONT: f32 = 0.34
 priv const SEATED_FRONT: f32 = 0.75
 priv const BODY_MARGIN: f32 = 0.06
 
-priv fn body_lift(b: Building, p: Person) -> f32 {
-    match break_seat_place(b, p) {
-        .Some(place) => (place.seat_height - BREAK_BASE_SEAT_HEIGHT) * UNIT * p.seated,
-        .None => 0.0,
-    }
-}
-
 /// Where a person's head top is, with the same seat lift as their drawn body.
 pub fn head_top(b: Building, p: Person) -> Vec3 {
     let s = place_stance(b, p.spot, p.seated, p.sits_backwards)
-    vec3(s.x, TALK_HEAD_TOP + body_lift(b, p), s.z)
+    vec3(s.x, TALK_HEAD_TOP + seat_lift(b, p), s.z)
 }
 
-/// Where a label above a person's head points.
 pub fn label_anchor(b: Building, p: Person) -> Vec3 {
     let top = head_top(b, p)
     vec3(top.x, top.y + TALK_GAP, top.z)
@@ -110,8 +98,22 @@ priv fn hit_axis(origin: f32, direction: f32, lo: f32, hi: f32, t_min: f32, t_ma
     (next_min, next_max, next_min <= next_max)
 }
 
+priv fn clears_left_wall(b: Building, eye: Vec3, ray: Vec3) -> bool {
+    let origin = corner_stance(b, 0, 0)
+    if std.f32.abs(ray.x) < 1e-7 { return false }
+    let at = (origin.x - eye.x) / ray.x
+    if at <= 0.0 { return false }
+    let y = eye.y + ray.y * at
+    if y > WALL_HEIGHT * UNIT { return true }
+    let z = eye.z + ray.z * at
+    let door_start = origin.z + building_door_start(b) * UNIT
+    let door_end = origin.z + (building_door_start(b) + 1.0) * UNIT
+    z >= door_start && z <= door_end
+}
+
 /// Whether the ray from `eye` along `ray` crosses `p`'s body; gives how far away it first does.
 priv fn body_hit(b: Building, p: Person, eye: Vec3, ray: Vec3) -> Option<f32> {
+    if p.spot.x < 0.0 && !clears_left_wall(b, eye, ray) { return .None }
     let s = place_stance(b, p.spot, p.seated, p.sits_backwards)
     let dx = eye.x - s.x
     let dz = eye.z - s.z
@@ -123,7 +125,7 @@ priv fn body_hit(b: Building, p: Person, eye: Vec3, ray: Vec3) -> Option<f32> {
     let ry = ray.y
     let seated = std.f32.clamp(p.seated, 0.0, 1.0)
     let front = std.f32.lerp(BODY_FRONT, SEATED_FRONT, seated)
-    let top = TALK_HEAD_TOP + body_lift(b, p) + BODY_MARGIN
+    let top = TALK_HEAD_TOP + seat_lift(b, p) + BODY_MARGIN
     let t_min: f32 = 0.0
     let t_max = std.f32.INFINITY
     let (a, c, x_ok) = hit_axis(ox, rx, -BODY_HALF_WIDTH, BODY_HALF_WIDTH, t_min, t_max)
@@ -161,11 +163,10 @@ pub fn under_pointer(
     best
 }
 
-/// What is under the pointer, nothing while a press has moved the plan.
 pub fn pointer_under(
-    people: [Person], b: Building, eye: Vec3, aspect: f32, nx: f32, ny: f32, moved: bool,
+    people: [Person], b: Building, eye: Vec3, aspect: f32, nx: f32, ny: f32, pressing: bool, moved: bool,
 ) -> Under {
-    if moved { return .Nothing }
+    if pressing && moved { return .Nothing }
     under_pointer(people, b, eye, aspect, nx, ny)
 }
 
@@ -192,7 +193,6 @@ pub fn keep_members(mut ids: [ThreadId], mut titles: [TitleText], people: [Perso
     }
 }
 
-/// The slot of the drawn person a pointer target names.
 pub fn person_slot(people: [Person], under: Under) -> Option<u64> {
     let .Someone(thread) = under else { return .None }
     for i in 0..people.len() {
@@ -202,7 +202,6 @@ pub fn person_slot(people: [Person], under: Under) -> Option<u64> {
     .None
 }
 
-/// Ends a press without opening anything.
 pub fn cancel_press(mut pressing: bool) { pressing = false }
 
 /// Ends a press and gives the thread it opens: the person under the press, if it did not move and their id was kept.
@@ -222,7 +221,7 @@ pub fn release_after(
     (false, .None)
 }
 
-/// Where a person's head point lands in the view: from 0 to 1, from the top left.
+/// Where a point lands in the view: 0 to 1 from the top left, outside that off the view.
 pub fn screen_place(m: [f32], p: Vec3) -> Option<(f32, f32)> {
     let x = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]
     let y = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]

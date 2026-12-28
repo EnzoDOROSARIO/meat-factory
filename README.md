@@ -48,7 +48,7 @@ Turn it on in **Settings > Plugins > Meat factory > Whiteboard**. It is off by d
 
 ### Moving around
 
-People come in and leave by the door. Hover over a person to see the title of their thread, and click to open it. Drag to move over the office, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.
+People come in and leave by the door. Hover over a person to see the title of their thread, and click them or tap them with a finger to open their thread as a tab next to the office. Drag to move over the office, zoom with the wheel, a two-finger scroll or a trackpad pinch in Chrome, and double-click to see the whole office again.
 
 ## Install
 
@@ -129,7 +129,6 @@ While the office is open, it asks your NOTREcode server which agents work, which
 
 - It needs WebGL, which nearly every browser has; without it the view says so
 - At most 256 people are shown
-- Hovering a person shows the title of their thread; clicking opens it in NOTREcode
 - Changes show after a few seconds, because it asks the server about every 2 seconds
 - An idle subagent leaves by the door 15 minutes after its last activity; threads that are done, archived or idle for hours are not in the office, unless they are pinned
 

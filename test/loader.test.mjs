@@ -197,6 +197,18 @@ test('pointerup of the active pointer releases, pointercancel and lost capture d
   assert.equal(finger.calls.filter(c => c === 'release').length, 1)
 })
 
+test('a second pointer down cancels the active press before its release', async () => {
+  const loader = await loadLoader()
+  const { calls, dispatch } = await loader.start()
+  dispatch('pointerdown', pointer({ pointerId: 1 }))
+  dispatch('pointerdown', pointer({ pointerId: 2, isPrimary: false, pointerType: 'touch' }))
+  dispatch('pointerup', pointer({ pointerId: 1 }))
+  const cancelAt = calls.indexOf('cancel')
+  const releaseAt = calls.indexOf('release')
+  assert.ok(cancelAt >= 0, 'the press was not cancelled')
+  assert.ok(releaseAt > cancelAt, `cancel ${cancelAt} release ${releaseAt}`)
+})
+
 test('page_open_thread sends exactly the thread panel and the root dispatches it', async () => {
   const loader = await loadLoader()
   const { dispatch, listeners } = await loader.start({ id: 'thread-ada' })
@@ -295,6 +307,37 @@ test('the label is text only, hides when asked, and stays inside the view with 8
   const veryLong = loader.placeLabel(0, 0, 400, 300, 1000, 20)
   assert.equal(veryLong.maxWidth, 320)
   assert.ok(veryLong.left + 320 <= 400 - 8)
+  assert.equal(loader.labelMaxWidth(400), 320)
+  assert.equal(loader.labelMaxWidth(300), 284)
+})
+
+test('the label is measured only when its name or the view size changes', async () => {
+  const loader = await loadLoader()
+  const { label, canvas, showName, hideName } = await loader.start({ width: 400, height: 300 })
+  let measures = 0
+  label.getBoundingClientRect = () => {
+    measures += 1
+    return { width: label.offsetWidth, height: label.offsetHeight }
+  }
+  showName('An invented title', 0.5, 0.5)
+  assert.equal(measures, 1)
+  const firstLeft = label.style.left
+  showName('An invented title', 0.5, 0.5)
+  assert.equal(measures, 1)
+  showName('An invented title', 0.7, 0.5)
+  assert.equal(measures, 1)
+  assert.notEqual(label.style.left, firstLeft)
+  showName('An invented title', 0.7, 0.5)
+  assert.equal(measures, 1)
+  canvas.clientWidth = 300
+  canvas.clientHeight = 300
+  showName('An invented title', 0.7, 0.5)
+  assert.equal(measures, 2)
+  assert.equal(label.style.maxWidth, '284px')
+  hideName()
+  showName('An invented title', 0.7, 0.5)
+  assert.equal(measures, 3)
+  assert.equal(label.style.display, 'block')
 })
 
 test(

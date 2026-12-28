@@ -483,7 +483,7 @@ pub struct Office {
     /// A press is under way, and the thread of whoever was under it when it went down.
     pressing: bool
     pressed_under: Under
-    /// Where the mouse or pen pointer last was, in view units, and whether it has left.
+    /// True while the mouse or pen pointer is there; where it last was, in view units.
     pointer_on: bool
     pointer_x: f32
     pointer_y: f32
@@ -678,11 +678,12 @@ priv fn clear_pointer(mut office: Office) needs { Page } {
 }
 
 priv fn show_hover(mut office: Office, b: Building, eye: Vec3, aspect: f32) needs { Page } {
-    let dragging = office.pressing && office.press.moved
-    let under = if !office.pointer_on || dragging {
+    let under = if !office.pointer_on {
         Under.Nothing
     } else {
-        under_pointer(office.people, b, eye, aspect, office.pointer_x, office.pointer_y)
+        pointer_under(
+            office.people, b, eye, aspect, office.pointer_x, office.pointer_y, office.pressing, office.press.moved,
+        )
     }
     let clickable = match under {
         .Someone(_) => true,
@@ -711,7 +712,7 @@ priv fn show_hover(mut office: Office, b: Building, eye: Vec3, aspect: f32) need
     }
 }
 
-/// Remembers what the pointer is over at `x`, `y`, in CSS pixels, for a mouse or pen.
+/// Remembers where the mouse or pen pointer is, in CSS pixels.
 @export("office_point")
 pub fn office_point(mut office: Office, x: f32, y: f32, width: f32, height: f32) {
     if width <= 0.0 || height <= 0.0 { return }
@@ -721,11 +722,9 @@ pub fn office_point(mut office: Office, x: f32, y: f32, width: f32, height: f32)
     office.pointer_on = true
 }
 
-/// Forgets where the pointer was when it leaves the canvas.
 @export("office_leave")
 pub fn office_leave(mut office: Office) { office.pointer_on = false }
 
-/// Ends a press that the page stopped without a click.
 @export("office_cancel")
 pub fn office_cancel(mut office: Office) { cancel_press(mut office.pressing) }
 

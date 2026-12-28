@@ -36,15 +36,19 @@ const writeSign = (text, width, height) => {
   return { canvas, written: Math.min(width, Math.ceil(context.measureText(text).width + 2 * margin)) }
 }
 
-/** Places the name label above a head point (`x`, `y` from 0 to 1) whole inside the view with 8px of margin. */
+const LABEL_MARGIN = 8
+const LABEL_GAP = 4
+const LABEL_MOST_WIDTH = 320
+
+export const labelMaxWidth = viewWidth => Math.max(0, Math.min(LABEL_MOST_WIDTH, viewWidth - 2 * LABEL_MARGIN))
+
+/** Places the name label above a point, or over it near the top edge, inside the view with 8px of margin. */
 export const placeLabel = (x, y, viewWidth, viewHeight, labelWidth, labelHeight) => {
-  const margin = 8
-  const gap = 4
-  const maxWidth = Math.max(0, Math.min(320, viewWidth - 2 * margin))
+  const maxWidth = labelMaxWidth(viewWidth)
   const width = Math.min(Math.max(0, labelWidth), maxWidth)
   const height = Math.max(0, labelHeight)
-  const left = Math.min(Math.max(x * viewWidth - width / 2, margin), Math.max(margin, viewWidth - margin - width))
-  const top = Math.min(Math.max(y * viewHeight - gap - height, margin), Math.max(margin, viewHeight - margin - height))
+  const left = Math.min(Math.max(x * viewWidth - width / 2, LABEL_MARGIN), Math.max(LABEL_MARGIN, viewWidth - LABEL_MARGIN - width))
+  const top = Math.min(Math.max(y * viewHeight - LABEL_GAP - height, LABEL_MARGIN), Math.max(LABEL_MARGIN, viewHeight - LABEL_MARGIN - height))
   return { left, top, maxWidth }
 }
 
@@ -166,21 +170,42 @@ export const openOffice = async (gl, root, label = null) => {
   let question
   let active = null
   let clickable = false
+  let shownLabel = null
   const updateCursor = () => {
     canvas.style.cursor = active !== null ? 'grabbing' : clickable ? 'pointer' : 'grab'
   }
+  const measureLabel = () => {
+    const rect = label.getBoundingClientRect ? label.getBoundingClientRect() : { width: 0, height: 0 }
+    return { width: label.offsetWidth || rect.width || 0, height: label.offsetHeight || rect.height || 0 }
+  }
   const showName = (name, x, y) => {
     if (label === null) return
-    label.textContent = name
     const viewWidth = canvas.clientWidth
     const viewHeight = canvas.clientHeight
-    const maxWidth = Math.max(0, Math.min(320, viewWidth - 16))
-    label.style.maxWidth = `${maxWidth}px`
-    label.style.display = 'block'
-    const measured = label.getBoundingClientRect ? label.getBoundingClientRect() : { width: 0, height: 0 }
-    const width = label.offsetWidth || measured.width || 0
-    const height = label.offsetHeight || measured.height || 0
-    const placed = placeLabel(x, y, viewWidth, viewHeight, width, height)
+    if (
+      shownLabel !== null &&
+      shownLabel.name === name &&
+      shownLabel.x === x &&
+      shownLabel.y === y &&
+      shownLabel.viewWidth === viewWidth &&
+      shownLabel.viewHeight === viewHeight
+    ) return
+    const remeasure =
+      shownLabel === null ||
+      shownLabel.name !== name ||
+      shownLabel.viewWidth !== viewWidth ||
+      shownLabel.viewHeight !== viewHeight
+    if (remeasure) {
+      label.textContent = name
+      label.style.maxWidth = `${labelMaxWidth(viewWidth)}px`
+      label.style.display = 'block'
+      const size = measureLabel()
+      shownLabel = { name, x, y, viewWidth, viewHeight, width: size.width, height: size.height }
+    } else {
+      shownLabel.x = x
+      shownLabel.y = y
+    }
+    const placed = placeLabel(x, y, viewWidth, viewHeight, shownLabel.width, shownLabel.height)
     label.style.left = `${placed.left}px`
     label.style.top = `${placed.top}px`
   }
@@ -188,6 +213,7 @@ export const openOffice = async (gl, root, label = null) => {
     if (label === null) return
     label.style.display = 'none'
     label.textContent = ''
+    shownLabel = null
   }
   const bytes = (pointer, length) => new Uint8Array(exports.memory.buffer, pointer >>> 0, length >>> 0)
   const env = makeImports({
@@ -239,7 +265,11 @@ export const openOffice = async (gl, root, label = null) => {
   canvas.addEventListener(
     'pointerdown',
     event => {
-      if (active !== null || !event.isPrimary || event.button !== 0 || event.ctrlKey) return
+      if (active !== null) {
+        exports.office_cancel(state)
+        return
+      }
+      if (!event.isPrimary || event.button !== 0 || event.ctrlKey) return
       canvas.setPointerCapture(event.pointerId)
       active = event.pointerId
       exports.office_press(state, event.offsetX, event.offsetY, canvas.clientWidth, canvas.clientHeight)

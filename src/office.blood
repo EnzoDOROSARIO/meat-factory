@@ -1189,6 +1189,13 @@ pub fn drawn(p: Person) -> bool {
     p.thread != NOBODY && !p.gone && p.delay <= 0.0
 }
 
+pub fn seat_lift(b: Building, p: Person) -> f32 {
+    match break_seat_place(b, p) {
+        .Some(place) => (place.seat_height - BREAK_BASE_SEAT_HEIGHT) * UNIT * p.seated,
+        .None => 0.0,
+    }
+}
+
 priv fn break_seat_place(b: Building, p: Person) -> Option<BreakPlace> {
     if p.seated <= 0.0 { return .None }
     if p.break_slot != NO_BREAK {
@@ -1213,10 +1220,7 @@ pub fn draw(people: [Person], b: Building) -> Vec<Vertex> {
     for p in people {
         if !drawn(p) { continue }
         let seat = break_seat_place(b, p)
-        let lift = match seat {
-            .Some(place) => (place.seat_height - BREAK_BASE_SEAT_HEIGHT) * UNIT * p.seated,
-            .None => 0.0,
-        }
+        let lift = seat_lift(b, p)
         let angle = match seat {
             .Some(place) => {
                 if place.seat_height <= BREAK_BASE_SEAT_HEIGHT + 0.001 { BREAK_SEAT_LEG_ANGLE } else { SEATED_LEG_ANGLE }
