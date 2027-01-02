@@ -57,7 +57,7 @@ People come in and leave by the door. Hover over a person to see the title of th
 Requirements:
 
 - NOTREcode from its `main` branch, 26 December 2026 or later. The released versions up to now (0.0.3, 0.1.0) cannot show the office: their page does not allow WebAssembly. To run NOTREcode from source, follow [Work from a checkout](https://github.com/astahmer/NOTREcode/blob/main/CONTRIBUTING.md#work-from-a-checkout); when you do, run the commands on this page from that checkout with `node apps/cli/src/main.ts` in place of `notre`.
-- [Blood](https://github.com/anomalyco/blood), tested with 0.0.24.
+- [Blood](https://github.com/anomalyco/blood), tested with 0.0.30.
 - Node 24 or newer.
 - A WebAssembly linker: `wasm-ld` (for example `brew install lld` on macOS) or [Rust](https://rust-lang.org/tools/install/) 1.84 or newer, whose default toolchain includes `rust-lld`.
 
